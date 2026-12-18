@@ -1,18 +1,100 @@
-import { invoke } from '@tauri-apps/api/core'
-import { writeText } from '@tauri-apps/plugin-clipboard-manager'
-import type { AppInfo, ConvertResult, DeleteResult, PreviewResult, RenameResult, SessionMeta, ProviderId, UpdateCheckResult } from '@shared/types'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
+import type {
+  AppInfo,
+  ConvertResult,
+  DeleteResult,
+  DetectedSession,
+  PreviewResult,
+  ProviderId,
+  PtyEvent,
+  PtyInspectResult,
+  PtySpawnArgs,
+  PtySpawnResult,
+  RenameResult,
+  SessionMeta,
+  UpdateCheckResult
+} from '@shared/types'
 
 type FileArgs = { providerId: ProviderId; sourcePath: string }
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
 export const api = {
-  listSessions: (providerId: ProviderId) => invoke<SessionMeta[]>('list_sessions', { providerId }),
-  renameSession: (args: FileArgs & { sessionId: string; newTitle: string }) => invoke<RenameResult>('rename_session', { args }),
-  deleteSession: (args: FileArgs) => invoke<DeleteResult>('delete_session', { args }),
-  previewSession: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args }),
-  convertSession: (args: FileArgs & { sessionId: string; title?: string }) => invoke<ConvertResult>('convert_session', { args }),
-  revealPath: (path: string) => invoke<void>('reveal_path', { path }),
-  setTheme: (theme: 'light' | 'dark') => invoke<void>('set_theme', { theme }),
-  checkUpdates: () => invoke<UpdateCheckResult>('check_updates'),
-  openExternal: (url: string) => invoke<void>('open_external', { url }),
-  appInfo: () => invoke<AppInfo>('app_info'),
-  copyText: writeText
+  listSessions: (providerId: ProviderId) =>
+    invoke<SessionMeta[]>('list_sessions', { providerId }),
+
+  renameSession: (args: FileArgs & { sessionId: string; newTitle: string }) =>
+    invoke<RenameResult>('rename_session', { args }),
+
+  deleteSession: (args: FileArgs) =>
+    invoke<DeleteResult>('delete_session', { args }),
+
+  previewSession: (args: FileArgs) =>
+    invoke<PreviewResult>('preview_session', { args }),
+
+  convertSession: (args: FileArgs & { sessionId: string; title?: string }) =>
+    invoke<ConvertResult>('convert_session', { args }),
+
+  cloneSession: (args: FileArgs & { sessionId: string; title?: string }) =>
+    invoke<ConvertResult>('clone_session', { args }),
+
+  revealPath: (path: string) =>
+    invoke<void>('reveal_path', { path }),
+
+  pickDirectory: (initialDir?: string | null) =>
+    invoke<string | null>('pick_directory', { initialDir: initialDir ?? null }),
+
+  saveClipboardImage: () =>
+    invoke<string | null>('save_clipboard_image'),
+
+  ptySpawn: (args: PtySpawnArgs, onEvent: (ev: PtyEvent) => void) => {
+    const channel = new Channel<PtyEvent>(onEvent)
+    return invoke<PtySpawnResult>('pty_spawn', { args, onEvent: channel })
+  },
+
+  ptyWrite: (paneId: string, data: string) =>
+    invoke<void>('pty_write', { paneId, data }),
+
+  ptyResize: (paneId: string, cols: number, rows: number) =>
+    invoke<void>('pty_resize', { paneId, cols, rows }),
+
+  ptyKill: (paneId: string) =>
+    invoke<void>('pty_kill', { paneId }),
+
+  ptyInspect: (paneId: string) =>
+    invoke<PtyInspectResult>('pty_inspect', { paneId }),
+
+  ptyHasAnyBusy: () =>
+    invoke<boolean>('pty_has_any_busy'),
+
+  ptyDetectSession: (paneId: string, claimedIds: string[]) =>
+    invoke<DetectedSession | null>('pty_detect_session', { paneId, claimedIds }),
+
+  setTheme: (theme: 'light' | 'dark') =>
+    invoke<void>('set_theme', { theme }),
+
+  checkUpdates: () =>
+    invoke<UpdateCheckResult>('check_updates'),
+
+  openExternal: (url: string) =>
+    invoke<void>('open_external', { url }),
+
+  openWebLink: (url: string) =>
+    invoke<void>('open_web_link', { url }),
+
+  appInfo: () =>
+    invoke<AppInfo>('app_info'),
+
+  copyText: (text: string) => writeText(text),
+
+  readClipboardText: async (): Promise<string> => {
+    try {
+      return await readText()
+    } catch {
+      return ''
+    }
+  }
 }

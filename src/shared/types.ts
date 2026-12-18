@@ -18,7 +18,7 @@ export interface SessionMeta {
   resumeCommand: string
   /** Codex archived_sessions 中的会话 */
   archived: boolean
-  /** 会话正在运行（Claude Code 有运行时注册表可查） */
+  /** 会话正在运行 */
   running: boolean
 }
 
@@ -48,13 +48,16 @@ export interface DeleteResult {
   extraTrashed?: number
 }
 
-/** 跨 CLI 转换结果：生成对方格式的会话副本 */
+/** 跨 CLI 转换或同 CLI 分叉克隆结果 */
 export interface ConvertResult {
   ok: boolean
   error?: string
   /** 目标 CLI 的 resume 命令（codex resume <id> / claude --resume <id>） */
   resumeCommand?: string
   newSessionId?: string
+  newSourcePath?: string
+  newTitle?: string
+  projectDir?: string
   /** 副本落在哪一侧 */
   targetProvider?: ProviderId
   /** 转换提示（如丢弃的思考记录数） */
@@ -64,6 +67,10 @@ export interface ConvertResult {
 export interface AppInfo {
   /** 应用版本（package.json version） */
   version: string
+  /** 运行平台：'windows' | 'macos' | 'linux' */
+  os?: string
+  /** 用户主目录 */
+  homeDir?: string | null
 }
 
 /** 检查更新结果（GitHub Releases latest） */
@@ -77,4 +84,83 @@ export interface UpdateCheckResult {
   notes: string | null
   /** 请求失败时的错误信息（仓库不存在 / 网络不通） */
   error?: string
+}
+
+/* ==================== 内置分屏终端类型 ==================== */
+
+export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex'
+export type PaneAgentKind = 'shell' | 'claude' | 'codex'
+export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
+
+export interface PtySpawnArgs {
+  paneId: string
+  cwd?: string | null
+  launchKind: PtyLaunchKind
+  resumeSessionId?: string | null
+  worktreeName?: string | null
+  cols: number
+  rows: number
+}
+
+export interface PtySpawnResult {
+  paneId: string
+  shellLabel: string
+  effectiveCwd: string
+  cwdFallback: boolean
+  pid: number | null
+  spawnedAtMs: number
+}
+
+export type PtyEvent =
+  | { type: 'output'; data: number[] }
+  | { type: 'exit'; code: number | null }
+
+export interface PtyInspectResult {
+  alive: boolean
+  hasRunningChildren: boolean
+  childNames: string[]
+}
+
+export interface DetectedSession {
+  providerId: ProviderId
+  sessionId: string
+  sourcePath: string
+  title: string | null
+}
+
+/** horizontal = 左右并排（向右拆分）；vertical = 上下叠放（向下拆分） */
+export type SplitDirection = 'horizontal' | 'vertical'
+
+export type SplitDropZone = 'left' | 'right' | 'top' | 'bottom' | 'center'
+
+export type SplitLayoutNode =
+  | { type: 'leaf'; paneId: string }
+  | {
+      type: 'split'
+      id: string
+      direction: SplitDirection
+      ratio: number
+      first: SplitLayoutNode
+      second: SplitLayoutNode
+    }
+
+export interface TerminalPaneModel {
+  id: string
+  cwd: string
+  agentKind: PaneAgentKind
+  launchKind: PtyLaunchKind
+  /** 用户自定义或继承的会话名称；新建会话默认为 null，后续可随时修改 */
+  customTitle: string | null
+  /** 当前绑定的真实 CLI 会话信息（恢复或新建自动捕获后填充） */
+  boundSessionId: string | null
+  boundProviderId: ProviderId | null
+  boundSourcePath: string | null
+  worktreeName?: string | null
+  shellLabel?: string
+  status: PaneRuntimeStatus
+  /** 非焦点窗格完成本轮输出后的未读提示 */
+  unreadDone: boolean
+  /** 递增序号，用于原地重启终端实例 */
+  incarnation: number
+  createdAt: number
 }

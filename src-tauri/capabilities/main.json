@@ -3,5 +3,12 @@
   "identifier": "main",
   "description": "Local app window, native clipboard writing; filesystem operations use validated Rust commands.",
   "windows": ["main"],
-  "permissions": ["core:default", "clipboard-manager:allow-write-text"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-read-image"
+  ]
 }

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { CheckCircle2, AlertCircle, Info } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Info } from 'lucide-react'
 
 export interface ToastItem {
   id: number
@@ -28,7 +28,7 @@ export function useToasts() {
       setToasts((ts) => [...ts.slice(-3), { id, kind, text }])
       timers.current.set(
         id,
-        setTimeout(() => dismiss(id), kind === 'error' ? 6000 : 3000)
+        setTimeout(() => dismiss(id), kind === 'error' ? 5500 : 2800)
       )
     },
     [dismiss]
@@ -42,26 +42,34 @@ const ICONS = {
   error: AlertCircle,
   info: Info
 }
-const CLS = {
-  success: 'border-emerald-500/40 text-emerald-600 dark:text-emerald-300',
-  error: 'border-red-500/40 text-red-600 dark:text-red-300',
-  info: 'border-sky-500/40 text-sky-600 dark:text-sky-300'
+
+const ICON_CLS = {
+  success: 'text-emerald-500',
+  error: 'text-red-500',
+  info: 'text-sky-500'
 }
 
-export function ToastStack({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id: number) => void }) {
+export function ToastStack({
+  toasts,
+  dismiss
+}: {
+  toasts: ToastItem[]
+  dismiss: (id: number) => void
+}) {
   if (toasts.length === 0) return null
   return (
-    <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
+    <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2">
       {toasts.map((t) => {
         const Icon = ICONS[t.kind]
         return (
           <button
             key={t.id}
+            type="button"
             onClick={() => dismiss(t.id)}
-            className={`pointer-events-auto flex max-w-xl items-center gap-2 rounded-lg border bg-white/95 px-4 py-2.5 text-sm shadow-lg backdrop-blur dark:bg-zinc-900/95 ${CLS[t.kind]}`}
+            className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-xl backdrop-blur"
           >
-            <Icon className="h-4 w-4 shrink-0" />
-            <span className="text-zinc-800 dark:text-zinc-200">{t.text}</span>
+            <Icon className={`h-3.5 w-3.5 shrink-0 ${ICON_CLS[t.kind]}`} />
+            <span className="leading-snug">{t.text}</span>
           </button>
         )
       })}

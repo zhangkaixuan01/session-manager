@@ -1,6 +1,14 @@
-import type { SessionMeta, TitleSource } from '@shared/types'
+import type { SessionMeta } from '@shared/types'
 
-/** 今天 HH:mm / 昨天 HH:mm / 今年 M月d日 / 往年 yyyy-M-d */
+export function isMacPlatform(osHint?: string): boolean {
+  if (osHint) return osHint === 'macos' || osHint === 'darwin'
+  if (typeof navigator !== 'undefined') {
+    return /Mac|iPhone|iPad/i.test(navigator.userAgent)
+  }
+  return false
+}
+
+/** 详细时间：今天 HH:mm / 昨天 HH:mm / 今年 M月d日 / 往年 yyyy-M-d */
 export function formatTime(ms: number | null): string {
   if (ms === null) return '—'
   const d = new Date(ms)
@@ -13,56 +21,156 @@ export function formatTime(ms: number | null): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
 }
 
+/** 紧凑相对时间，用于高密度侧边会话卡片 */
+export function formatCompactTime(ms: number | null): string {
+  if (ms === null) return '—'
+  const diff = Date.now() - ms
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`
+  const d = new Date(ms)
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  if (ms >= todayStart) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (ms >= todayStart - 86_400_000) return '昨天'
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()}`
+  return `${String(d.getFullYear()).slice(2)}/${d.getMonth() + 1}/${d.getDate()}`
+}
+
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
 export function baseName(dir: string): string {
   const t = dir.replace(/[\\/]+$/, '')
+  if (t === '') return dir || '根目录'
   const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'))
   return i === -1 ? t : t.slice(i + 1)
 }
 
-/** 标题来源徽标：custom=已命名 / auto=AI 摘要 / dir=目录名兜底（深浅双色） */
-export function sourceBadge(s: TitleSource): { label: string; cls: string } | null {
-  switch (s) {
-    case 'custom':
-      return { label: '已命名', cls: 'bg-sky-500/15 text-sky-700 border-sky-500/30 dark:text-sky-300' }
-    case 'auto':
-      return { label: 'AI', cls: 'bg-violet-500/15 text-violet-700 border-violet-500/30 dark:text-violet-300' }
-    case 'dir':
-      return { label: '目录名', cls: 'bg-zinc-500/15 text-zinc-500 border-zinc-500/30 dark:text-zinc-400' }
-    default:
-      return null
+/** 跨平台项目路径归一化 Key：解决 Windows 盘符大小写与尾部斜杠导致同项目重复分组问题 */
+export function normalizeProjectKey(dir: string | null | undefined, isMac = false): string {
+  const raw = (dir ?? '').trim()
+  if (raw === '') return ''
+  const stripped = raw.replace(/[\\/]+$/, '')
+  if (stripped === '') return isMac ? '/' : raw
+  if (isMac) {
+    return stripped.replace(/\\/g, '/')
   }
+  return stripped.replace(/\//g, '\\').toLowerCase()
+}
+
+/** 按平台 Shell 语法安全包裹字面量路径（防空格断裂与 $() 命令注入） */
+export function escapeShellPath(filePath: string, isMac: boolean): string {
+  if (isMac) {
+    return `'${filePath.replace(/'/g, "'\\''")}'`
+  }
+  return `'${filePath.replace(/'/g, "''")}'`
+}
+
+/** 统一保护中文输入法（IME）组合输入态，防止拼音回车选英文词误提交 */
+export function isImeComposing(
+  e: { nativeEvent?: KeyboardEvent; isComposing?: boolean; keyCode?: number }
+): boolean {
+  if (e.nativeEvent) {
+    return e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
+  }
+  return Boolean(e.isComposing) || e.keyCode === 229
 }
 
 export interface ProjectGroup {
+  key: string
   dir: string
   label: string
   count: number
+  runningCount: number
   lastActive: number | null
+  sessions: SessionMeta[]
 }
 
-export function groupByProject(sessions: SessionMeta[]): ProjectGroup[] {
+export function groupByProject(sessions: SessionMeta[], isMac = false): ProjectGroup[] {
   const map = new Map<string, ProjectGroup>()
   for (const s of sessions) {
-    const dir = s.projectDir ?? ''
-    let g = map.get(dir)
+    const rawDir = (s.projectDir ?? '').trim().replace(/[\\/]+$/, '')
+    const key = normalizeProjectKey(rawDir, isMac)
+    let g = map.get(key)
     if (!g) {
-      g = { dir, label: dir === '' ? '未知项目' : baseName(dir), count: 0, lastActive: null }
-      map.set(dir, g)
+      g = {
+        key,
+        dir: rawDir,
+        label: rawDir === '' ? '未记录目录' : baseName(rawDir),
+        count: 0,
+        runningCount: 0,
+        lastActive: null,
+        sessions: []
+      }
+      map.set(key, g)
     }
     g.count++
+    if (s.running) g.runningCount++
+    g.sessions.push(s)
     const t = s.lastActiveAt ?? s.createdAt
-    if (t !== null && (g.lastActive === null || t > g.lastActive)) g.lastActive = t
+    if (t !== null && (g.lastActive === null || t > g.lastActive)) {
+      g.lastActive = t
+      // 保留最新会话记录的原始目录写法作为展示/启动路径
+      if (rawDir !== '') g.dir = rawDir
+    }
   }
-  return [...map.values()].sort((a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0))
+  return [...map.values()].sort((a, b) => {
+    if ((b.runningCount > 0) !== (a.runningCount > 0)) {
+      return b.runningCount > 0 ? 1 : -1
+    }
+    return (b.lastActive ?? 0) - (a.lastActive ?? 0)
+  })
 }
 
-/** 只按标题搜索 */
+/** 清理侧栏单行摘要中的原始 Markdown 标记、HTML 实体（如 &#x20;）、换行转义反斜杠与冗长裸链接噪音 */
+export function cleanSummaryText(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/&#x([0-9a-fA-F]{1,6});/g, (full, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    })
+    .replace(/&#([0-9]{1,7});/g, (full, dec: string) => {
+      const cp = Number.parseInt(dec, 10)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    })
+    .replace(/&(nbsp|lt|gt|amp|quot|apos);/gi, (full, name: string) => {
+      switch (name.toLowerCase()) {
+        case 'nbsp':
+          return ' '
+        case 'lt':
+          return '<'
+        case 'gt':
+          return '>'
+        case 'amp':
+          return '&'
+        case 'quot':
+          return '"'
+        case 'apos':
+          return "'"
+        default:
+          return full
+      }
+    })
+    .replace(/\\(?=\s|$)/g, ' ')
+    .replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, '$1')
+    .replace(/[*_`~#>|]+/g, ' ')
+    .replace(/https?:\/\/([^\s/)]+)[^\s)]*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 全维度检索：标题 + 摘要 + 项目路径 + sessionId */
 export function filterSessions(sessions: SessionMeta[], keyword: string): SessionMeta[] {
   const q = keyword.trim().toLowerCase()
   if (q === '') return sessions
-  return sessions.filter((s) => s.title?.toLowerCase().includes(q) ?? false)
+  return sessions.filter(
+    (s) =>
+      (s.title?.toLowerCase().includes(q) ?? false) ||
+      (s.summary?.toLowerCase().includes(q) ?? false) ||
+      (s.projectDir?.toLowerCase().includes(q) ?? false) ||
+      s.sessionId.toLowerCase().includes(q)
+  )
 }

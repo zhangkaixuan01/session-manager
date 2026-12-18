@@ -1,7 +1,46 @@
 @import "tailwindcss";
 
-/* class 模式暗色变体（Tailwind 4 默认跟随系统，这里改为 .dark 类控制） */
+/* class 模式暗色变体（.dark 类控制） */
 @custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+    "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco,
+    "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace;
+}
+
+:root {
+  --sm-sidebar: #f5f5f6;
+  --sm-canvas: #fafafa;
+  --sm-surface: #ffffff;
+  --sm-surface-elevated: #ffffff;
+  --sm-inset: rgba(24, 24, 27, 0.04);
+  --sm-fg: #18181b;
+  --sm-fg-subtle: #3f3f46;
+  --sm-muted: #71717a;
+  --sm-faint: #a1a1aa;
+  --sm-border: rgba(24, 24, 27, 0.075);
+  --sm-border-strong: rgba(24, 24, 27, 0.13);
+  --sm-hover: rgba(24, 24, 27, 0.042);
+  --sm-hover-strong: rgba(24, 24, 27, 0.078);
+}
+
+.dark {
+  --sm-sidebar: #111215;
+  --sm-canvas: #0b0c0e;
+  --sm-surface: #0d0e11;
+  --sm-surface-elevated: #17181d;
+  --sm-inset: rgba(255, 255, 255, 0.045);
+  --sm-fg: #ececef;
+  --sm-fg-subtle: #c8cad0;
+  --sm-muted: #828691;
+  --sm-faint: #565a64;
+  --sm-border: rgba(255, 255, 255, 0.07);
+  --sm-border-strong: rgba(255, 255, 255, 0.13);
+  --sm-hover: rgba(255, 255, 255, 0.045);
+  --sm-hover-strong: rgba(255, 255, 255, 0.085);
+}
 
 html,
 body,
@@ -11,21 +50,73 @@ body,
 }
 
 body {
-  @apply bg-zinc-100 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
-  font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  background-color: var(--sm-surface);
+  color: var(--sm-fg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-/* 细滚动条（跟随主题） */
+/* xterm.js v6 容器与纤细浮动滚动条精修 */
+.sm-xterm-host .xterm {
+  height: 100%;
+}
+
+.sm-xterm-host .xterm-viewport {
+  background-color: transparent !important;
+  overflow: hidden !important;
+}
+
+/* 将 xterm v6 默认 14px 粗灰滚动条收窄为 5px 极简悬浮细条 */
+.sm-xterm-host .xterm-scrollable-element > .scrollbar.vertical {
+  width: 6px !important;
+  right: 2px !important;
+}
+
+.sm-xterm-host .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 5px !important;
+  left: 0 !important;
+  border-radius: 9999px !important;
+}
+
+.sm-xterm-host .xterm-scrollable-element > .scrollbar.horizontal {
+  height: 6px !important;
+  bottom: 2px !important;
+}
+
+.sm-xterm-host .xterm-scrollable-element > .scrollbar.horizontal > .slider {
+  height: 5px !important;
+  top: 0 !important;
+  border-radius: 9999px !important;
+}
+
+/* 全局纤细滚动条 */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 5px;
+  height: 5px;
 }
+
 ::-webkit-scrollbar-thumb {
-  @apply rounded bg-zinc-400 dark:bg-zinc-700;
+  border-radius: 9999px;
+  background: rgba(120, 124, 136, 0.24);
 }
+
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-zinc-500 dark:bg-zinc-600;
+  background: rgba(120, 124, 136, 0.42);
 }
+
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

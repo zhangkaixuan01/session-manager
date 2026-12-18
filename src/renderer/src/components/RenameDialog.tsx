@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { SessionMeta } from '@shared/types'
+import { isImeComposing } from '../utils'
 import { Modal } from './Modal'
 
-/** 重命名对话框：预填当前生效标题，Enter 提交 */
+/** 重命名对话框：预填当前生效标题，中文输入法 IME 安全回车提交 */
 export function RenameDialog({
   session,
   running,
@@ -18,51 +19,57 @@ export function RenameDialog({
 
   useEffect(() => {
     setTitle(session.title ?? '')
-  }, [session])
+  }, [session.sessionId])
 
   const submit = () => {
     if (title.trim() === '') return
-    onSubmit(title)
+    onSubmit(title.trim())
   }
 
   return (
     <Modal title="重命名会话" onClose={onClose}>
       <div className="space-y-4 px-5 py-4">
         {running && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-300">
-            该会话正在运行，CLI 退出时可能写入新内容；建议先退出会话再重命名。
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-500 dark:text-amber-300">
+            该会话正在运行，CLI 退出时可能写入新内容；如被覆盖可结束后再次修改。
           </div>
         )}
         <div className="space-y-1.5">
-          <label className="text-xs text-zinc-400">新标题</label>
+          <label className="text-xs text-[var(--sm-muted)]">会话标题</label>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') submit()
+              if (e.key === 'Enter' && !isImeComposing(e)) {
+                e.preventDefault()
+                submit()
+              }
             }}
             maxLength={200}
             placeholder="输入会话标题"
-            className="w-full rounded-md border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 outline-none focus:border-sky-500/60 focus:ring-1 focus:ring-sky-500/40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-100"
+            className="w-full rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-canvas)] px-3 py-2 text-sm text-[var(--sm-fg)] outline-none focus:border-sky-500/60 focus:ring-1 focus:ring-sky-500/30"
           />
         </div>
-        <div className="truncate text-xs text-zinc-500" title={session.sourcePath}>
+        <div className="truncate font-mono text-[11px] text-[var(--sm-muted)]" title={session.sourcePath}>
           {session.sourcePath}
         </div>
       </div>
-      <div className="flex justify-end gap-2 border-t border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+      <div className="flex justify-end gap-2 border-t border-[var(--sm-border)] px-5 py-3">
         <button
+          type="button"
           onClick={onClose}
-          className="rounded-md px-3.5 py-1.5 text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          className="rounded-lg px-3.5 py-1.5 text-xs text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
         >
           取消
         </button>
         <button
+          type="button"
+          data-primary="true"
           onClick={submit}
           disabled={title.trim() === ''}
-          className="rounded-md bg-sky-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-lg bg-[var(--sm-fg)] px-4 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          重命名
+          保存名称
         </button>
       </div>
     </Modal>

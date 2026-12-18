@@ -2,6 +2,7 @@ use crate::model::{Provider, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
+    collections::VecDeque,
     env,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
@@ -10,6 +11,7 @@ use std::{
 
 pub const MAX_HISTORY: u64 = 64 * 1024 * 1024;
 const MAX_LINE: u64 = 8 * 1024 * 1024;
+const TAIL_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Roots {
@@ -17,6 +19,7 @@ pub struct Roots {
     pub codex: PathBuf,
     pub sqlite_home: Option<PathBuf>,
 }
+
 impl Roots {
     pub fn discover() -> Result<Self> {
         let home = dirs::home_dir().ok_or("找不到当前用户目录")?;
@@ -34,6 +37,7 @@ impl Roots {
                 .map(PathBuf::from),
         })
     }
+
     pub fn session_roots(&self, provider: Provider) -> Vec<PathBuf> {
         match provider {
             Provider::Claude => vec![self.claude.join("projects")],
@@ -43,6 +47,7 @@ impl Roots {
             ],
         }
     }
+
     pub fn db_paths(&self) -> Vec<PathBuf> {
         let mut paths = vec![
             self.codex.join("state_5.sqlite"),
@@ -74,6 +79,7 @@ impl Roots {
         }
         unique
     }
+
     pub fn verify(
         &self,
         provider: Provider,
@@ -99,7 +105,7 @@ impl Roots {
             if uuid::Uuid::parse_str(id).is_err() {
                 return Err("sessionId 无效".into());
             }
-            let header_id = head(&p, 20)?.iter().find_map(|v| match provider {
+            let header_id = head(&p, 40)?.iter().find_map(|v| match provider {
                 Provider::Claude => v["sessionId"].as_str().map(str::to_owned),
                 Provider::Codex if v["type"] == "session_meta" => v["payload"]["id"]
                     .as_str()
@@ -179,26 +185,108 @@ pub fn read_lines(p: &Path, max_lines: usize, max_bytes: u64) -> Result<Vec<Valu
     }
     Ok(out)
 }
+
 pub fn head(p: &Path, count: usize) -> Result<Vec<Value>> {
     read_lines(p, count, MAX_HISTORY)
 }
+
 pub fn history(p: &Path) -> Result<Vec<Value>> {
     read_lines(p, usize::MAX, MAX_HISTORY)
 }
+
 pub fn tail(p: &Path) -> Result<Vec<Value>> {
     let mut f = File::open(p).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
-    let offset = len.saturating_sub(64 * 1024);
+    let offset = len.saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&bytes);
-    Ok(text
+    let parsed: Vec<Value> = text
         .lines()
         .skip(usize::from(offset > 0))
         .filter_map(|s| serde_json::from_str(s).ok())
-        .collect())
+        .collect();
+    if !parsed.is_empty() || offset == 0 {
+        return Ok(parsed);
+    }
+    // Fallback when a giant trailing tool-output line exceeds TAIL_BYTES.
+    let mut input = BufReader::new(File::open(p).map_err(|e| e.to_string())?);
+    let mut ring: VecDeque<Value> = VecDeque::with_capacity(16);
+    let mut total = 0u64;
+    loop {
+        let mut line = String::new();
+        let count = input
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        if count as u64 <= MAX_LINE {
+            if let Ok(v) = serde_json::from_str(&line) {
+                if ring.len() >= 16 {
+                    ring.pop_front();
+                }
+                ring.push_back(v);
+            }
+        }
+        if total > MAX_HISTORY {
+            break;
+        }
+    }
+    Ok(ring.into())
 }
+
+/// Fast substring-filtered scan for Claude title/relocation records buried before the tail window.
+pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
+    let f = File::open(p).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    if len <= TAIL_BYTES {
+        return Ok(Vec::new());
+    }
+    let mut input = BufReader::new(f);
+    let mut markers = Vec::new();
+    let mut total = 0u64;
+    loop {
+        let mut line = String::new();
+        let count = input
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        if count as u64 <= MAX_LINE
+            && (line.contains("\"custom-title\"")
+                || line.contains("\"ai-title\"")
+                || line.contains("\"relocated\"")
+                || line.contains("\"type\":\"summary\""))
+        {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                markers.push(v);
+            }
+        }
+        if total > MAX_HISTORY {
+            break;
+        }
+    }
+    Ok(markers)
+}
+
+pub fn normalize_dir_key(dir: &str) -> String {
+    let trimmed = dir.trim().trim_end_matches(['/', '\\']);
+    if cfg!(windows) {
+        trimmed.replace('/', "\\").to_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 pub fn timestamp(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
         v.as_str()
@@ -206,11 +294,13 @@ pub fn timestamp(v: &Value) -> Option<i64> {
             .map(|d| d.timestamp_millis())
     })
 }
+
 pub fn iso(ts: Option<i64>) -> String {
     ts.and_then(DateTime::from_timestamp_millis)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
+
 pub fn truncate(s: &str, max: usize) -> String {
     let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() > max {
@@ -225,7 +315,11 @@ pub fn truncate(s: &str, max: usize) -> String {
         clean
     }
 }
+
 pub fn append(p: &Path, value: &Value) -> Result<()> {
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -246,6 +340,7 @@ pub fn append(p: &Path, value: &Value) -> Result<()> {
     data.push(b'\n');
     file.write_all(&data).map_err(|e| e.to_string())
 }
+
 pub fn write_new(p: &Path, lines: &[Value]) -> Result<()> {
     fs::create_dir_all(p.parent().ok_or("无效目标目录")?).map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()

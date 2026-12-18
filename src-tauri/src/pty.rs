@@ -1,0 +1,690 @@
+use crate::{
+    model::{Provider, Result},
+    sessions,
+    storage::{self, Roots},
+};
+use chrono::Utc;
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    fs::{self, File},
+    io::{BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+    thread,
+    time::{Duration, SystemTime},
+};
+use tauri::ipc::Channel;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PtyLaunchKind {
+    Shell,
+    Claude,
+    ClaudeWorktree,
+    Codex,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtySpawnArgs {
+    pub pane_id: String,
+    pub cwd: Option<String>,
+    pub launch_kind: PtyLaunchKind,
+    pub resume_session_id: Option<String>,
+    pub worktree_name: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtySpawnResult {
+    pub pane_id: String,
+    pub shell_label: String,
+    pub effective_cwd: String,
+    pub cwd_fallback: bool,
+    pub pid: Option<u32>,
+    pub spawned_at_ms: i64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PtyEvent {
+    Output { data: Vec<u8> },
+    Exit { code: Option<u32> },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyInspectResult {
+    pub alive: bool,
+    pub has_running_children: bool,
+    pub child_names: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedSession {
+    pub provider_id: Provider,
+    pub session_id: String,
+    pub source_path: String,
+    pub title: Option<String>,
+}
+
+struct PtyEntry {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
+    cwd: String,
+    spawned_at_ms: i64,
+}
+
+#[derive(Default)]
+pub struct PtyManager {
+    entries: Mutex<HashMap<String, PtyEntry>>,
+}
+
+fn validate_resume_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let parsed = Uuid::parse_str(trimmed).map_err(|_| "无效的会话恢复 ID")?;
+    Ok(parsed.to_string())
+}
+
+fn validate_worktree_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.starts_with('-') {
+        return Err("Worktree 名称应为 1–64 个字符，且不能以连字符开头".into());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("Worktree 名称仅允许字母、数字、点、下划线或连字符".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn build_agent_command(
+    kind: PtyLaunchKind,
+    resume_id: Option<&str>,
+    worktree_name: Option<&str>,
+) -> Result<Option<String>> {
+    match kind {
+        PtyLaunchKind::Shell => Ok(None),
+        PtyLaunchKind::Claude => {
+            if let Some(id) = resume_id.filter(|s| !s.trim().is_empty()) {
+                let valid = validate_resume_id(id)?;
+                Ok(Some(format!("claude --resume {valid}")))
+            } else {
+                Ok(Some("claude".into()))
+            }
+        }
+        PtyLaunchKind::ClaudeWorktree => {
+            if let Some(name) = worktree_name.filter(|s| !s.trim().is_empty()) {
+                let valid = validate_worktree_name(name)?;
+                Ok(Some(format!("claude -w {valid}")))
+            } else {
+                Ok(Some("claude -w".into()))
+            }
+        }
+        PtyLaunchKind::Codex => {
+            if let Some(id) = resume_id.filter(|s| !s.trim().is_empty()) {
+                let valid = validate_resume_id(id)?;
+                Ok(Some(format!("codex resume {valid}")))
+            } else {
+                Ok(Some("codex".into()))
+            }
+        }
+    }
+}
+
+fn resolve_cwd(requested: Option<&str>) -> Result<(PathBuf, bool)> {
+    if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_dir() {
+            return Ok((candidate, false));
+        }
+        let home = dirs::home_dir().ok_or("找不到用户主目录")?;
+        return Ok((home, true));
+    }
+    let home = dirs::home_dir().ok_or("找不到用户主目录")?;
+    Ok((home, false))
+}
+
+#[cfg(windows)]
+fn build_platform_command(
+    cwd: &Path,
+    agent_cmd: Option<&str>,
+) -> (CommandBuilder, String, Option<String>) {
+    let pwsh_in_path = env::var_os("PATH")
+        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()));
+    let (program, label) = if pwsh_in_path {
+        ("pwsh.exe", "pwsh")
+    } else {
+        ("powershell.exe", "powershell")
+    };
+    let utf8_init =
+        "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
+    let startup_script = match agent_cmd {
+        Some(ac) => format!("{utf8_init}; {ac}"),
+        None => utf8_init.to_owned(),
+    };
+    let mut cmd = CommandBuilder::new(program);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.args(["-NoLogo", "-NoExit", "-Command", &startup_script]);
+    (cmd, label.to_owned(), None)
+}
+
+#[cfg(not(windows))]
+fn build_platform_command(
+    cwd: &Path,
+    agent_cmd: Option<&str>,
+) -> (CommandBuilder, String, Option<String>) {
+    let candidates = [
+        env::var("SHELL").ok(),
+        Some("/bin/zsh".to_owned()),
+        Some("/bin/bash".to_owned()),
+        Some("/bin/sh".to_owned()),
+    ];
+    let program = candidates
+        .into_iter()
+        .flatten()
+        .find(|p| Path::new(p).is_file())
+        .unwrap_or_else(|| "/bin/sh".to_owned());
+    let label = Path::new(&program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("shell")
+        .to_owned();
+
+    let mut cmd = CommandBuilder::new(&program);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    if env::var_os("LANG").is_none() {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+
+    let mut deferred_stdin = None;
+    match agent_cmd {
+        None => {
+            cmd.arg("-l");
+        }
+        Some(ac) => {
+            if label == "zsh" || label == "bash" {
+                let escaped_prog = program.replace('\'', "'\\''");
+                cmd.args(["-l", "-i", "-c", &format!("{ac}; exec '{escaped_prog}' -l")]);
+            } else {
+                cmd.arg("-l");
+                deferred_stdin = Some(format!("{ac}\n"));
+            }
+        }
+    }
+    (cmd, label, deferred_stdin)
+}
+
+fn is_ignored_helper_process(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "conhost" | "conhost.exe" | "openconsole" | "openconsole.exe"
+    )
+}
+
+fn collect_descendants(root_pid: u32, system: &sysinfo::System) -> Vec<(u32, String)> {
+    let mut children_by_parent: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
+    for (pid, proc_info) in system.processes() {
+        if let Some(parent) = proc_info.parent() {
+            let name = proc_info.name().to_string_lossy().into_owned();
+            children_by_parent
+                .entry(parent.as_u32())
+                .or_default()
+                .push((pid.as_u32(), name));
+        }
+    }
+    let mut queue = vec![root_pid];
+    let mut visited = HashSet::new();
+    visited.insert(root_pid);
+    let mut out = Vec::new();
+    while let Some(curr) = queue.pop() {
+        if let Some(list) = children_by_parent.get(&curr) {
+            for (child_pid, name) in list {
+                if visited.insert(*child_pid) {
+                    out.push((*child_pid, name.clone()));
+                    queue.push(*child_pid);
+                }
+            }
+        }
+    }
+    out
+}
+
+impl PtyManager {
+    pub fn spawn(&self, args: PtySpawnArgs, on_event: Channel<PtyEvent>) -> Result<PtySpawnResult> {
+        let _ = self.kill(&args.pane_id);
+
+        let (cwd_path, cwd_fallback) = resolve_cwd(args.cwd.as_deref())?;
+        let effective_cwd = cwd_path.to_string_lossy().into_owned();
+        let agent_cmd = build_agent_command(
+            args.launch_kind,
+            args.resume_session_id.as_deref(),
+            args.worktree_name.as_deref(),
+        )?;
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: args.rows.max(4),
+                cols: args.cols.max(20),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("无法初始化伪终端：{e}"))?;
+
+        let (cmd, shell_label, deferred_stdin) =
+            build_platform_command(&cwd_path, agent_cmd.as_deref());
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("启动终端进程失败：{e}"))?;
+        drop(pair.slave);
+
+        let pid = child.process_id();
+        let killer = child.clone_killer();
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("读取终端流失败：{e}"))?;
+        let mut writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("获取终端输入流失败：{e}"))?;
+
+        if let Some(initial_line) = deferred_stdin {
+            let _ = writer.write_all(initial_line.as_bytes());
+            let _ = writer.flush();
+        }
+
+        let spawned_at_ms = Utc::now().timestamp_millis();
+
+        // Zero-echo-lag reader + burst coalescer: small interactive outputs send immediately;
+        // heavy TUI redraws coalesce up to 32 KiB per IPC message.
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(128);
+        thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let output_channel = on_event.clone();
+        thread::spawn(move || {
+            const MAX_BATCH: usize = 32 * 1024;
+            const BURST_THRESHOLD: usize = 4 * 1024;
+            while let Ok(mut batch) = rx.recv() {
+                while batch.len() < MAX_BATCH {
+                    match rx.try_recv() {
+                        Ok(more) => batch.extend_from_slice(&more),
+                        Err(mpsc::TryRecvError::Empty) if batch.len() >= BURST_THRESHOLD => {
+                            match rx.recv_timeout(Duration::from_millis(3)) {
+                                Ok(more) => batch.extend_from_slice(&more),
+                                Err(_) => break,
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if output_channel
+                    .send(PtyEvent::Output { data: batch })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let exit_channel = on_event;
+        thread::spawn(move || {
+            let code = child.wait().ok().map(|s| s.exit_code());
+            let _ = exit_channel.send(PtyEvent::Exit { code });
+        });
+
+        let mut map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        map.insert(
+            args.pane_id.clone(),
+            PtyEntry {
+                master: pair.master,
+                writer,
+                killer,
+                pid,
+                cwd: effective_cwd.clone(),
+                spawned_at_ms,
+            },
+        );
+
+        Ok(PtySpawnResult {
+            pane_id: args.pane_id,
+            shell_label,
+            effective_cwd,
+            cwd_fallback,
+            pid,
+            spawned_at_ms,
+        })
+    }
+
+    pub fn write(&self, pane_id: &str, data: &str) -> Result<()> {
+        let mut map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        let Some(entry) = map.get_mut(pane_id) else {
+            return Err("终端会话不存在或已关闭".into());
+        };
+        entry
+            .writer
+            .write_all(data.as_bytes())
+            .map_err(|e| format!("终端写入失败：{e}"))?;
+        entry
+            .writer
+            .flush()
+            .map_err(|e| format!("终端刷新失败：{e}"))
+    }
+
+    pub fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        if let Some(entry) = map.get(pane_id) {
+            entry
+                .master
+                .resize(PtySize {
+                    rows: rows.max(2),
+                    cols: cols.max(10),
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| format!("终端尺寸调整失败：{e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn kill(&self, pane_id: &str) -> Result<()> {
+        let removed = {
+            let mut map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+            map.remove(pane_id)
+        };
+        if let Some(mut entry) = removed {
+            terminate_entry(&mut entry);
+        }
+        Ok(())
+    }
+
+    pub fn kill_all(&self) {
+        let drained: Vec<PtyEntry> = match self.entries.lock() {
+            Ok(mut map) => map.drain().map(|(_, v)| v).collect(),
+            Err(_) => return,
+        };
+        for mut entry in drained {
+            terminate_entry(&mut entry);
+        }
+    }
+
+    pub fn inspect(&self, pane_id: &str) -> PtyInspectResult {
+        let pid = {
+            let Ok(map) = self.entries.lock() else {
+                return PtyInspectResult {
+                    alive: false,
+                    has_running_children: false,
+                    child_names: Vec::new(),
+                };
+            };
+            map.get(pane_id).and_then(|e| e.pid)
+        };
+        let Some(root_pid) = pid else {
+            return PtyInspectResult {
+                alive: false,
+                has_running_children: false,
+                child_names: Vec::new(),
+            };
+        };
+        let system = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+        );
+        let alive = system.process(sysinfo::Pid::from_u32(root_pid)).is_some();
+        if !alive {
+            return PtyInspectResult {
+                alive: false,
+                has_running_children: false,
+                child_names: Vec::new(),
+            };
+        }
+        let descendants = collect_descendants(root_pid, &system);
+        let mut child_names = Vec::new();
+        for (_, name) in descendants {
+            if !is_ignored_helper_process(&name.to_lowercase()) && !child_names.contains(&name) {
+                child_names.push(name);
+            }
+        }
+        PtyInspectResult {
+            alive: true,
+            has_running_children: !child_names.is_empty(),
+            child_names,
+        }
+    }
+
+    pub fn has_any_busy(&self) -> bool {
+        let pids: Vec<u32> = match self.entries.lock() {
+            Ok(map) => map.values().filter_map(|e| e.pid).collect(),
+            Err(_) => return false,
+        };
+        if pids.is_empty() {
+            return false;
+        }
+        let system = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+        );
+        pids.into_iter().any(|root_pid| {
+            collect_descendants(root_pid, &system)
+                .into_iter()
+                .any(|(_, name)| !is_ignored_helper_process(&name.to_lowercase()))
+        })
+    }
+
+    pub fn detect_session(
+        &self,
+        pane_id: &str,
+        roots: &Roots,
+        claimed_ids: &[String],
+    ) -> Option<DetectedSession> {
+        let (root_pid, pane_cwd, spawned_at_ms) = {
+            let map = self.entries.lock().ok()?;
+            let entry = map.get(pane_id)?;
+            (entry.pid?, entry.cwd.clone(), entry.spawned_at_ms)
+        };
+        let system = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+        );
+        let descendants = collect_descendants(root_pid, &system);
+        if descendants.is_empty() {
+            return None;
+        }
+        let claimed: HashSet<String> = claimed_ids.iter().map(|s| s.to_lowercase()).collect();
+
+        // 1. Exact PID-tree match for Claude Code via ~/.claude/sessions/*.json
+        let claude_live = sessions::live_by_pid(roots);
+        for (child_pid, _) in &descendants {
+            if let Some(sid) = claude_live.get(child_pid) {
+                if claimed.contains(&sid.to_lowercase()) {
+                    continue;
+                }
+                let target_name = format!("{sid}.jsonl");
+                let found_file = storage::files(&roots.claude.join("projects"))
+                    .into_iter()
+                    .find(|p| {
+                        p.file_name()
+                            .is_some_and(|n| n.to_string_lossy() == target_name)
+                    });
+                if let Some(path) = found_file {
+                    return Some(DetectedSession {
+                        provider_id: Provider::Claude,
+                        session_id: sid.clone(),
+                        source_path: path.to_string_lossy().into_owned(),
+                        title: None,
+                    });
+                }
+            }
+        }
+
+        // 2. Codex match when a codex/node child process is active in this pane's cwd
+        let has_codex_child = descendants.iter().any(|(_, name)| {
+            let lower = name.to_lowercase();
+            lower.contains("codex") || lower.contains("node")
+        });
+        if !has_codex_child {
+            return None;
+        }
+        let pane_cwd_key = storage::normalize_dir_key(&pane_cwd);
+        let min_time_ms = spawned_at_ms - 3_000;
+        let mut cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
+        let mut any_recent_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
+        for p in storage::files(&roots.codex.join("sessions")) {
+            let Ok(meta) = fs::metadata(&p) else {
+                continue;
+            };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if modified_ms < min_time_ms {
+                continue;
+            }
+            let Ok(head) = storage::head(&p, 15) else {
+                continue;
+            };
+            for v in &head {
+                if v["type"] == "session_meta" {
+                    let payload = &v["payload"];
+                    if payload["source"].get("subagent").is_some() {
+                        break;
+                    }
+                    let Some(sid) = payload["id"]
+                        .as_str()
+                        .or_else(|| payload["session_id"].as_str())
+                    else {
+                        break;
+                    };
+                    if claimed.contains(&sid.to_lowercase()) {
+                        break;
+                    }
+                    let created_ms = storage::timestamp(&payload["timestamp"])
+                        .or_else(|| storage::timestamp(&v["timestamp"]))
+                        .unwrap_or(modified_ms);
+                    if created_ms >= min_time_ms {
+                        let file_cwd = payload["cwd"].as_str().unwrap_or_default();
+                        if storage::normalize_dir_key(file_cwd) == pane_cwd_key {
+                            cwd_candidates.push((created_ms, sid.to_owned(), p.clone()));
+                        } else {
+                            any_recent_candidates.push((created_ms, sid.to_owned(), p.clone()));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        let best = cwd_candidates
+            .into_iter()
+            .max_by_key(|(ts, _, _)| *ts)
+            .or_else(|| {
+                if any_recent_candidates.len() == 1 {
+                    any_recent_candidates.pop()
+                } else {
+                    None
+                }
+            });
+        if let Some((_, sid, path)) = best {
+            return Some(DetectedSession {
+                provider_id: Provider::Codex,
+                session_id: sid,
+                source_path: path.to_string_lossy().into_owned(),
+                title: None,
+            });
+        }
+        None
+    }
+}
+
+fn terminate_entry(entry: &mut PtyEntry) {
+    if let Some(root_pid) = entry.pid {
+        let system = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+        );
+        for (child_pid, name) in collect_descendants(root_pid, &system).into_iter().rev() {
+            if !is_ignored_helper_process(&name.to_lowercase()) {
+                if let Some(proc_info) = system.process(sysinfo::Pid::from_u32(child_pid)) {
+                    let _ = proc_info.kill();
+                }
+            }
+        }
+    }
+    let _ = entry.killer.kill();
+}
+
+pub fn paste_temp_dir() -> PathBuf {
+    env::temp_dir().join("session-manager")
+}
+
+pub fn cleanup_old_pastes() {
+    let dir = paste_temp_dir();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(24 * 60 * 60))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_paste_png = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("paste-") && n.ends_with(".png"));
+        if !is_paste_png {
+            continue;
+        }
+        if let Ok(st) = entry.metadata() {
+            if st.modified().is_ok_and(|m| m < cutoff) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+pub fn save_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<String> {
+    if width == 0 || height == 0 || rgba.is_empty() {
+        return Err("剪贴板中没有有效图像".into());
+    }
+    let dir = paste_temp_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时截图目录：{e}"))?;
+    let path = dir.join(format!("paste-{}.png", Uuid::new_v4().simple()));
+    let file = File::create(&path).map_err(|e| format!("无法创建临时截图：{e}"))?;
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|e| format!("写入 PNG 头失败：{e}"))?;
+    png_writer
+        .write_image_data(rgba)
+        .map_err(|e| format!("写入 PNG 图像失败：{e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}

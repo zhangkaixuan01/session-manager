@@ -213,15 +213,21 @@ fn preview_merges_fragments_filters_injection_and_caps_messages() {
         "<system-reminder>hidden</system-reminder>真实问题",
         "2026-11-09T00:00:00Z",
     ));
+    let short = f.claude(OTHER, &lines);
+    let short_preview = sessions::preview(&short, Provider::Claude).unwrap();
+    assert_eq!(short_preview.messages[0].text, "答案一\n答案二");
+    assert_eq!(short_preview.messages[1].text, "真实问题");
+    assert!(!short_preview.truncated);
+
     for i in 0..510 {
         lines.push(user(ID, &format!("line {i}"), "2026-11-09T00:00:00Z"));
     }
     let p = f.claude(ID, &lines);
     let preview = sessions::preview(&p, Provider::Claude).unwrap();
-    assert_eq!(preview.messages[0].text, "答案一\n答案二");
-    assert_eq!(preview.messages[1].text, "真实问题");
     assert_eq!(preview.messages.len(), 500);
     assert!(preview.truncated);
+    assert_eq!(preview.messages[0].text, "line 10");
+    assert_eq!(preview.messages[499].text, "line 509");
 }
 #[test]
 fn claude_to_codex_preserves_source_mixed_content_and_registers() {
@@ -463,5 +469,175 @@ fn recycle_bin_roundtrip_restores_session_and_sidecar() {
     assert_eq!(
         fs::read_to_string(sidecar.join("fixture.txt")).unwrap(),
         "fixture"
+    );
+}
+
+#[test]
+fn claude_custom_title_survives_large_trailing_output_and_clone_roundtrip() {
+    let f = Fixture::new();
+    let big = "x".repeat(300 * 1024);
+    let p = f.claude(
+        ID,
+        &[
+            user(ID, "初始提问", "2026-11-09T00:00:00Z"),
+            json!({"type":"custom-title","customTitle":"持久标题","sessionId":ID}),
+            user(ID, &big, "2026-11-09T00:01:00Z"),
+            user(ID, "最新提问", "2026-11-09T00:02:00Z"),
+        ],
+    );
+    let mut b = Backend::new(f.roots.clone());
+    let list = b.list(Provider::Claude);
+    assert_eq!(list[0].title.as_deref(), Some("持久标题"));
+
+    let cloned = convert::clone_session(&f.roots, &args(Provider::Claude, &p)).unwrap();
+    assert_eq!(cloned["ok"], true);
+    assert_eq!(cloned["targetProvider"], "claude");
+    let list_after = b.list(Provider::Claude);
+    assert_eq!(list_after.len(), 2);
+}
+
+#[test]
+fn claude_active_branch_prunes_dead_forks_and_syncs_codex_name_and_legacy_mode() {
+    let f = Fixture::new();
+    let db = f.db();
+    db.execute_batch(
+        "ALTER TABLE threads ADD COLUMN name TEXT; ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'legacy'; ALTER TABLE threads ADD COLUMN sandbox_policy TEXT DEFAULT '';",
+    )
+    .unwrap();
+
+    let p = f.claude(
+        ID,
+        &[
+            json!({"type":"mode","sessionId":ID}),
+            json!({"type":"user","uuid":"u1","parentUuid":null,"sessionId":ID,"cwd":"D:\\project","timestamp":"2026-11-09T00:00:00Z","message":{"role":"user","content":"主线提问"}}),
+            json!({"type":"assistant","uuid":"u_dead","parentUuid":"u1","sessionId":ID,"cwd":"D:\\project","timestamp":"2026-11-09T00:00:01Z","message":{"role":"assistant","content":"已废弃分支回答"}}),
+            json!({"type":"attachment","uuid":"u_att","parentUuid":"u1","sessionId":ID,"cwd":"D:\\project"}),
+            json!({"type":"assistant","uuid":"u2","parentUuid":"u_att","sessionId":ID,"cwd":"D:\\project","timestamp":"2026-11-09T00:00:02Z","message":{"role":"assistant","content":"生效分支回答"}}),
+        ],
+    );
+
+    let res = convert::convert(&f.roots, &args(Provider::Claude, &p)).unwrap();
+    let new_id = res["newSessionId"].as_str().unwrap();
+    // Codex copies use time-ordered UUIDv7 (version nibble '7').
+    assert_eq!(new_id.chars().nth(14), Some('7'));
+
+    let (rollout_path, db_name, history_mode, sandbox): (String, String, String, String) = db
+        .query_row(
+            "SELECT rollout_path, name, history_mode, sandbox_policy FROM threads WHERE id=?1",
+            [new_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert!(db_name.contains("测试标题"));
+    assert_eq!(history_mode, "legacy");
+    assert!(sandbox.contains("workspace-write"));
+
+    let converted_body = fs::read_to_string(&rollout_path).unwrap();
+    assert!(converted_body.contains("生效分支回答"));
+    assert!(!converted_body.contains("已废弃分支回答"));
+
+    // Verify renaming updates both `title` and `name` in Codex SQLite.
+    let mut b = Backend::new(f.roots.clone());
+    b.rename(RenameArgs {
+        provider_id: Provider::Codex,
+        source_path: rollout_path,
+        session_id: new_id.into(),
+        new_title: "新双列标题".into(),
+    })
+    .unwrap();
+    let (t_col, n_col): (String, String) = db
+        .query_row(
+            "SELECT title, name FROM threads WHERE id=?1",
+            [new_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(t_col, "新双列标题");
+    assert_eq!(n_col, "新双列标题");
+}
+
+#[test]
+fn codex_parallel_tools_builtin_searches_and_id_sanitization_to_claude() {
+    let f = Fixture::new();
+    let p = f.codex(&[
+        codex_meta(),
+        item(json!({"type":"message","role":"developer","content":[{"type":"input_text","text":"system rules"}]})),
+        item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"查一下资料"}]})),
+        item(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"并行执行两个调用"}]})),
+        item(json!({"type":"function_call","call_id":"call:mcp.1","name":"read","arguments":"{}"})),
+        item(json!({"type":"tool_search_call","call_id":"ts_1","arguments":"{\"q\":\"git\"}"})),
+        item(json!({"type":"function_call_output","call_id":"call:mcp.1","output":"ok1"})),
+        item(json!({"type":"tool_search_output","call_id":"ts_1","tools":["git_status"]})),
+        item(json!({"type":"web_search_call","status":"completed","action":{"type":"search","query":"rust"}})),
+    ]);
+
+    let res = convert::convert(&f.roots, &args(Provider::Codex, &p)).unwrap();
+    assert_eq!(res["ok"], true);
+    assert!(res["warnings"].as_array().unwrap().is_empty());
+
+    let out_path = PathBuf::from(res["newSourcePath"].as_str().unwrap());
+    let records = storage::history(&out_path).unwrap();
+    let first_assistant = records
+        .iter()
+        .find(|r| r["type"] == "assistant")
+        .expect("assistant message exists");
+    let blocks = first_assistant["message"]["content"].as_array().unwrap();
+    // Text + 2 parallel calls (`call_mcp_1` and `ts_1`) merged into one assistant message!
+    let tool_ids: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| b["id"].as_str())
+        .collect();
+    assert_eq!(tool_ids, vec!["call_mcp_1", "ts_1"]);
+}
+
+#[test]
+fn preview_filters_claude_api_request_blobs_sidechains_dead_branches_and_codex_internal_context() {
+    let f = Fixture::new();
+    let claude_path = f.claude(
+        ID,
+        &[
+            json!({"type":"user","uuid":"u1","parentUuid":null,"sessionId":ID,"cwd":"D:\\project","message":{"role":"user","content":"真实用户提问"}}),
+            json!({"type":"api-request-blob","sessionId":ID,"message":{"role":"user","content":[{"type":"text","text":"打包请求重复文本，不应出现在预览"}]}}),
+            json!({"type":"api-request-blob","sessionId":ID,"message":{"role":"assistant","content":[{"type":"text","text":"打包助手副本，不应出现在预览"}]}}),
+            json!({"type":"assistant","uuid":"u_side","parentUuid":"u1","isSidechain":true,"sessionId":ID,"message":{"role":"assistant","content":"子代理旁路输出，不应出现在主预览"}}),
+            json!({"type":"assistant","uuid":"u_dead","parentUuid":"u1","sessionId":ID,"message":{"role":"assistant","content":"废弃重试分支"}}),
+            json!({"type":"assistant","uuid":"u2a","parentUuid":"u1","sessionId":ID,"message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"最终有效"}]}}),
+            json!({"type":"assistant","uuid":"u2b","parentUuid":"u2a","sessionId":ID,"message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"最终有效回答"}]}}),
+            json!({"type":"user","uuid":"u3","parentUuid":"u2b","sessionId":ID,"message":{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"AAAA"}}]}}),
+        ],
+    );
+    let claude_preview = sessions::preview(&claude_path, Provider::Claude).unwrap();
+    let claude_texts: Vec<&str> = claude_preview
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        claude_texts,
+        vec!["真实用户提问", "最终有效回答", "[图片附件]"]
+    );
+
+    let codex_path = f.codex(&[
+        codex_meta(),
+        item(json!({"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions instructions> sandbox"}]})),
+        item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"<codex_internal_context source=\"goal\"> Continue working"}]})),
+        item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"真正的 Codex 提问"}]})),
+        item(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"真正的 Codex 回答"}]})),
+        item(json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_text","text":"帮看报错图"}]})),
+    ]);
+    let codex_preview = sessions::preview(&codex_path, Provider::Codex).unwrap();
+    let codex_texts: Vec<&str> = codex_preview
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        codex_texts,
+        vec![
+            "真正的 Codex 提问",
+            "真正的 Codex 回答",
+            "[图片附件]\n帮看报错图"
+        ]
     );
 }

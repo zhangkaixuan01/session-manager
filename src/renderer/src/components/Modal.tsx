@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
-/** 模态框外壳：遮罩点击关闭、Esc 关闭、打开时焦点入框 */
+/** 模态框外壳：仅首次挂载时定焦（防止后台轮询重渲染抢焦点）、Esc 栈顶拦截、关闭后自动归还先前焦点 */
 export function Modal({
   title,
   onClose,
@@ -13,26 +13,45 @@ export function Modal({
   width?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    const first = ref.current?.querySelector<HTMLElement>('input, textarea, button')
+    const previousFocus = document.activeElement as HTMLElement | null
+    const first = ref.current?.querySelector<HTMLElement>(
+      'input:not([disabled]), textarea:not([disabled]), button[data-primary="true"]:not([disabled]), button:not([disabled])'
+    )
     first?.focus()
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onCloseRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      requestAnimationFrame(() => {
+        if (previousFocus && typeof previousFocus.focus === 'function') {
+          previousFocus.focus()
+        }
+      })
+    }
+  }, [])
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div ref={ref} className={`${width} rounded-xl border border-zinc-300 bg-white shadow-2xl dark:border-zinc-700/60 dark:bg-zinc-900`}>
-        <div className="border-b border-zinc-200 px-5 py-3.5 text-sm font-medium text-zinc-900 dark:border-zinc-800 dark:text-zinc-200">
+      <div
+        ref={ref}
+        className={`${width} max-w-[92vw] rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] text-[var(--sm-fg)] shadow-2xl`}
+      >
+        <div className="border-b border-[var(--sm-border)] px-5 py-3.5 text-sm font-semibold">
           {title}
         </div>
         {children}

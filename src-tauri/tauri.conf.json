@@ -12,12 +12,12 @@
   "app": {
     "windows": [{
       "label": "main",
-      "title": "Session Manager — 会话管理",
-      "width": 1200,
-      "height": 760,
-      "minWidth": 860,
-      "minHeight": 520,
-      "backgroundColor": "#18181b",
+      "title": "Session Manager",
+      "width": 1360,
+      "height": 840,
+      "minWidth": 900,
+      "minHeight": 560,
+      "backgroundColor": "#0d0e11",
       "theme": "Dark"
     }],
     "security": {
@@ -30,7 +30,7 @@
     "targets": ["nsis", "dmg", "app"],
     "icon": ["../build/icon.png", "../build/icon@512.png", "../build/icon.ico", "icons/icon.icns"],
     "category": "DeveloperTool",
-    "shortDescription": "Claude Code 与 Codex 本地会话管理器",
+    "shortDescription": "内置分屏终端的 Claude Code 与 Codex 本地会话管理器",
     "homepage": "https://github.com/zhangkaixuan01/session-manager",
     "macOS": {
       "signingIdentity": "-"
