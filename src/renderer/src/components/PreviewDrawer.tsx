@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -56,6 +56,7 @@ export function PreviewDrawer({
   onConvertToSplit: (s: SessionMeta) => void
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
   const [atTop, setAtTop] = useState(true)
   const [atBottom, setAtBottom] = useState(true)
 
@@ -74,10 +75,22 @@ export function PreviewDrawer({
   )
 
   const syncScrollEdgeState = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    setAtTop(el.scrollTop <= 24)
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 24)
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const el = scrollRef.current
+      if (!el) return
+      const nextTop = el.scrollTop <= 24
+      const nextBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+      setAtTop((prev) => (prev === nextTop ? prev : nextTop))
+      setAtBottom((prev) => (prev === nextBottom ? prev : nextBottom))
+    })
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+    }
   }, [])
 
   // 加载完成后默认滚动到底部最新消息处
@@ -294,7 +307,7 @@ export function PreviewDrawer({
   )
 }
 
-function TurnGroupView({
+const TurnGroupView = memo(function TurnGroupView({
   group,
   providerId
 }: {
@@ -389,7 +402,7 @@ function TurnGroupView({
       </div>
     </div>
   )
-}
+})
 
 function CodeFence({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false)

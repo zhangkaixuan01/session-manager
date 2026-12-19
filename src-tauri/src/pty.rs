@@ -518,12 +518,15 @@ impl PtyManager {
             let map = self.entries.lock().ok()?;
             map.get(pane_id)?.pid?
         };
-        let system =
-            sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
-                sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
-            ));
+        let target_pid = sysinfo::Pid::from_u32(root_pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[target_pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
+        );
         let cwd = system
-            .process(sysinfo::Pid::from_u32(root_pid))?
+            .process(target_pid)?
             .cwd()?
             .to_string_lossy()
             .into_owned();
@@ -620,12 +623,19 @@ impl PtyManager {
             let entry = map.get(pane_id)?;
             (entry.pid?, entry.cwd.clone(), entry.spawned_at_ms)
         };
-        let system =
-            sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
-                sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
-            ));
+        // Lightweight tree snapshot (no global PEB cwd queries across unrelated OS processes),
+        // then refresh cwd ONLY for root_pid and reuse `&system` for Claude PID lookup.
+        let mut system = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+        );
+        let target_pid = sysinfo::Pid::from_u32(root_pid);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[target_pid]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
+        );
         if let Some(live_dir) = system
-            .process(sysinfo::Pid::from_u32(root_pid))
+            .process(target_pid)
             .and_then(|p| p.cwd())
             .map(|p| p.to_string_lossy().into_owned())
             .filter(|s| !s.trim().is_empty())
@@ -643,8 +653,8 @@ impl PtyManager {
         }
         let claimed: HashSet<String> = claimed_ids.iter().map(|s| s.to_lowercase()).collect();
 
-        // 1. Exact PID-tree match for Claude Code via ~/.claude/sessions/*.json
-        let claude_live = sessions::live_by_pid(roots);
+        // 1. Exact PID-tree match for Claude Code via ~/.claude/sessions/*.json (reusing &system)
+        let claude_live = sessions::live_by_pid_with_system(roots, &system);
         for (child_pid, _) in &descendants {
             if let Some(sid) = claude_live.get(child_pid) {
                 if claimed.contains(&sid.to_lowercase()) {

@@ -10,9 +10,14 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        LazyLock,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static SEARCH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -156,11 +161,8 @@ fn mtime(p: &Path) -> Option<i64> {
         .map(|t| t.as_millis() as i64)
 }
 
-pub fn live_by_pid(roots: &Roots) -> HashMap<u32, String> {
+pub fn live_by_pid_with_system(roots: &Roots, system: &sysinfo::System) -> HashMap<u32, String> {
     let mut result = HashMap::new();
-    let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-    );
     for p in storage::files(&roots.claude.join("sessions")) {
         let Ok(data) = fs::read_to_string(p) else {
             continue;
@@ -176,6 +178,13 @@ pub fn live_by_pid(roots: &Roots) -> HashMap<u32, String> {
         }
     }
     result
+}
+
+pub fn live_by_pid(roots: &Roots) -> HashMap<u32, String> {
+    let system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+    );
+    live_by_pid_with_system(roots, &system)
 }
 
 pub fn live(roots: &Roots) -> HashSet<String> {
@@ -215,25 +224,47 @@ pub fn recent_codex_files(roots: &Roots) -> Vec<PathBuf> {
 
 pub fn live_codex(roots: &Roots) -> HashSet<String> {
     let mut result = HashSet::new();
-    let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(
-            sysinfo::ProcessRefreshKind::nothing()
-                .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-                .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
-        ),
+    // Phase 1: lightweight process-name snapshot without opening Win32 PEB handles across all OS processes
+    let mut system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
     );
+    let candidate_pids: Vec<sysinfo::Pid> = system
+        .processes()
+        .iter()
+        .filter_map(|(pid, proc_info)| {
+            let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
+            (name.contains("codex") || name.contains("node") || name.contains("bun"))
+                .then_some(*pid)
+        })
+        .collect();
+    if candidate_pids.is_empty() {
+        return result;
+    }
+
+    // Phase 2: fetch cmdline & cwd ONLY for the few candidate PIDs (cuts syscalls by ~50x on Windows)
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&candidate_pids),
+        false,
+        sysinfo::ProcessRefreshKind::nothing()
+            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+
     let mut unflagged_codex_cwds: HashSet<String> = HashSet::new();
     let mut has_any_unflagged_codex = false;
 
-    for process in system.processes().values() {
-        let name = process.name().to_string_lossy().to_lowercase();
+    for pid in &candidate_pids {
+        let Some(process) = system.process(*pid) else {
+            continue;
+        };
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
         let cmd_joined = process
             .cmd()
             .iter()
             .map(|s| s.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        if name.contains("codex") || cmd_joined.contains("codex") {
+        if name.contains("codex") || cmd_joined.to_ascii_lowercase().contains("codex") {
             let mut found_uuid = false;
             for m in UUID_RE.find_iter(&cmd_joined) {
                 result.insert(m.as_str().to_lowercase());
@@ -812,6 +843,7 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
     if trimmed.chars().count() < 2 {
         return HashMap::new();
     }
+    let my_gen = SEARCH_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let q_lower = trimmed.to_lowercase();
     let mut hits = HashMap::new();
 
@@ -835,7 +867,9 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
         paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
 
         for path in paths {
-            if hits.len() >= MAX_MATCHED_SESSIONS {
+            if hits.len() >= MAX_MATCHED_SESSIONS
+                || SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen
+            {
                 return hits;
             }
             let Ok(meta) = fs::metadata(&path) else {

@@ -71,7 +71,7 @@ export interface DrawerSessionActions {
   onPickDirectory: () => void
 }
 
-export function SessionDrawer({
+export const SessionDrawer = memo(function SessionDrawer({
   collapsed,
   onToggleCollapse,
   allSessions,
@@ -212,12 +212,21 @@ export function SessionDrawer({
       e.preventDefault()
       const startX = e.clientX
       const startW = width
+      let rafId: number | null = null
+      let latestX = startX
       const onMove = (ev: PointerEvent) => {
-        const next = Math.min(460, Math.max(256, startW + (ev.clientX - startX)))
-        setWidth(next)
+        latestX = ev.clientX
+        if (rafId !== null) return
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          const next = Math.min(460, Math.max(256, startW + (latestX - startX)))
+          setWidth((prev) => (prev === next ? prev : next))
+        })
       }
       const onUp = (ev: PointerEvent) => {
+        if (rafId !== null) cancelAnimationFrame(rafId)
         const finalW = Math.min(460, Math.max(256, startW + (ev.clientX - startX)))
+        setWidth(finalW)
         localStorage.setItem(DRAWER_WIDTH_KEY, String(finalW))
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
@@ -678,7 +687,7 @@ export function SessionDrawer({
                     keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
                   }
                   menuOpen={rowMenu?.key === rowKey}
-                  onToggleMenu={(anchorRect) => toggleRowMenu(rowKey, s, anchorRect)}
+                  onToggleMenu={toggleRowMenu}
                   actions={actions}
                 />
               )
@@ -742,7 +751,7 @@ export function SessionDrawer({
                               keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
                             }
                             menuOpen={rowMenu?.key === rowKey}
-                            onToggleMenu={(anchorRect) => toggleRowMenu(rowKey, s, anchorRect)}
+                            onToggleMenu={toggleRowMenu}
                             actions={actions}
                           />
                         )
@@ -767,7 +776,7 @@ export function SessionDrawer({
       />
     </aside>
   )
-}
+})
 
 function RailBtn({
   title,
@@ -821,6 +830,7 @@ function FilterTab({
 }
 
 const SessionCardRow = memo(function SessionCardRow({
+  rowKey,
   session,
   showProjectName,
   selectedForPreview,
@@ -839,7 +849,11 @@ const SessionCardRow = memo(function SessionCardRow({
   boundLiveState?: BoundSessionLiveState
   matchedSnippet?: string
   menuOpen: boolean
-  onToggleMenu: (anchorRect: { left: number; right: number; top: number; bottom: number }) => void
+  onToggleMenu: (
+    rowKey: string,
+    session: SessionMeta,
+    anchorRect: { left: number; right: number; top: number; bottom: number }
+  ) => void
   actions: DrawerSessionActions
 }) {
   const isClaude = session.providerId === 'claude'
@@ -863,6 +877,7 @@ const SessionCardRow = memo(function SessionCardRow({
 
   return (
     <div
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         const target = e.target as HTMLElement
@@ -886,7 +901,7 @@ const SessionCardRow = memo(function SessionCardRow({
       onContextMenu={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        onToggleMenu({
+        onToggleMenu(rowKey, session, {
           left: e.clientX,
           right: e.clientX,
           top: e.clientY,
@@ -965,7 +980,7 @@ const SessionCardRow = memo(function SessionCardRow({
                 title="更多操作（右键）"
                 onClick={() => {
                   const box = moreBtnRef.current?.getBoundingClientRect()
-                  if (box) onToggleMenu(box)
+                  if (box) onToggleMenu(rowKey, session, box)
                 }}
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />

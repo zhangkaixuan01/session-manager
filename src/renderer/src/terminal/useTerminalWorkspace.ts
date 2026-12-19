@@ -199,6 +199,12 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
 
   const panesRef = useRef<Record<string, TerminalPaneModel>>(initial.panes)
   panesRef.current = panes
+  const layoutRef = useRef<SplitLayoutNode | null>(initial.layout)
+  layoutRef.current = layout
+  const activePaneIdRef = useRef<string | null>(initial.activePaneId)
+  activePaneIdRef.current = activePaneId
+  const zoomedPaneIdRef = useRef<string | null>(null)
+  zoomedPaneIdRef.current = zoomedPaneId
   const paneRectsRef = useRef<
     Record<string, { left: number; top: number; width: number; height: number }>
   >({})
@@ -220,6 +226,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     if (recentDirs[0]) return recentDirs[0]
     return defaultHomeDir ?? ''
   }, [selectedDir, activePaneId, panes, recentDirs, defaultHomeDir])
+  const effectiveDefaultDirRef = useRef(effectiveDefaultDir)
+  effectiveDefaultDirRef.current = effectiveDefaultDir
 
   const rememberDir = useCallback((dir: string | null | undefined) => {
     const clean = (dir ?? '').trim().replace(/[\\/]+$/, '')
@@ -283,12 +291,15 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     [clearPaneAttention, triggerFlash]
   )
 
-  // Persist workspace snapshot whenever layout, panes metadata, or selectedDir updates (and flush on unload)
+  // Persist workspace snapshot with 280ms debounce during high-frequency drag/zoom/status updates,
+  // while keeping flushSnapshot() synchronous and immediate on window close / beforeunload.
   const persistSnapshot = useCallback(() => {
     try {
-      const leafIds = collectLeafIds(layout)
+      const currentLayout = layoutRef.current
+      const currentPanes = panesRef.current
+      const leafIds = collectLeafIds(currentLayout)
       const persistedPanes: PersistedPaneSnapshot[] = leafIds
-        .map((id) => panes[id])
+        .map((id) => currentPanes[id])
         .filter((p): p is TerminalPaneModel => Boolean(p))
         .map((p) => ({
           id: p.id,
@@ -302,20 +313,21 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
           fontSize: p.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE
         }))
       const payload: PersistedWorkspaceSnapshot = {
-        layout: leafIds.length > 0 ? layout : null,
+        layout: leafIds.length > 0 ? currentLayout : null,
         panes: persistedPanes,
-        activePaneId,
-        selectedDir
+        activePaneId: activePaneIdRef.current,
+        selectedDir: effectiveDefaultDirRef.current
       }
       localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(payload))
     } catch {
       // ignore storage failure
     }
-  }, [layout, panes, activePaneId, selectedDir])
+  }, [])
 
   useEffect(() => {
-    persistSnapshot()
-  }, [persistSnapshot])
+    const timer = setTimeout(persistSnapshot, 280)
+    return () => clearTimeout(timer)
+  }, [layout, panes, activePaneId, selectedDir, persistSnapshot])
 
   useEffect(() => {
     const onBeforeUnload = () => persistSnapshot()
@@ -326,7 +338,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const createPane = useCallback(
     (input: CreatePaneInput): string => {
       const id = mintPaneId()
-      const cwd = (input.cwd ?? effectiveDefaultDir).trim()
+      const cwd = (input.cwd ?? effectiveDefaultDirRef.current).trim()
       if (cwd) rememberDir(cwd)
       const newPane: TerminalPaneModel = {
         id,
@@ -370,7 +382,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
           prevLayout,
           id,
           normalizeProjectKey(cwd, isMac),
-          input.preferredAnchorPaneId ?? activePaneId,
+          input.preferredAnchorPaneId ?? activePaneIdRef.current,
           getPaneProject,
           paneRectsRef.current
         )
@@ -380,7 +392,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       setFocusPulse({ paneId: id, seq: focusRequestSeq.current++ })
       return id
     },
-    [activePaneId, effectiveDefaultDir, isMac, rememberDir]
+    [isMac, rememberDir]
   )
 
   /** 打开历史会话：若已在某个窗格运行则直接聚焦闪烁（防双开写坏同一份会话），否则新建/分屏恢复 */
@@ -389,7 +401,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       session: SessionMeta,
       split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
     ): { reused: boolean; paneId: string } => {
-      const existing = Object.values(panes).find(
+      const existing = Object.values(panesRef.current).find(
         (p) =>
           p.boundSessionId &&
           p.boundSessionId.toLowerCase() === session.sessionId.toLowerCase() &&
@@ -402,7 +414,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       const inheritedTitle =
         session.title && session.titleSource !== 'dir' ? session.title : null
       const paneId = createPane({
-        cwd: session.projectDir ?? effectiveDefaultDir,
+        cwd: session.projectDir ?? effectiveDefaultDirRef.current,
         launchKind: session.providerId === 'claude' ? 'claude' : 'codex',
         customTitle: inheritedTitle,
         boundSessionId: session.sessionId,
@@ -412,7 +424,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       })
       return { reused: false, paneId }
     },
-    [panes, focusPane, createPane, effectiveDefaultDir]
+    [focusPane, createPane]
   )
 
   const removePaneState = useCallback((paneId: string) => {
@@ -490,7 +502,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         if (!target) return prev
         const isWindowBlurred =
           typeof document !== 'undefined' ? !document.hasFocus() : false
-        const isPaneBackground = activePaneId !== paneId || isWindowBlurred
+        const isPaneBackground = activePaneIdRef.current !== paneId || isWindowBlurred
         const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
 
         let nextAttention: PaneAttentionKind = target.attention ?? null
@@ -531,16 +543,17 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         }
       })
     },
-    [activePaneId]
+    []
   )
 
   const focusNeighborPane = useCallback(
     (dir: 'left' | 'right' | 'up' | 'down') => {
-      const leaves = collectLeafIds(layout)
+      const leaves = collectLeafIds(layoutRef.current)
       if (leaves.length <= 1) return
-      const fromId = activePaneId && leaves.includes(activePaneId) ? activePaneId : leaves[0]
+      const currActive = activePaneIdRef.current
+      const fromId = currActive && leaves.includes(currActive) ? currActive : leaves[0]
       if (!fromId) return
-      if (zoomedPaneId) {
+      if (zoomedPaneIdRef.current) {
         const idx = leaves.indexOf(fromId)
         const delta = dir === 'left' || dir === 'up' ? -1 : 1
         const nextId = leaves[(idx + delta + leaves.length) % leaves.length]
@@ -552,7 +565,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         focusPane(neighbor, true)
       }
     },
-    [layout, activePaneId, zoomedPaneId, focusPane]
+    [focusPane]
   )
 
   const attentionQueues = useMemo(() => {
@@ -574,15 +587,17 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       orderedIds: [...needsInputIds, ...doneIds]
     }
   }, [layout, panes])
+  const attentionOrderedIdsRef = useRef<string[]>([])
+  attentionOrderedIdsRef.current = attentionQueues.orderedIds
 
   const jumpToNextAttentionPane = useCallback(() => {
-    const queue = attentionQueues.orderedIds
+    const queue = attentionOrderedIdsRef.current
     if (queue.length === 0) return
-    const nextId = queue.find((id) => id !== activePaneId) ?? queue[0]
+    const nextId = queue.find((id) => id !== activePaneIdRef.current) ?? queue[0]
     if (nextId) {
       focusPane(nextId, true)
     }
-  }, [attentionQueues.orderedIds, activePaneId, focusPane])
+  }, [focusPane])
 
   const setSplitRatio = useCallback((splitId: string, ratio: number) => {
     setLayout((prev) => updateSplitRatio(prev, splitId, ratio))
@@ -631,6 +646,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
   }, [])
 
+  const prevBoundIdsRef = useRef<Map<string, string>>(new Map())
   const boundSessionIds = useMemo(() => {
     const map = new Map<string, string>()
     for (const p of Object.values(panes)) {
@@ -638,6 +654,18 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         map.set(p.boundSessionId.toLowerCase(), p.id)
       }
     }
+    const prev = prevBoundIdsRef.current
+    if (prev.size === map.size) {
+      let same = true
+      for (const [k, v] of map) {
+        if (prev.get(k) !== v) {
+          same = false
+          break
+        }
+      }
+      if (same) return prev
+    }
+    prevBoundIdsRef.current = map
     return map
   }, [panes])
 

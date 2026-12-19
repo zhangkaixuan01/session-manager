@@ -87,7 +87,7 @@ export interface HoveredPaneDropTarget {
   zone: SplitDropZone
 }
 
-export function TerminalStage({
+export const TerminalStage = memo(function TerminalStage({
   layout,
   panes,
   activePaneId,
@@ -191,6 +191,15 @@ export function TerminalStage({
   })
   const [externalDropPaneId, setExternalDropPaneId] = useState<string | null>(null)
 
+  const zoomedRect = useMemo<PaneRect>(
+    () => ({
+      left: 0,
+      top: 0,
+      width: Math.max(0, stageSize.width),
+      height: Math.max(0, stageSize.height)
+    }),
+    [stageSize.width, stageSize.height]
+  )
   const leafIds = useMemo(() => collectLeafIds(layout), [layout])
   const leafIdSet = useMemo(() => new Set(leafIds), [leafIds])
   // 按创建顺序稳定渲染 TerminalPaneCard，即使归拢/重排布局也绝不触发 DOM insertBefore，100% 保持 xterm WebGL 与焦点
@@ -446,12 +455,7 @@ export function TerminalStage({
             const isZoomed = zoomedPaneId === pane.id
             const visible = zoomedPaneId === null || isZoomed
             const effectiveRect: PaneRect | null = isZoomed
-              ? {
-                  left: 0,
-                  top: 0,
-                  width: Math.max(0, stageSize.width),
-                  height: Math.max(0, stageSize.height)
-                }
+              ? zoomedRect
               : (rects[pane.id] ?? null)
             const dropZone =
               sessionDrag && hoveredDropTarget?.paneId === pane.id
@@ -556,7 +560,7 @@ export function TerminalStage({
       )}
     </div>
   )
-}
+})
 
 function SplitSkeletonNode({
   node,
@@ -639,16 +643,29 @@ function SplitResizeHandle({
     e.stopPropagation()
     const container = containerRef.current
     if (!container) return
+    const box = container.getBoundingClientRect()
+    const span = Math.max(1, isHorizontal ? box.width : box.height)
+    const origin = isHorizontal ? box.left : box.top
     setDragging(true)
 
+    let rafId: number | null = null
+    let latestCoord = isHorizontal ? e.clientX : e.clientY
+
     const onMove = (ev: PointerEvent) => {
-      const box = container.getBoundingClientRect()
-      const next = isHorizontal
-        ? (ev.clientX - box.left) / Math.max(1, box.width)
-        : (ev.clientY - box.top) / Math.max(1, box.height)
-      onRatioChange(next)
+      latestCoord = isHorizontal ? ev.clientX : ev.clientY
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        onRatioChange((latestCoord - origin) / span)
+      })
     }
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      const finalCoord = isHorizontal ? ev.clientX : ev.clientY
+      onRatioChange((finalCoord - origin) / span)
       setDragging(false)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)

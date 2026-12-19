@@ -216,6 +216,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
+  const lastPtySizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 })
+  const resizeThrottleRef = useRef<{
+    lastFitAt: number
+    timer: ReturnType<typeof setTimeout> | null
+  }>({ lastFitAt: 0, timer: null })
 
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
@@ -380,8 +385,27 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let oscOwnedStatus = false
     let outputIdleTimer: ReturnType<typeof setTimeout> | null = null
     let promptCheckTimer: ReturnType<typeof setTimeout> | null = null
+    let writeFlushRaf: number | null = null
+    let pendingWriteBuf = ''
     let lastActivityAt = Date.now()
     let recentOutputTail = ''
+    lastPtySizeRef.current = { cols: 0, rows: 0 }
+
+    const MAX_FRAME_WRITE_CHARS = 131_072 // 128K chars per 16ms frame keeps UI 60/120fps responsive under multi-MB floods
+    const flushPendingWrites = () => {
+      writeFlushRaf = null
+      if (disposed || !pendingWriteBuf) return
+      if (pendingWriteBuf.length <= MAX_FRAME_WRITE_CHARS) {
+        const chunk = pendingWriteBuf
+        pendingWriteBuf = ''
+        term.write(chunk)
+      } else {
+        const slice = pendingWriteBuf.slice(0, MAX_FRAME_WRITE_CHARS)
+        pendingWriteBuf = pendingWriteBuf.slice(MAX_FRAME_WRITE_CHARS)
+        term.write(slice)
+        writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+      }
+    }
 
     const term = new Terminal({
       allowProposedApi: true,
@@ -642,6 +666,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       }
       const cols = Math.max(20, term.cols || 90)
       const rows = Math.max(6, term.rows || 26)
+      lastPtySizeRef.current = { cols, rows }
       spawned = true
       const currentPane = latestRef.current.pane
       void api
@@ -660,10 +685,17 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             if (ev.type === 'output') {
               lastActivityAt = Date.now()
               const chunkStr = ev.text
-              term.write(chunkStr)
-              if (chunkStr) {
-                recentOutputTail = (recentOutputTail + chunkStr).slice(-480)
+              if (!chunkStr) return
+              // 极低延迟快慢分流：小体积按键回显 (<256 字符且无排队) 0ms 直写；海量日志流按动画帧合并节流防主线程卡顿
+              if (writeFlushRaf === null && pendingWriteBuf.length === 0 && chunkStr.length <= 256) {
+                term.write(chunkStr)
+              } else {
+                pendingWriteBuf += chunkStr
+                if (writeFlushRaf === null) {
+                  writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+                }
               }
+              recentOutputTail = (recentOutputTail + chunkStr).slice(-480)
 
               // 交互式权限询问雷达：即便 CLI 的 OSC 标题动画仍在转，若输出静默 1.1s 且尾部停在 (y/n) 等审批提示，也精准触发「待确认」
               if (promptCheckTimer) clearTimeout(promptCheckTimer)
@@ -698,6 +730,14 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 }, 2200)
               }
             } else if (ev.type === 'exit') {
+              if (writeFlushRaf !== null) {
+                cancelAnimationFrame(writeFlushRaf)
+                writeFlushRaf = null
+              }
+              if (pendingWriteBuf) {
+                term.write(pendingWriteBuf)
+                pendingWriteBuf = ''
+              }
               latestRef.current.onStatusChange(pane.id, 'exited', null, false)
               term.writeln('\r\n\x1b[90m[终端进程已结束 — 按 Enter 键可原地重新启动]\x1b[0m')
             }
@@ -713,7 +753,13 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           // Sync post-mount fit if dimensions settled after first frame
           try {
             fitAddon.fit()
-            void api.ptyResize(pane.id, term.cols, term.rows)
+            if (
+              term.cols !== lastPtySizeRef.current.cols ||
+              term.rows !== lastPtySizeRef.current.rows
+            ) {
+              lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
+              void api.ptyResize(pane.id, term.cols, term.rows)
+            }
           } catch {
             // ignore
           }
@@ -738,9 +784,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     // Auto-detect newly started Claude / Codex sessionId in unbound panes & sync macOS shell CWD fallback
     const detectTimer = setInterval(() => {
       if (disposed || !spawned) return
+      if (typeof document !== 'undefined' && document.hidden) return
       const curr = latestRef.current.pane
       if (curr.status === 'exited') return
-      if (Date.now() - lastActivityAt > 90_000 && Date.now() - curr.createdAt > 90_000) return
+      if (Date.now() - lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000) return
 
       if (latestRef.current.isMac && curr.agentKind === 'shell') {
         void api
@@ -765,6 +812,12 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     return () => {
       disposed = true
       cancelAnimationFrame(raf)
+      if (writeFlushRaf !== null) cancelAnimationFrame(writeFlushRaf)
+      pendingWriteBuf = ''
+      if (resizeThrottleRef.current.timer) {
+        clearTimeout(resizeThrottleRef.current.timer)
+        resizeThrottleRef.current.timer = null
+      }
       clearInterval(detectTimer)
       if (outputIdleTimer) clearTimeout(outputIdleTimer)
       if (promptCheckTimer) clearTimeout(promptCheckTimer)
@@ -853,31 +906,63 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     term.clearTextureAtlas()
     try {
       fitRef.current?.fit()
-      void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
+      if (
+        term.cols !== lastPtySizeRef.current.cols ||
+        term.rows !== lastPtySizeRef.current.rows
+      ) {
+        lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
+        void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
+      }
     } catch {
       // ignore transient resize error
     }
   }, [pane.id, useDarkSurface, fontSize])
 
-  // Refit xterm whenever bounding rect or visibility changes; reclaim background atlas pages when hidden behind a zoomed pane
+  // Refit xterm whenever bounding rect or visibility changes (32ms throttled during continuous splitter drag; deduplicated cols/rows)
   useEffect(() => {
     if (!visible) {
       termRef.current?.clearTextureAtlas()
       return
     }
     if (!rect || rect.width < 40 || rect.height < 40) return
-    const id = requestAnimationFrame(() => {
+
+    const applyFit = () => {
+      resizeThrottleRef.current.lastFitAt = performance.now()
       const fit = fitRef.current
       const term = termRef.current
       if (!fit || !term) return
       try {
         fit.fit()
-        void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
+        if (
+          term.cols !== lastPtySizeRef.current.cols ||
+          term.rows !== lastPtySizeRef.current.rows
+        ) {
+          lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
+          void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
+        }
       } catch {
         // ignore transient layout resize error
       }
-    })
-    return () => cancelAnimationFrame(id)
+    }
+
+    const elapsed = performance.now() - resizeThrottleRef.current.lastFitAt
+    if (elapsed >= 32) {
+      const id = requestAnimationFrame(applyFit)
+      return () => cancelAnimationFrame(id)
+    }
+    if (resizeThrottleRef.current.timer) {
+      clearTimeout(resizeThrottleRef.current.timer)
+    }
+    resizeThrottleRef.current.timer = setTimeout(() => {
+      resizeThrottleRef.current.timer = null
+      applyFit()
+    }, Math.max(8, 32 - elapsed))
+    return () => {
+      if (resizeThrottleRef.current.timer) {
+        clearTimeout(resizeThrottleRef.current.timer)
+        resizeThrottleRef.current.timer = null
+      }
+    }
   }, [pane.id, rect?.width, rect?.height, visible])
 
   // Respond to explicit focus requests

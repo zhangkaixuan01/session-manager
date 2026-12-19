@@ -33,7 +33,7 @@
 
 ## 下载安装
 
-当前版本 **v0.3.1**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程常驻内存仅约 15–25 MB，复用系统 WebView），Windows 安装包约 **4.2 MB**，macOS DMG 约 **7 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.3.1**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **4.3 MB**，macOS DMG 约 **7 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|

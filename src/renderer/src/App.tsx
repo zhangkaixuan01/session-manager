@@ -48,6 +48,7 @@ export default function App() {
 
   const [sessionDrag, setSessionDrag] = useState<SessionDragState | null>(null)
   const [hoveredDropTarget, setHoveredDropTarget] = useState<HoveredPaneDropTarget | null>(null)
+  const dragGhostRef = useRef<HTMLDivElement | null>(null)
   const visibleOrderedRef = useRef<SessionMeta[]>([])
   const suppressClickUntilRef = useRef<number>(0)
   const allowForceExitRef = useRef<boolean>(false)
@@ -67,12 +68,21 @@ export default function App() {
   const {
     activePaneId,
     clearPaneAttention,
+    createPane,
     flushSnapshot,
     focusNeighborPane,
-    jumpToNextAttentionPane
+    focusPane,
+    jumpToNextAttentionPane,
+    openSessionInTerminal,
+    rememberDir,
+    updatePaneMeta
   } = workspace
   const flushSnapshotRef = useRef(flushSnapshot)
   flushSnapshotRef.current = flushSnapshot
+  const workspacePanesRef = useRef(workspace.panes)
+  workspacePanesRef.current = workspace.panes
+  const selectedDirRef = useRef(workspace.selectedDir)
+  selectedDirRef.current = workspace.selectedDir
 
   // 并行轮询 Claude 与 Codex 双端会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
   const claudeQuery = useQuery({
@@ -313,12 +323,12 @@ export default function App() {
       split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
     ) => {
       setPreviewing(null)
-      const { reused } = workspace.openSessionInTerminal(session, split)
+      const { reused } = openSessionInTerminal(session, split)
       if (reused) {
         push('info', '该会话已在终端中开启，已为您跳转聚焦')
       }
     },
-    [workspace, push]
+    [openSessionInTerminal, push]
   )
 
   const handleConvertAndOpenSplit = useCallback(
@@ -346,8 +356,8 @@ export default function App() {
         }
         for (const w of res.warnings) push('info', w)
         void queryClient.invalidateQueries({ queryKey: ['sessions'] })
-        workspace.createPane({
-          cwd: res.projectDir ?? source.projectDir ?? workspace.selectedDir,
+        createPane({
+          cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
           launchKind: res.targetProvider === 'claude' ? 'claude' : 'codex',
           customTitle: res.newTitle ?? null,
           boundSessionId: res.newSessionId,
@@ -363,17 +373,17 @@ export default function App() {
         push('error', `转换失败：${String(err)}`)
       }
     },
-    [workspace, queryClient, push]
+    [createPane, queryClient, push]
   )
 
   const handlePickDirectory = useCallback(
     async (launchAfterPick?: PtyLaunchKind) => {
       try {
-        const picked = await api.pickDirectory(workspace.selectedDir)
+        const picked = await api.pickDirectory(selectedDirRef.current)
         if (!picked) return
-        workspace.rememberDir(picked)
+        rememberDir(picked)
         if (launchAfterPick) {
-          workspace.createPane({
+          createPane({
             cwd: picked,
             launchKind: launchAfterPick,
             customTitle: null
@@ -385,13 +395,13 @@ export default function App() {
         push('error', `选择目录失败：${String(err)}`)
       }
     },
-    [workspace, push]
+    [rememberDir, createPane, push]
   )
 
   const handleRenamePane = useCallback(
     (pane: TerminalPaneModel, nextTitle: string | null) => {
       if (pane.customTitle === nextTitle) return
-      workspace.updatePaneMeta(pane.id, { customTitle: nextTitle })
+      updatePaneMeta(pane.id, { customTitle: nextTitle })
       if (
         nextTitle !== null &&
         pane.boundSessionId &&
@@ -406,16 +416,19 @@ export default function App() {
         })
       }
     },
-    [workspace, renameMutation]
+    [updatePaneMeta, renameMutation]
   )
 
-  // Pointer Events 内部拖拽历史会话至右侧分屏
+  // Pointer Events 内部拖拽历史会话至右侧分屏（GPU translate3d 直驱幽灵胶囊，0 React 全树重渲染）
   const startPointerDrag = useCallback(
     (session: SessionMeta, startEvent: React.PointerEvent) => {
       const startX = startEvent.clientX
       const startY = startEvent.clientY
       let dragging = false
       let currentTarget: HoveredPaneDropTarget | null = null
+      let dragRafId: number | null = null
+      let latestX = startX
+      let latestY = startY
 
       const computeTarget = (cx: number, cy: number): HoveredPaneDropTarget | null => {
         const els = document.elementsFromPoint(cx, cy)
@@ -437,19 +450,37 @@ export default function App() {
       }
 
       const onMove = (ev: PointerEvent) => {
-        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY)
+        latestX = ev.clientX
+        latestY = ev.clientY
+        const dist = Math.hypot(latestX - startX, latestY - startY)
         if (!dragging && dist > 6) {
           dragging = true
           setPreviewing(null)
+          setSessionDrag({ session, clientX: latestX, clientY: latestY })
         }
-        if (dragging) {
-          setSessionDrag({ session, clientX: ev.clientX, clientY: ev.clientY })
-          currentTarget = computeTarget(ev.clientX, ev.clientY)
-          setHoveredDropTarget(currentTarget)
+        if (dragging && dragRafId === null) {
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = null
+            if (dragGhostRef.current) {
+              dragGhostRef.current.style.transform = `translate3d(${latestX + 12}px, ${latestY + 12}px, 0)`
+            }
+            const nextTarget = computeTarget(latestX, latestY)
+            const changed =
+              (currentTarget?.paneId ?? null) !== (nextTarget?.paneId ?? null) ||
+              (currentTarget?.zone ?? null) !== (nextTarget?.zone ?? null)
+            currentTarget = nextTarget
+            if (changed) {
+              setHoveredDropTarget(nextTarget)
+            }
+          })
         }
       }
 
       const onUp = () => {
+        if (dragRafId !== null) {
+          cancelAnimationFrame(dragRafId)
+          dragRafId = null
+        }
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
         if (dragging) {
@@ -489,21 +520,20 @@ export default function App() {
       onDelete: (s) => setDeleting(s),
       onStartPointerDrag: startPointerDrag,
       onNewTerminalInDir: (dir) => {
-        workspace.createPane({ cwd: dir, launchKind: 'shell', customTitle: null })
+        createPane({ cwd: dir, launchKind: 'shell', customTitle: null })
       },
       onPickDirectory: () => void handlePickDirectory('shell')
     }),
     [
-      workspace,
+      createPane,
       handleOpenSessionInTerminal,
       handleConvertAndOpenSplit,
       handlePickDirectory,
-      startPointerDrag,
-      push
+      startPointerDrag
     ]
   )
 
-  const checkUpdates = async () => {
+  const checkUpdates = useCallback(async () => {
     setCheckingUpdate(true)
     try {
       const r = await api.checkUpdates()
@@ -520,7 +550,114 @@ export default function App() {
     } finally {
       setCheckingUpdate(false)
     }
-  }
+  }, [push])
+
+  const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
+  const handleOpenQuickPalette = useCallback(() => setQuickOpen(true), [])
+  const handleRefreshSessions = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+    [queryClient]
+  )
+  const handleCreateTerminalFromDrawer = useCallback(
+    (kind: PtyLaunchKind) =>
+      createPane({
+        cwd: selectedDirRef.current,
+        launchKind: kind,
+        customTitle: null
+      }),
+    [createPane]
+  )
+  const handlePickDirAndLaunch = useCallback(
+    () => void handlePickDirectory('shell'),
+    [handlePickDirectory]
+  )
+  const handleSwitchDefaultDir = useCallback(
+    () => void handlePickDirectory(),
+    [handlePickDirectory]
+  )
+  const handleCheckUpdates = useCallback(() => void checkUpdates(), [checkUpdates])
+  const handleVisibleListChange = useCallback((list: SessionMeta[]) => {
+    visibleOrderedRef.current = list
+  }, [])
+  const handleLaunchFromEmpty = useCallback(
+    (kind: PtyLaunchKind, wtName?: string) =>
+      createPane({
+        cwd: selectedDirRef.current,
+        launchKind: kind,
+        worktreeName: wtName,
+        customTitle: null
+      }),
+    [createPane]
+  )
+  const handleFocusStagePane = useCallback((id: string) => focusPane(id), [focusPane])
+  const handleCwdChanged = useCallback(
+    (paneId: string, nextCwd: string) => updatePaneMeta(paneId, { cwd: nextCwd }),
+    [updatePaneMeta]
+  )
+  const handleSplitPane = useCallback(
+    (targetId: string, direction: SplitDirection, kind: PtyLaunchKind) => {
+      const sourceCwd = workspacePanesRef.current[targetId]?.cwd ?? selectedDirRef.current
+      createPane({
+        cwd: sourceCwd,
+        launchKind: kind,
+        customTitle: null,
+        split: { targetPaneId: targetId, direction }
+      })
+    },
+    [createPane]
+  )
+  const handleConvertPaneCrossEngine = useCallback(
+    (pane: TerminalPaneModel, dir: SplitDirection) => {
+      if (!pane.boundProviderId || !pane.boundSessionId || !pane.boundSourcePath) return
+      void handleConvertAndOpenSplit(
+        {
+          providerId: pane.boundProviderId,
+          sessionId: pane.boundSessionId,
+          sourcePath: pane.boundSourcePath,
+          title: pane.customTitle,
+          projectDir: pane.cwd
+        },
+        dir,
+        pane.id
+      )
+    },
+    [handleConvertAndOpenSplit]
+  )
+  const handleSessionAutoDetected = useCallback(
+    (
+      paneId: string,
+      detected: {
+        providerId: ProviderId
+        sessionId: string
+        sourcePath: string
+        title: string | null
+      }
+    ) => {
+      const existingTitle = workspacePanesRef.current[paneId]?.customTitle
+      updatePaneMeta(paneId, {
+        agentKind: detected.providerId,
+        launchKind: detected.providerId === 'claude' ? 'claude' : 'codex',
+        boundProviderId: detected.providerId,
+        boundSessionId: detected.sessionId,
+        boundSourcePath: detected.sourcePath,
+        ...(existingTitle ? {} : detected.title ? { customTitle: detected.title } : {})
+      })
+      void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
+    },
+    [updatePaneMeta, queryClient]
+  )
+  const handleSpawnMeta = useCallback(
+    (paneId: string, meta: { cwd: string; shellLabel: string; cwdFallback: boolean }) => {
+      updatePaneMeta(paneId, {
+        cwd: meta.cwd,
+        shellLabel: meta.shellLabel
+      })
+      if (meta.cwdFallback) {
+        push('info', '原会话目录不存在，已自动回退至用户主目录')
+      }
+    },
+    [updatePaneMeta, push]
+  )
 
   const toggleTheme = useCallback(() => {
     setTheme((curr) => {
@@ -550,30 +687,24 @@ export default function App() {
       {/* 工作台全高架构：左侧灰阶磨砂检视栏（折叠时化为 40px 窄轨） + 可选无遮罩预览 + 右侧无框一体化终端舞台 */}
       <SessionDrawer
         collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        onToggleCollapse={handleToggleSidebar}
         allSessions={allSessions}
         counts={counts}
         loading={claudeQuery.isLoading && codexQuery.isLoading}
         refreshing={isFetchingAny}
-        onRefresh={() => void queryClient.invalidateQueries({ queryKey: ['sessions'] })}
+        onRefresh={handleRefreshSessions}
         isDark={theme === 'dark'}
         onToggleTheme={toggleTheme}
-        onOpenQuickPalette={() => setQuickOpen(true)}
-        onCreateTerminal={(kind) =>
-          workspace.createPane({
-            cwd: workspace.selectedDir,
-            launchKind: kind,
-            customTitle: null
-          })
-        }
-        onPickDirAndLaunch={() => void handlePickDirectory('shell')}
-        onSwitchDefaultDir={() => void handlePickDirectory()}
+        onOpenQuickPalette={handleOpenQuickPalette}
+        onCreateTerminal={handleCreateTerminalFromDrawer}
+        onPickDirAndLaunch={handlePickDirAndLaunch}
+        onSwitchDefaultDir={handleSwitchDefaultDir}
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
         version={appInfoQuery.data?.version ?? '0.3.1'}
         checkingUpdate={checkingUpdate}
-        onCheckUpdates={() => void checkUpdates()}
+        onCheckUpdates={handleCheckUpdates}
         providerFilter={providerFilter}
         onProviderFilterChange={setProviderFilter}
         keyword={keyword}
@@ -585,9 +716,7 @@ export default function App() {
         boundSessionStates={workspace.boundSessionStates}
         isMac={isMac}
         actions={drawerActions}
-        onVisibleListChange={(list) => {
-          visibleOrderedRef.current = list
-        }}
+        onVisibleListChange={handleVisibleListChange}
       />
 
       <PreviewDrawer
@@ -629,31 +758,16 @@ export default function App() {
           attentionDoneCount={
             workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
           }
-          onPickDirectory={() => void handlePickDirectory()}
+          onPickDirectory={handleSwitchDefaultDir}
           onSelectRecentDir={workspace.rememberDir}
-          onLaunchFromEmpty={(kind, wtName) =>
-            workspace.createPane({
-              cwd: workspace.selectedDir,
-              launchKind: kind,
-              worktreeName: wtName,
-              customTitle: null
-            })
-          }
-          onFocusPane={(id) => workspace.focusPane(id)}
+          onLaunchFromEmpty={handleLaunchFromEmpty}
+          onFocusPane={handleFocusStagePane}
           onFocusDirection={workspace.focusNeighborPane}
           onJumpAttention={workspace.jumpToNextAttentionPane}
           onAdjustFontSize={workspace.adjustPaneFontSize}
           onRestartPane={workspace.restartPane}
-          onCwdChanged={(paneId, nextCwd) => workspace.updatePaneMeta(paneId, { cwd: nextCwd })}
-          onSplitPane={(targetId, direction, kind) => {
-            const sourceCwd = workspace.panes[targetId]?.cwd ?? workspace.selectedDir
-            workspace.createPane({
-              cwd: sourceCwd,
-              launchKind: kind,
-              customTitle: null,
-              split: { targetPaneId: targetId, direction }
-            })
-          }}
+          onCwdChanged={handleCwdChanged}
+          onSplitPane={handleSplitPane}
           onToggleZoom={workspace.toggleZoomPane}
           onEqualize={workspace.equalizeAllPanes}
           onGroupByProject={workspace.groupPanesByProject}
@@ -662,54 +776,25 @@ export default function App() {
           onSetSplitRatio={workspace.setSplitRatio}
           onClosePane={workspace.removePaneState}
           onRenamePane={handleRenamePane}
-          onConvertCrossEngine={(pane, dir) => {
-            if (!pane.boundProviderId || !pane.boundSessionId || !pane.boundSourcePath) return
-            void handleConvertAndOpenSplit(
-              {
-                providerId: pane.boundProviderId,
-                sessionId: pane.boundSessionId,
-                sourcePath: pane.boundSourcePath,
-                title: pane.customTitle,
-                projectDir: pane.cwd
-              },
-              dir,
-              pane.id
-            )
-          }}
-          onSessionAutoDetected={(paneId, detected) => {
-            const existingTitle = workspace.panes[paneId]?.customTitle
-            workspace.updatePaneMeta(paneId, {
-              agentKind: detected.providerId,
-              launchKind: detected.providerId === 'claude' ? 'claude' : 'codex',
-              boundProviderId: detected.providerId,
-              boundSessionId: detected.sessionId,
-              boundSourcePath: detected.sourcePath,
-              ...(existingTitle ? {} : detected.title ? { customTitle: detected.title } : {})
-            })
-            void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
-          }}
-          onSpawnMeta={(paneId, meta) => {
-            workspace.updatePaneMeta(paneId, {
-              cwd: meta.cwd,
-              shellLabel: meta.shellLabel
-            })
-            if (meta.cwdFallback) {
-              push('info', '原会话目录不存在，已自动回退至用户主目录')
-            }
-          }}
+          onConvertCrossEngine={handleConvertPaneCrossEngine}
+          onSessionAutoDetected={handleSessionAutoDetected}
+          onSpawnMeta={handleSpawnMeta}
           onStatusChange={workspace.reportPaneStatus}
-          onOpenQuickPalette={() => setQuickOpen(true)}
-          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onOpenQuickPalette={handleOpenQuickPalette}
+          onToggleSidebar={handleToggleSidebar}
           onToast={push}
         />
       </main>
 
-      {/* Pointer 拖拽会话时的跟随幽灵胶囊 */}
+      {/* Pointer 拖拽会话时的跟随幽灵胶囊（由 GPU translate3d 直驱位置，拖拽全程 0 React 重渲染） */}
       {sessionDrag && (
         <div
+          ref={dragGhostRef}
           style={{
-            left: `${sessionDrag.clientX + 12}px`,
-            top: `${sessionDrag.clientY + 12}px`
+            left: 0,
+            top: 0,
+            transform: `translate3d(${sessionDrag.clientX + 12}px, ${sessionDrag.clientY + 12}px, 0)`,
+            willChange: 'transform'
           }}
           className="pointer-events-none fixed z-50 flex max-w-64 items-center gap-2 rounded-lg border border-sky-400/50 bg-[#12161f]/95 px-3 py-1.5 text-xs text-zinc-100 shadow-2xl"
         >
