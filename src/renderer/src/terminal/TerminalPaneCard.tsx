@@ -382,7 +382,6 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let promptCheckTimer: ReturnType<typeof setTimeout> | null = null
     let lastActivityAt = Date.now()
     let recentOutputTail = ''
-    const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
 
     const term = new Terminal({
       allowProposedApi: true,
@@ -395,7 +394,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       fontWeight: '400',
       fontWeightBold: '600',
       lineHeight: 1.32,
-      scrollback: 8000,
+      scrollback: 3500,
       macOptionIsMeta: true,
       theme: useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME
     })
@@ -417,12 +416,18 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     term.open(container)
 
+    let webglAddon: WebglAddon | null = null
+    let webglLossSub: { dispose: () => void } | null = null
     try {
-      const webgl = new WebglAddon()
-      webgl.onContextLoss(() => {
-        webgl.dispose()
+      const addon = new WebglAddon()
+      webglLossSub = addon.onContextLoss(() => {
+        webglLossSub?.dispose()
+        webglLossSub = null
+        addon.dispose()
+        if (webglAddon === addon) webglAddon = null
       })
-      term.loadAddon(webgl)
+      term.loadAddon(addon)
+      webglAddon = addon
     } catch {
       // Fallback cleanly to built-in canvas renderer if WebGL2 is unavailable
     }
@@ -654,9 +659,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             if (disposed) return
             if (ev.type === 'output') {
               lastActivityAt = Date.now()
-              const bytes = new Uint8Array(ev.data)
-              term.write(bytes)
-              const chunkStr = utf8Decoder.decode(bytes, { stream: true })
+              const chunkStr = ev.text
+              term.write(chunkStr)
               if (chunkStr) {
                 recentOutputTail = (recentOutputTail + chunkStr).slice(-480)
               }
@@ -678,7 +682,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
               // Output-burst fallback activity tracker when CLI does not emit OSC spinner titles
               if (!oscOwnedStatus && latestRef.current.pane.agentKind !== 'shell') {
-                if (ev.data.length > 24) {
+                if (chunkStr.length > 20) {
                   latestRef.current.onStatusChange(pane.id, 'working', null, false)
                 }
                 if (outputIdleTimer) clearTimeout(outputIdleTimer)
@@ -771,7 +775,28 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       termRef.current = null
       fitRef.current = null
       searchRef.current = null
+      // 显式释放 WebGL2 硬件上下文与 4K 字形纹理图集显存，防止多次开关分屏后 GPU 显存滞留等待 GC
+      webglLossSub?.dispose()
+      webglLossSub = null
+      if (webglAddon) {
+        try {
+          const canvases = container.querySelectorAll('canvas')
+          for (const c of canvases) {
+            const gl = c.getContext('webgl2')
+            gl?.getExtension('WEBGL_lose_context')?.loseContext()
+          }
+        } catch {
+          // ignore
+        }
+        try {
+          webglAddon.dispose()
+        } catch {
+          // ignore
+        }
+        webglAddon = null
+      }
       term.dispose()
+      container.textContent = ''
       if (spawned) {
         const killTimer = setTimeout(() => {
           pendingPtyKills.delete(pane.id)
@@ -834,9 +859,13 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     }
   }, [pane.id, useDarkSurface, fontSize])
 
-  // Refit xterm whenever bounding rect or visibility changes
+  // Refit xterm whenever bounding rect or visibility changes; reclaim background atlas pages when hidden behind a zoomed pane
   useEffect(() => {
-    if (!visible || !rect || rect.width < 40 || rect.height < 40) return
+    if (!visible) {
+      termRef.current?.clearTextureAtlas()
+      return
+    }
+    if (!rect || rect.width < 40 || rect.height < 40) return
     const id = requestAnimationFrame(() => {
       const fit = fitRef.current
       const term = termRef.current

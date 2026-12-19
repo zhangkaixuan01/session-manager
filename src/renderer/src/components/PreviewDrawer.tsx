@@ -64,7 +64,8 @@ export function PreviewDrawer({
     queryFn: () =>
       api.previewSession({ providerId: session!.providerId, sourcePath: session!.sourcePath }),
     enabled: session !== null,
-    staleTime: 30 * 1000
+    staleTime: 30 * 1000,
+    gcTime: 45 * 1000
   })
 
   const turnGroups = useMemo(

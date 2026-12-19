@@ -12,7 +12,7 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, SystemTime},
 };
@@ -54,7 +54,7 @@ pub struct PtySpawnResult {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PtyEvent {
-    Output { data: Vec<u8> },
+    Output { text: String },
     Exit { code: Option<u32> },
 }
 
@@ -86,7 +86,7 @@ struct PtyEntry {
 
 #[derive(Default)]
 pub struct PtyManager {
-    entries: Mutex<HashMap<String, PtyEntry>>,
+    entries: Arc<Mutex<HashMap<String, PtyEntry>>>,
 }
 
 fn validate_resume_id(raw: &str) -> Result<String> {
@@ -267,6 +267,55 @@ fn collect_descendants(root_pid: u32, system: &sysinfo::System) -> Vec<(u32, Str
     out
 }
 
+/// Streaming UTF-8 decoder that carries trailing 1..=3 byte incomplete multi-byte sequences
+/// across PTY read chunks while replacing interior malformed byte sequences with U+FFFD.
+fn decode_utf8_streaming(batch: &[u8], carry: &mut Vec<u8>) -> String {
+    if carry.is_empty() {
+        if let Ok(valid) = std::str::from_utf8(batch) {
+            return valid.to_owned();
+        }
+    }
+
+    let combined_storage: Vec<u8>;
+    let mut input: &[u8] = if carry.is_empty() {
+        batch
+    } else {
+        let mut buf = Vec::with_capacity(carry.len() + batch.len());
+        buf.extend_from_slice(carry);
+        carry.clear();
+        buf.extend_from_slice(batch);
+        combined_storage = buf;
+        &combined_storage
+    };
+
+    let mut out = String::with_capacity(input.len());
+    loop {
+        match std::str::from_utf8(input) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let (valid, after_valid) = input.split_at(err.valid_up_to());
+                if let Ok(valid_str) = std::str::from_utf8(valid) {
+                    out.push_str(valid_str);
+                }
+                match err.error_len() {
+                    Some(invalid_len) => {
+                        out.push('\u{FFFD}');
+                        input = &after_valid[invalid_len..];
+                    }
+                    None => {
+                        carry.extend_from_slice(after_valid);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 impl PtyManager {
     pub fn spawn(&self, args: PtySpawnArgs, on_event: Channel<PtyEvent>) -> Result<PtySpawnResult> {
         let _ = self.kill(&args.pane_id);
@@ -336,6 +385,8 @@ impl PtyManager {
         thread::spawn(move || {
             const MAX_BATCH: usize = 32 * 1024;
             const BURST_THRESHOLD: usize = 4 * 1024;
+            let mut utf8_carry: Vec<u8> = Vec::with_capacity(4);
+
             while let Ok(mut batch) = rx.recv() {
                 while batch.len() < MAX_BATCH {
                     match rx.try_recv() {
@@ -349,18 +400,39 @@ impl PtyManager {
                         Err(_) => break,
                     }
                 }
-                if output_channel
-                    .send(PtyEvent::Output { data: batch })
-                    .is_err()
-                {
+
+                // Decode UTF-8 directly in Rust so Tauri IPC serializes compact JSON strings
+                // instead of 4x-bloated JSON integer arrays (`[27,91,...]`), while carrying
+                // trailing 1..=3 byte incomplete multi-byte CJK sequences cleanly to the next chunk.
+                let text = decode_utf8_streaming(&batch, &mut utf8_carry);
+                if text.is_empty() {
+                    continue;
+                }
+
+                if output_channel.send(PtyEvent::Output { text }).is_err() {
                     break;
                 }
+            }
+            if !utf8_carry.is_empty() {
+                let tail = String::from_utf8_lossy(&utf8_carry).into_owned();
+                let _ = output_channel.send(PtyEvent::Output { text: tail });
             }
         });
 
         let exit_channel = on_event;
+        let entries_on_exit = Arc::clone(&self.entries);
+        let pane_id_on_exit = args.pane_id.clone();
         thread::spawn(move || {
             let code = child.wait().ok().map(|s| s.exit_code());
+            // Immediately release ConPTY HPCON / Unix master fd and kernel pipes on natural shell exit
+            if let Ok(mut map) = entries_on_exit.lock() {
+                if map
+                    .get(&pane_id_on_exit)
+                    .is_some_and(|e| e.spawned_at_ms == spawned_at_ms)
+                {
+                    map.remove(&pane_id_on_exit);
+                }
+            }
             let _ = exit_channel.send(PtyEvent::Exit { code });
         });
 
@@ -743,4 +815,42 @@ pub fn save_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<String> {
         .write_image_data(rgba)
         .map_err(|e| format!("写入 PNG 图像失败：{e}"))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_utf8_streaming;
+
+    #[test]
+    fn decode_utf8_streaming_carries_split_cjk_and_emoji_across_chunks() {
+        let sample = "PS D:\\codes> 你好世界 🚀 轻量分屏终端\r\n";
+        let bytes = sample.as_bytes();
+
+        for step in 1..=5 {
+            let mut carry = Vec::new();
+            let mut out = String::new();
+            for chunk in bytes.chunks(step) {
+                out.push_str(&decode_utf8_streaming(chunk, &mut carry));
+            }
+            assert!(carry.is_empty(), "step={step} left trailing carry");
+            assert_eq!(out, sample, "step={step} mismatch");
+        }
+    }
+
+    #[test]
+    fn decode_utf8_streaming_handles_interior_invalid_byte_plus_trailing_split_cjk() {
+        let cjk = "轻".as_bytes(); // 3 bytes: E8 BD BB
+        let mut chunk1 = vec![b'A', 0xFF, b'B'];
+        chunk1.extend_from_slice(&cjk[..2]);
+        let chunk2 = &cjk[2..];
+
+        let mut carry = Vec::new();
+        let part1 = decode_utf8_streaming(&chunk1, &mut carry);
+        assert_eq!(part1, "A\u{FFFD}B");
+        assert_eq!(carry, &cjk[..2]);
+
+        let part2 = decode_utf8_streaming(chunk2, &mut carry);
+        assert_eq!(part2, "轻");
+        assert!(carry.is_empty());
+    }
 }

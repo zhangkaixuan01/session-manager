@@ -103,7 +103,8 @@ export default function App() {
     queryKey: ['session-content-search', debouncedKeyword],
     queryFn: () => api.searchSessionContents(debouncedKeyword),
     enabled: debouncedKeyword.length >= 2,
-    staleTime: 20_000
+    staleTime: 20_000,
+    gcTime: 30_000
   })
 
   const claudeSessions = useMemo(() => claudeQuery.data ?? [], [claudeQuery.data])

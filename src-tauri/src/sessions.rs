@@ -850,8 +850,12 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
                 continue;
             };
             let mut consumed = 0usize;
+            let mut line = String::with_capacity(4096);
             loop {
-                let mut line = String::new();
+                line.clear();
+                if line.capacity() > 64 * 1024 {
+                    line.shrink_to(4096);
+                }
                 let Ok(n) = reader
                     .by_ref()
                     .take(2 * 1024 * 1024 + 1)

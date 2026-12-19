@@ -119,7 +119,7 @@ export interface PtySpawnResult {
 }
 
 export type PtyEvent =
-  | { type: 'output'; data: number[] }
+  | { type: 'output'; text: string }
   | { type: 'exit'; code: number | null }
 
 export interface PtyInspectResult {
