@@ -6,7 +6,7 @@
 
 **内置分屏终端的 Claude Code 与 Codex 本地会话工作台**
 
-内置终端分屏 · 重启自动续接 · 双端会话互转 · 搜索预览 · 任务命名 · 安全清理
+内置终端分屏 · 同项目自动归组 · 多开注意力雷达 · 双端会话互转 · 全文秒搜 · 重启自动续接
 
 [![Release](https://img.shields.io/github/v/release/zhangkaixuan01/session-manager)](https://github.com/zhangkaixuan01/session-manager/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -20,27 +20,28 @@
 
 直接读取本机 Claude Code 与 Codex 的会话存档，并在内置分屏终端中一站式运行、续接与接力多任务对话。
 
-- 💻 **内置分屏终端**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）与单窗格临时最大化
-- 🔄 **工作区与会话自动恢复**：关闭后自动记住上次开启的分屏布局、目录与任务命名，下次打开直接恢复并自动执行 `claude --resume` / `codex resume` 续接会话
+- 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组
+- 🔔 **多开并发注意力雷达**：智能识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`），侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
+- 🔄 **工作区与会话自动恢复**：关闭后自动记住上次开启的分屏布局、各窗格字号、实时目录与任务命名，下次打开直接恢复并自动执行 `claude --resume` / `codex resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
 - ✏️ **任务命名与双向同步**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称；已绑定会话改名自动同步回 CLI 本地记录与数据库
-- 🔁 **Claude Code ⇄ Codex 会话互转**：一键将历史会话或当前终端会话转换为另一引擎格式，并直接在右侧分屏启动接力
+- 🔁 **Claude Code ⇄ Codex 会话互转**：一键将历史会话或当前终端会话转换为另一引擎格式，并直接在旁侧分屏启动接力
 - 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并填入安全转义路径；支持从系统文件管理器直接拖入文件插入路径
-- 🔍 **全局检索与清晰预览**：支持标题、摘要、目录与 ID 全维度搜索（`Ctrl+K` / `⌘K` 快速跳转），预览面板鲜明区分用户与 AI 消息并提供一键置顶/置底
-- 🛡 **智能防误关与安全清理**：关闭含活跃子进程的终端时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删
+- 🔍 **对话正文全文秒搜与 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` 对话正文流式全文检索（直接展示命中上下文片段）；预览面板支持完整 GFM Markdown 表格/列表渲染、一键置顶/置底与鲜明人机气泡区分
+- 🛡 **智能防误关与安全清理**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删
 
 支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动置顶，列表定期刷新最新状态。
 
 ## 下载安装
 
-当前版本 **v0.3.0**，基于 Tauri 2 + Rust，Windows 安装包约 **4.2 MB**，macOS DMG 约 **7 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.3.1**，基于 Tauri 2 + Rust，Windows 安装包约 **4.2 MB**，macOS DMG 约 **7 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.3.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.0/session-manager-0.3.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.3.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.0/session-manager-portable-0.3.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.3.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.0/Session.Manager_0.3.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.3.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/session-manager-0.3.1-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.3.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/session-manager-portable-0.3.1.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.3.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/Session.Manager_0.3.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -61,7 +62,11 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 | 折叠 / 展开左侧会话栏 | `Ctrl + B` | `⌘ + B` |
 | 向右拆分终端 | `Alt + Shift + D` / `Ctrl + Shift + D` | `⌘ + D` |
 | 向下拆分终端 | `Alt + Shift + E` / `Ctrl + Shift + E` | `⌘ + Shift + D` |
+| 按方位切换相邻分屏焦点 | `Alt + ← / → / ↑ / ↓` | `⌥ + ← / → / ↑ / ↓` |
+| 一键跳转到待确认 / 已完成窗格 | `Alt + U` | `⌥ + U` / `⌘ + Shift + U` |
 | 单窗格临时最大化 / 还原 | `Alt + Shift + Z` | `⌘ + Shift + Enter` |
+| 单窗格独立缩放终端字号 | `Ctrl + 鼠标滚轮` | `⌘ + 鼠标滚轮` / `Ctrl + 鼠标滚轮` |
+| 关闭当前终端窗格 | `Ctrl + Shift + W` | `⌘ + W` |
 | 重命名当前终端窗格任务 | `F2` | `F2` / `⌘ + Shift + R` |
 | 终端内查找输出 | `Ctrl + F` | `⌘ + F` |
 | 粘贴文本或剪贴板截图路径 | `Ctrl + V` | `⌘ + V` |

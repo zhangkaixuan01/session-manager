@@ -1,6 +1,6 @@
 [package]
 name = "session-manager"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local-first Claude Code and Codex session manager"
 authors = ["LAS"]
 license = "MIT"

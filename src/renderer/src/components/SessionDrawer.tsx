@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowRightLeft,
   Check,
@@ -24,7 +25,12 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { ProviderId, PtyLaunchKind, SessionMeta } from '@shared/types'
+import type {
+  BoundSessionLiveState,
+  ProviderId,
+  PtyLaunchKind,
+  SessionMeta
+} from '@shared/types'
 import {
   baseName,
   cleanSummaryText,
@@ -38,6 +44,21 @@ export type DrawerViewMode = 'grouped' | 'timeline'
 
 const DRAWER_WIDTH_KEY = 'sm-drawer-width-v1'
 const DRAWER_VIEW_KEY = 'sm-drawer-view-v1'
+
+function clampMenuCoords(
+  anchorRect: { left: number; right: number; top: number; bottom: number },
+  menuW: number,
+  estH: number,
+  alignLeft: boolean
+): { x: number; y: number } {
+  const rawX = alignLeft ? anchorRect.left : anchorRect.right - menuW
+  const x = Math.max(8, Math.min(rawX, window.innerWidth - menuW - 8))
+  const y =
+    anchorRect.bottom + 4 + estH > window.innerHeight
+      ? Math.max(8, anchorRect.top - estH - 4)
+      : anchorRect.bottom + 4
+  return { x, y }
+}
 
 export interface DrawerSessionActions {
   onPreview: (s: SessionMeta) => void
@@ -74,8 +95,11 @@ export function SessionDrawer({
   onProviderFilterChange,
   keyword,
   onKeywordChange,
+  contentMatches,
+  searchingContents,
   previewingId,
   boundSessionIds,
+  boundSessionStates,
   isMac,
   actions,
   onVisibleListChange
@@ -103,8 +127,11 @@ export function SessionDrawer({
   onProviderFilterChange: (next: ProviderFilter) => void
   keyword: string
   onKeywordChange: (next: string) => void
+  contentMatches?: Readonly<Record<string, string>>
+  searchingContents?: boolean
   previewingId: string | null
   boundSessionIds: ReadonlyMap<string, string>
+  boundSessionStates?: ReadonlyMap<string, BoundSessionLiveState>
   isMac: boolean
   actions: DrawerSessionActions
   onVisibleListChange: (ordered: SessionMeta[]) => void
@@ -117,30 +144,50 @@ export function SessionDrawer({
     return localStorage.getItem(DRAWER_VIEW_KEY) === 'timeline' ? 'timeline' : 'grouped'
   })
   const [foldedKeys, setFoldedKeys] = useState<Record<string, boolean>>({})
-  const [openMenuSessionKey, setOpenMenuSessionKey] = useState<string | null>(null)
-  const [newMenuOpen, setNewMenuOpen] = useState(false)
-  const [dirMenuOpen, setDirMenuOpen] = useState(false)
+  const [rowMenu, setRowMenu] = useState<{
+    key: string
+    session: SessionMeta
+    x: number
+    y: number
+  } | null>(null)
+  const [newMenuPos, setNewMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [dirMenuPos, setDirMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const dirBtnRef = useRef<HTMLButtonElement | null>(null)
+  const newGroupRef = useRef<HTMLDivElement | null>(null)
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 
   useEffect(() => {
-    if (!openMenuSessionKey && !newMenuOpen && !dirMenuOpen) return
+    if (!rowMenu && !newMenuPos && !dirMenuPos) return
     const close = () => {
-      setOpenMenuSessionKey(null)
-      setNewMenuOpen(false)
-      setDirMenuOpen(false)
+      setRowMenu(null)
+      setNewMenuPos(null)
+      setDirMenuPos(null)
     }
     window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [openMenuSessionKey, newMenuOpen, dirMenuOpen])
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [rowMenu, newMenuPos, dirMenuPos])
 
   const filtered = useMemo(() => {
     const byProvider =
       providerFilter === 'all'
         ? allSessions
         : allSessions.filter((s) => s.providerId === providerFilter)
-    return filterSessions(byProvider, keyword)
-  }, [allSessions, providerFilter, keyword])
+    const metaMatched = filterSessions(byProvider, keyword)
+    if (!contentMatches || keyword.trim().length < 2) {
+      return metaMatched
+    }
+    const seen = new Set(metaMatched.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`))
+    const bodyMatched = byProvider.filter((s) => {
+      const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
+      return !seen.has(key) && Boolean(contentMatches[s.sessionId])
+    })
+    return [...metaMatched, ...bodyMatched]
+  }, [allSessions, providerFilter, keyword, contentMatches])
 
   const groups = useMemo(() => groupByProject(filtered, isMac), [filtered, isMac])
 
@@ -190,66 +237,169 @@ export function SessionDrawer({
     localStorage.setItem(DRAWER_VIEW_KEY, mode)
   }
 
-  const renderNewDropdown = (alignLeft = false) =>
-    newMenuOpen ? (
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className={`absolute top-full z-40 mt-1 w-52 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl ${
-          alignLeft ? 'left-0' : 'right-0'
-        }`}
-      >
-        <DrawerMenuRow
-          icon={<SquareTerminal className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
-          label={isMac ? '打开终端 (zsh)' : '打开 PowerShell'}
-          onClick={() => {
-            setNewMenuOpen(false)
-            onCreateTerminal('shell')
-          }}
-        />
-        <DrawerMenuRow
-          icon={<Sparkles className="h-3.5 w-3.5 text-[#c66a4b]" />}
-          label="新建 Claude Code"
-          onClick={() => {
-            setNewMenuOpen(false)
-            onCreateTerminal('claude')
-          }}
-        />
-        <DrawerMenuRow
-          icon={<GitBranch className="h-3.5 w-3.5 text-[#c66a4b]" />}
-          label="新建 Claude (-w Worktree)"
-          onClick={() => {
-            setNewMenuOpen(false)
-            onCreateTerminal('claude-worktree')
-          }}
-        />
-        <DrawerMenuRow
-          icon={<Terminal className="h-3.5 w-3.5 text-[#1d8f6e]" />}
-          label="新建 Codex"
-          onClick={() => {
-            setNewMenuOpen(false)
-            onCreateTerminal('codex')
-          }}
-        />
-        <div className="my-1 border-t border-[var(--sm-border)]" />
-        <DrawerMenuRow
-          icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
-          label="选择文件夹并打开终端…"
-          onClick={() => {
-            setNewMenuOpen(false)
-            onPickDirAndLaunch()
-          }}
-        />
-        <div className="my-1 border-t border-[var(--sm-border)]" />
-        <DrawerMenuRow
-          icon={<RefreshCw className={`h-3.5 w-3.5 text-[var(--sm-faint)] ${checkingUpdate ? 'animate-spin' : ''}`} />}
-          label={checkingUpdate ? '正在检查更新…' : `检查版本更新 (v${version})`}
-          onClick={() => {
-            setNewMenuOpen(false)
-            onCheckUpdates()
-          }}
-        />
-      </div>
-    ) : null
+  const renderNewDropdown = () =>
+    newMenuPos
+      ? createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ left: `${newMenuPos.x}px`, top: `${newMenuPos.y}px` }}
+            className="fixed z-50 w-52 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          >
+            <DrawerMenuRow
+              icon={<SquareTerminal className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label={isMac ? '打开终端 (zsh)' : '打开 PowerShell'}
+              onClick={() => {
+                setNewMenuPos(null)
+                onCreateTerminal('shell')
+              }}
+            />
+            <DrawerMenuRow
+              icon={<Sparkles className="h-3.5 w-3.5 text-[#c66a4b]" />}
+              label="新建 Claude Code"
+              onClick={() => {
+                setNewMenuPos(null)
+                onCreateTerminal('claude')
+              }}
+            />
+            <DrawerMenuRow
+              icon={<GitBranch className="h-3.5 w-3.5 text-[#c66a4b]" />}
+              label="新建 Claude (-w Worktree)"
+              onClick={() => {
+                setNewMenuPos(null)
+                onCreateTerminal('claude-worktree')
+              }}
+            />
+            <DrawerMenuRow
+              icon={<Terminal className="h-3.5 w-3.5 text-[#1d8f6e]" />}
+              label="新建 Codex"
+              onClick={() => {
+                setNewMenuPos(null)
+                onCreateTerminal('codex')
+              }}
+            />
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label="选择文件夹并打开终端…"
+              onClick={() => {
+                setNewMenuPos(null)
+                onPickDirAndLaunch()
+              }}
+            />
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[var(--sm-faint)] ${checkingUpdate ? 'animate-spin' : ''}`}
+                />
+              }
+              label={checkingUpdate ? '正在检查更新…' : `检查版本更新 (v${version})`}
+              onClick={() => {
+                setNewMenuPos(null)
+                onCheckUpdates()
+              }}
+            />
+          </div>,
+          document.body
+        )
+      : null
+
+  const renderDirDropdown = () =>
+    dirMenuPos
+      ? createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ left: `${dirMenuPos.x}px`, top: `${dirMenuPos.y}px` }}
+            className="fixed z-50 w-56 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          >
+            <div className="px-3 py-1 text-[10.5px] text-[var(--sm-faint)]">新建终端默认目录</div>
+            {recentDirs.slice(0, 6).map((dir) => {
+              const active = dir.toLowerCase() === selectedDir.toLowerCase()
+              return (
+                <button
+                  key={dir}
+                  type="button"
+                  title={dir}
+                  onClick={() => {
+                    setDirMenuPos(null)
+                    onSelectRecentDir(dir)
+                  }}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
+                >
+                  <span className="truncate font-mono text-[11.5px]">{baseName(dir)}</span>
+                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--sm-fg)]" />}
+                </button>
+              )
+            })}
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label="选择其他文件夹…"
+              onClick={() => {
+                setDirMenuPos(null)
+                onSwitchDefaultDir()
+              }}
+            />
+          </div>,
+          document.body
+        )
+      : null
+
+  const renderRowDropdown = () =>
+    rowMenu
+      ? createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }}
+            className="fixed z-50 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          >
+            <DrawerMenuRow
+              icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+              label={`转为 ${rowMenu.session.providerId === 'claude' ? 'Codex' : 'Claude'} 打开`}
+              onClick={() => {
+                const target = rowMenu.session
+                setRowMenu(null)
+                actions.onConvertToSplit(target)
+              }}
+            />
+            <DrawerMenuRow
+              icon={<Pencil className="h-3.5 w-3.5" />}
+              label="重命名"
+              onClick={() => {
+                const target = rowMenu.session
+                setRowMenu(null)
+                actions.onRename(target)
+              }}
+            />
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              danger
+              icon={<Trash2 className="h-3.5 w-3.5" />}
+              label="删除"
+              onClick={() => {
+                const target = rowMenu.session
+                setRowMenu(null)
+                actions.onDelete(target)
+              }}
+            />
+          </div>,
+          document.body
+        )
+      : null
+
+  const toggleRowMenu = useCallback(
+    (rowKey: string, session: SessionMeta, anchorRect: { left: number; right: number; top: number; bottom: number }) => {
+      setDirMenuPos(null)
+      setNewMenuPos(null)
+      setRowMenu((curr) => {
+        if (curr?.key === rowKey) return null
+        const pos = clampMenuCoords(anchorRect, 176, 124, false)
+        return { key: rowKey, session, x: pos.x, y: pos.y }
+      })
+    },
+    []
+  )
 
   // 折叠态：40px 极简垂直窄轨，不占用右侧终端任何顶部高度
   if (collapsed) {
@@ -260,18 +410,19 @@ export function SessionDrawer({
             <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
           </RailBtn>
 
-          <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+          <div ref={newGroupRef} className="relative" onPointerDown={(e) => e.stopPropagation()}>
             <RailBtn
               title="新建终端"
               onClick={() => onCreateTerminal('shell')}
               onContextMenu={(e) => {
                 e.preventDefault()
-                setNewMenuOpen((v) => !v)
+                const box = e.currentTarget.getBoundingClientRect()
+                setNewMenuPos((curr) => (curr ? null : clampMenuCoords(box, 208, 220, true)))
               }}
             >
               <Plus className="h-4 w-4" strokeWidth={1.85} />
             </RailBtn>
-            {renderNewDropdown(true)}
+            {renderNewDropdown()}
           </div>
 
           <RailBtn title={`快速切换或新建 (${mod}K)`} onClick={onOpenQuickPalette}>
@@ -326,14 +477,22 @@ export function SessionDrawer({
         </div>
 
         <div className="flex min-w-0 items-center justify-end gap-1.5">
-          {/* 紧挨在「+ 新建」左侧的默认启动目录胶囊（点一下即可切换最近目录或浏览新目录） */}
+          {/* 紧挨在「+ 新建」左侧的默认启动目录胶囊（下拉菜单通过 Portal + 视口边界钳制，永不超出窗口左边缘） */}
           <div className="relative min-w-0" onPointerDown={(e) => e.stopPropagation()}>
             <button
+              ref={dirBtnRef}
               type="button"
               onClick={() => {
-                setNewMenuOpen(false)
+                setNewMenuPos(null)
+                setRowMenu(null)
                 if (recentDirs.length > 1) {
-                  setDirMenuOpen((v) => !v)
+                  setDirMenuPos((curr) => {
+                    if (curr) return null
+                    const box = dirBtnRef.current?.getBoundingClientRect()
+                    if (!box) return { x: 8, y: 38 }
+                    const estH = Math.min(6, recentDirs.length) * 30 + 72
+                    return clampMenuCoords(box, 224, estH, true)
+                  })
                 } else {
                   onSwitchDefaultDir()
                 }
@@ -347,44 +506,12 @@ export function SessionDrawer({
               </span>
             </button>
 
-            {dirMenuOpen && (
-              <div className="absolute top-full right-0 z-40 mt-1 w-56 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl">
-                <div className="px-3 py-1 text-[10.5px] text-[var(--sm-faint)]">
-                  新建终端默认目录
-                </div>
-                {recentDirs.slice(0, 6).map((dir) => {
-                  const active = dir.toLowerCase() === selectedDir.toLowerCase()
-                  return (
-                    <button
-                      key={dir}
-                      type="button"
-                      title={dir}
-                      onClick={() => {
-                        setDirMenuOpen(false)
-                        onSelectRecentDir(dir)
-                      }}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
-                    >
-                      <span className="truncate font-mono text-[11.5px]">{baseName(dir)}</span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--sm-fg)]" />}
-                    </button>
-                  )
-                })}
-                <div className="my-1 border-t border-[var(--sm-border)]" />
-                <DrawerMenuRow
-                  icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
-                  label="选择其他文件夹…"
-                  onClick={() => {
-                    setDirMenuOpen(false)
-                    onSwitchDefaultDir()
-                  }}
-                />
-              </div>
-            )}
+            {renderDirDropdown()}
           </div>
 
           {/* 新建分体按钮 */}
           <div
+            ref={newGroupRef}
             className="relative flex shrink-0 items-center"
             onPointerDown={(e) => e.stopPropagation()}
           >
@@ -401,15 +528,21 @@ export function SessionDrawer({
               type="button"
               title="选择新建终端或 AI 会话类型"
               onClick={() => {
-                setDirMenuOpen(false)
-                setNewMenuOpen((v) => !v)
+                setDirMenuPos(null)
+                setRowMenu(null)
+                setNewMenuPos((curr) => {
+                  if (curr) return null
+                  const box = newGroupRef.current?.getBoundingClientRect()
+                  if (!box) return { x: 8, y: 38 }
+                  return clampMenuCoords(box, 208, 220, false)
+                })
               }}
               className="inline-flex h-[24px] items-center rounded-r-md border border-l-0 border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
             >
               <ChevronDown className="h-3 w-3" />
             </button>
 
-            {renderNewDropdown(false)}
+            {renderNewDropdown()}
           </div>
         </div>
       </div>
@@ -427,9 +560,12 @@ export function SessionDrawer({
                 onKeywordChange('')
               }
             }}
-            placeholder="搜索会话、目录或 ID…"
+            placeholder="搜索标题、对话内容或目录…"
             className="min-w-0 flex-1 bg-transparent text-xs text-[var(--sm-fg)] outline-none placeholder:text-[var(--sm-muted)]"
           />
+          {searchingContents && keyword.trim().length >= 2 && (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--sm-faint)]" />
+          )}
           {keyword !== '' ? (
             <button
               type="button"
@@ -501,7 +637,12 @@ export function SessionDrawer({
       </div>
 
       {/* 3. 会话列表主体 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
+      <div
+        onScroll={() => {
+          if (rowMenu) setRowMenu(null)
+        }}
+        className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+      >
         {loading && allSessions.length === 0 ? (
           <div className="flex h-40 flex-col items-center justify-center gap-2 text-xs text-[var(--sm-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -532,10 +673,12 @@ export function SessionDrawer({
                   showProjectName
                   selectedForPreview={previewingId === s.sessionId}
                   isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
-                  menuOpen={openMenuSessionKey === rowKey}
-                  onToggleMenu={() =>
-                    setOpenMenuSessionKey((curr) => (curr === rowKey ? null : rowKey))
+                  boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
+                  matchedSnippet={
+                    keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
                   }
+                  menuOpen={rowMenu?.key === rowKey}
+                  onToggleMenu={(anchorRect) => toggleRowMenu(rowKey, s, anchorRect)}
                   actions={actions}
                 />
               )
@@ -594,10 +737,12 @@ export function SessionDrawer({
                             showProjectName={false}
                             selectedForPreview={previewingId === s.sessionId}
                             isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
-                            menuOpen={openMenuSessionKey === rowKey}
-                            onToggleMenu={() =>
-                              setOpenMenuSessionKey((curr) => (curr === rowKey ? null : rowKey))
+                            boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
+                            matchedSnippet={
+                              keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
                             }
+                            menuOpen={rowMenu?.key === rowKey}
+                            onToggleMenu={(anchorRect) => toggleRowMenu(rowKey, s, anchorRect)}
                             actions={actions}
                           />
                         )
@@ -610,6 +755,8 @@ export function SessionDrawer({
           </div>
         )}
       </div>
+
+      {renderRowDropdown()}
 
       {/* 右侧边缘拖拽调宽把手 */}
       <div
@@ -678,6 +825,8 @@ const SessionCardRow = memo(function SessionCardRow({
   showProjectName,
   selectedForPreview,
   isOpenInTerminal,
+  boundLiveState,
+  matchedSnippet,
   menuOpen,
   onToggleMenu,
   actions
@@ -687,13 +836,17 @@ const SessionCardRow = memo(function SessionCardRow({
   showProjectName: boolean
   selectedForPreview: boolean
   isOpenInTerminal: boolean
+  boundLiveState?: BoundSessionLiveState
+  matchedSnippet?: string
   menuOpen: boolean
-  onToggleMenu: () => void
+  onToggleMenu: (anchorRect: { left: number; right: number; top: number; bottom: number }) => void
   actions: DrawerSessionActions
 }) {
   const isClaude = session.providerId === 'claude'
+  const isWorking = boundLiveState?.status === 'working' || (session.running && !boundLiveState)
   const live = session.running || isOpenInTerminal
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const moreBtnRef = useRef<HTMLDivElement | null>(null)
   const cleanedSummary = useMemo(() => {
     const s = cleanSummaryText(session.summary)
     if (s && session.title && s === cleanSummaryText(session.title)) {
@@ -733,7 +886,12 @@ const SessionCardRow = memo(function SessionCardRow({
       onContextMenu={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        onToggleMenu()
+        onToggleMenu({
+          left: e.clientX,
+          right: e.clientX,
+          top: e.clientY,
+          bottom: e.clientY
+        })
       }}
       className={`group/row relative cursor-pointer rounded-md px-2 py-1.5 transition-colors select-none ${
         selectedForPreview
@@ -744,10 +902,10 @@ const SessionCardRow = memo(function SessionCardRow({
       {/* 第 1 行：固定 20px 行高 + 右侧固定 44px 叠层切换（仅切换 opacity，0 布局重排、彻底杜绝悬停上下抖动） */}
       <div className="flex h-[20px] items-center gap-1.5">
         <span
-          title={`${isClaude ? 'Claude Code' : 'Codex'}${live ? '（运行中）' : ''}`}
+          title={`${isClaude ? 'Claude Code' : 'Codex'}${isWorking ? '（运行中）' : live ? '（已打开）' : ''}`}
           className={`h-[6px] w-[6px] shrink-0 rounded-full ${
             isClaude ? 'bg-[#c66a4b]' : 'bg-[#1d8f6e]'
-          } ${live ? 'opacity-100' : 'opacity-65'}`}
+          } ${isWorking ? 'animate-pulse opacity-100' : live ? 'opacity-100' : 'opacity-65'}`}
         />
         <span
           className="min-w-0 flex-1 truncate text-[12.5px] leading-[20px] font-medium tracking-[-0.01em] text-[var(--sm-fg)]"
@@ -756,14 +914,26 @@ const SessionCardRow = memo(function SessionCardRow({
           {session.title ?? '(无标题)'}
         </span>
 
-        <div className="relative flex h-[20px] w-[44px] shrink-0 items-center justify-end">
-          {/* 默认态：时间或已打开状态 */}
+        <div className="relative flex h-[20px] w-[48px] shrink-0 items-center justify-end">
+          {/* 默认态：注意力雷达状态（待确认 / 已完成 / 运行中 / 已打开）或时间 */}
           <div
             className={`flex items-center justify-end transition-opacity duration-75 ${
               menuOpen ? 'opacity-0' : 'opacity-100 group-hover/row:opacity-0'
             }`}
           >
-            {isOpenInTerminal ? (
+            {boundLiveState?.attention === 'needs-input' ? (
+              <span className="animate-pulse rounded bg-amber-500/20 px-1.5 py-px text-[10px] leading-tight font-semibold text-amber-600 dark:text-amber-300">
+                待确认
+              </span>
+            ) : boundLiveState?.attention === 'done' ? (
+              <span className="rounded bg-emerald-500/16 px-1.5 py-px text-[10px] leading-tight font-medium text-emerald-600 dark:text-emerald-300">
+                已完成
+              </span>
+            ) : isWorking ? (
+              <span className="rounded bg-sky-500/14 px-1.5 py-px text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-300">
+                运行中
+              </span>
+            ) : isOpenInTerminal ? (
               <span className="rounded bg-[var(--sm-inset)] px-1.5 py-px text-[10px] leading-tight font-medium text-[var(--sm-fg-subtle)]">
                 已打开
               </span>
@@ -790,56 +960,34 @@ const SessionCardRow = memo(function SessionCardRow({
             >
               <Play className="h-2.5 w-2.5 fill-current" />
             </RowActionBtn>
-            <RowActionBtn title="更多操作（右键）" onClick={onToggleMenu}>
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </RowActionBtn>
+            <div ref={moreBtnRef} className="inline-flex">
+              <RowActionBtn
+                title="更多操作（右键）"
+                onClick={() => {
+                  const box = moreBtnRef.current?.getBoundingClientRect()
+                  if (box) onToggleMenu(box)
+                }}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </RowActionBtn>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* 第 2 行：干净完整展示单行摘要，不再被悬浮按钮盒遮挡 */}
+      {/* 第 2 行：若命中了历史正文关键字则优先展示命中上下文片段，否则展示单行摘要 */}
       <div className="mt-0.5 flex h-4 items-center pl-3">
         <div className="min-w-0 flex-1 truncate text-[11px] text-[var(--sm-muted)]">
-          {showProjectName && session.projectDir ? `${baseName(session.projectDir)} · ` : ''}
-          {cleanedSummary || (session.archived ? '已归档会话' : session.sessionId.slice(0, 12))}
+          {matchedSnippet ? (
+            <span title={matchedSnippet}>{matchedSnippet}</span>
+          ) : (
+            <>
+              {showProjectName && session.projectDir ? `${baseName(session.projectDir)} · ` : ''}
+              {cleanedSummary || (session.archived ? '已归档会话' : session.sessionId.slice(0, 12))}
+            </>
+          )}
         </div>
       </div>
-
-      {/* 精简为 4 项核心操作的行级菜单（去掉冗余分屏/分叉与过时的复制命令） */}
-      {menuOpen && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className="absolute top-full right-2 z-30 mt-1 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
-        >
-          <DrawerMenuRow
-            icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
-            label={`转为 ${isClaude ? 'Codex' : 'Claude'} 打开`}
-            onClick={() => {
-              onToggleMenu()
-              actions.onConvertToSplit(session)
-            }}
-          />
-          <DrawerMenuRow
-            icon={<Pencil className="h-3.5 w-3.5" />}
-            label="重命名"
-            onClick={() => {
-              onToggleMenu()
-              actions.onRename(session)
-            }}
-          />
-          <div className="my-1 border-t border-[var(--sm-border)]" />
-          <DrawerMenuRow
-            danger
-            icon={<Trash2 className="h-3.5 w-3.5" />}
-            label="删除"
-            onClick={() => {
-              onToggleMenu()
-              actions.onDelete(session)
-            }}
-          />
-        </div>
-      )}
     </div>
   )
 })

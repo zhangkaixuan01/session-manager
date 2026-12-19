@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  BoundSessionLiveState,
   PaneAgentKind,
+  PaneAttentionKind,
   PaneRuntimeStatus,
   ProviderId,
   PtyLaunchKind,
@@ -10,17 +12,22 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import {
+  clusterLayoutByProject,
   collectLeafIds,
   equalizeSplits,
+  findDirectionalNeighbor,
   pickReplacementFocus,
   pruneMissingLeaves,
   removeLeaf,
   splitLeaf,
+  splitProjectAware,
   updateSplitRatio
 } from './splitTree'
+import { normalizeProjectKey, projectRootFromCwd } from '../utils'
 
 const STORAGE_LAYOUT_KEY = 'sm-terminal-workspace-v1'
 const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
+export const DEFAULT_TERMINAL_FONT_SIZE = 13.5
 
 interface PersistedPaneSnapshot {
   id: string
@@ -31,6 +38,7 @@ interface PersistedPaneSnapshot {
   boundSessionId: string | null
   boundProviderId: ProviderId | null
   boundSourcePath: string | null
+  fontSize?: number
 }
 
 interface PersistedWorkspaceSnapshot {
@@ -127,7 +135,12 @@ function loadInitialWorkspace(): {
         boundProviderId: hasBoundSession ? savedProvider : null,
         boundSourcePath:
           hasBoundSession && typeof p.boundSourcePath === 'string' ? p.boundSourcePath : null,
+        fontSize:
+          typeof p.fontSize === 'number' && p.fontSize >= 10 && p.fontSize <= 22
+            ? p.fontSize
+            : DEFAULT_TERMINAL_FONT_SIZE,
         status: 'idle',
+        attention: null,
         unreadDone: false,
         incarnation: 1,
         createdAt: now
@@ -166,6 +179,7 @@ export interface CreatePaneInput {
   boundProviderId?: ProviderId | null
   boundSourcePath?: string | null
   worktreeName?: string | null
+  preferredAnchorPaneId?: string | null
   split?: {
     targetPaneId?: string | null
     direction: SplitDirection
@@ -173,7 +187,7 @@ export interface CreatePaneInput {
   }
 }
 
-export function useTerminalWorkspace(defaultHomeDir?: string | null) {
+export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = false) {
   const initial = useMemo(() => loadInitialWorkspace(), [])
   const [layout, setLayout] = useState<SplitLayoutNode | null>(initial.layout)
   const [panes, setPanes] = useState<Record<string, TerminalPaneModel>>(initial.panes)
@@ -182,6 +196,19 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
   const [flashingPaneId, setFlashingPaneId] = useState<string | null>(null)
   const [recentDirs, setRecentDirs] = useState<string[]>(() => loadRecentDirs())
   const [selectedDir, setSelectedDir] = useState<string>(initial.selectedDir)
+
+  const panesRef = useRef<Record<string, TerminalPaneModel>>(initial.panes)
+  panesRef.current = panes
+  const paneRectsRef = useRef<
+    Record<string, { left: number; top: number; width: number; height: number }>
+  >({})
+
+  const reportPaneRects = useCallback(
+    (rects: Record<string, { left: number; top: number; width: number; height: number }>) => {
+      paneRectsRef.current = rects
+    },
+    []
+  )
 
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const focusRequestSeq = useRef(1)
@@ -217,20 +244,44 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
     }, 550)
   }, [])
 
-  const focusPane = useCallback((paneId: string, withFlash = false) => {
-    setActivePaneIdState(paneId)
-    setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
+  const adjustPaneFontSize = useCallback((paneId: string, delta: number | 'reset') => {
     setPanes((prev) => {
       const target = prev[paneId]
-      if (!target || !target.unreadDone) return prev
+      if (!target) return prev
+      const curr = target.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE
+      const next =
+        delta === 'reset'
+          ? DEFAULT_TERMINAL_FONT_SIZE
+          : Math.min(22, Math.max(10, Math.round((curr + delta) * 2) / 2))
+      if (next === curr) return prev
       return {
         ...prev,
-        [paneId]: { ...target, unreadDone: false }
+        [paneId]: { ...target, fontSize: next }
       }
     })
-    setZoomedPaneId((currZoom) => (currZoom && currZoom !== paneId ? null : currZoom))
-    if (withFlash) triggerFlash(paneId)
-  }, [triggerFlash])
+  }, [])
+
+  const clearPaneAttention = useCallback((paneId: string) => {
+    setPanes((prev) => {
+      const target = prev[paneId]
+      if (!target || (!target.unreadDone && !target.attention)) return prev
+      return {
+        ...prev,
+        [paneId]: { ...target, unreadDone: false, attention: null }
+      }
+    })
+  }, [])
+
+  const focusPane = useCallback(
+    (paneId: string, withFlash = false) => {
+      setActivePaneIdState(paneId)
+      setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
+      clearPaneAttention(paneId)
+      setZoomedPaneId((currZoom) => (currZoom && currZoom !== paneId ? null : currZoom))
+      if (withFlash) triggerFlash(paneId)
+    },
+    [clearPaneAttention, triggerFlash]
+  )
 
   // Persist workspace snapshot whenever layout, panes metadata, or selectedDir updates (and flush on unload)
   const persistSnapshot = useCallback(() => {
@@ -247,7 +298,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
           customTitle: p.customTitle,
           boundSessionId: p.boundSessionId ?? null,
           boundProviderId: p.boundProviderId ?? null,
-          boundSourcePath: p.boundSourcePath ?? null
+          boundSourcePath: p.boundSourcePath ?? null,
+          fontSize: p.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE
         }))
       const payload: PersistedWorkspaceSnapshot = {
         layout: leafIds.length > 0 ? layout : null,
@@ -287,25 +339,48 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
         boundProviderId: input.boundProviderId ?? null,
         boundSourcePath: input.boundSourcePath ?? null,
         worktreeName: input.worktreeName ?? null,
+        fontSize: DEFAULT_TERMINAL_FONT_SIZE,
         status: 'idle',
+        attention: null,
         unreadDone: false,
         incarnation: 1,
         createdAt: Date.now()
       }
 
+      panesRef.current = { ...panesRef.current, [id]: newPane }
       setPanes((prev) => ({ ...prev, [id]: newPane }))
       setLayout((prevLayout) => {
-        const direction = input.split?.direction ?? 'horizontal'
-        const target = input.split?.targetPaneId ?? activePaneId
-        const placeFirst = input.split?.placeFirst ?? false
-        return splitLeaf(prevLayout, target, id, direction, placeFirst)
+        if (input.split?.targetPaneId) {
+          return splitLeaf(
+            prevLayout,
+            input.split.targetPaneId,
+            id,
+            input.split.direction,
+            input.split.placeFirst ?? false
+          )
+        }
+        const getPaneProject = (paneId: string) => {
+          const rawDir = paneId === id ? cwd : (panesRef.current[paneId]?.cwd ?? '')
+          return {
+            key: normalizeProjectKey(rawDir, isMac),
+            dir: projectRootFromCwd(rawDir)
+          }
+        }
+        return splitProjectAware(
+          prevLayout,
+          id,
+          normalizeProjectKey(cwd, isMac),
+          input.preferredAnchorPaneId ?? activePaneId,
+          getPaneProject,
+          paneRectsRef.current
+        )
       })
       setZoomedPaneId(null)
       setActivePaneIdState(id)
       setFocusPulse({ paneId: id, seq: focusRequestSeq.current++ })
       return id
     },
-    [activePaneId, effectiveDefaultDir, rememberDir]
+    [activePaneId, effectiveDefaultDir, isMac, rememberDir]
   )
 
   /** 打开历史会话：若已在某个窗格运行则直接聚焦闪烁（防双开写坏同一份会话），否则新建/分屏恢复 */
@@ -368,6 +443,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
           | 'shellLabel'
           | 'customTitle'
           | 'agentKind'
+          | 'launchKind'
           | 'boundSessionId'
           | 'boundProviderId'
           | 'boundSourcePath'
@@ -383,19 +459,62 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
     []
   )
 
+  const restartPane = useCallback((paneId: string) => {
+    setPanes((prev) => {
+      const target = prev[paneId]
+      if (!target) return prev
+      return {
+        ...prev,
+        [paneId]: {
+          ...target,
+          status: 'idle',
+          attention: null,
+          unreadDone: false,
+          incarnation: target.incarnation + 1
+        }
+      }
+    })
+    setActivePaneIdState(paneId)
+    setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
+  }, [])
+
   const reportPaneStatus = useCallback(
-    (paneId: string, nextStatus: PaneRuntimeStatus, detectedAgent?: PaneAgentKind | null) => {
+    (
+      paneId: string,
+      nextStatus: PaneRuntimeStatus,
+      detectedAgent?: PaneAgentKind | null,
+      needsInputHint = false
+    ) => {
       setPanes((prev) => {
         const target = prev[paneId]
         if (!target) return prev
+        const isWindowBlurred =
+          typeof document !== 'undefined' ? !document.hasFocus() : false
+        const isPaneBackground = activePaneId !== paneId || isWindowBlurred
         const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
-        const isBackground = activePaneId !== paneId
-        const nextUnread = becameIdleAfterWork && isBackground ? true : target.unreadDone
+
+        let nextAttention: PaneAttentionKind = target.attention ?? null
+        if (nextStatus === 'working') {
+          if (needsInputHint && isPaneBackground) {
+            nextAttention = 'needs-input'
+          } else if (!needsInputHint) {
+            nextAttention = null
+          }
+        } else if (nextStatus === 'exited') {
+          nextAttention = null
+        } else if (needsInputHint && isPaneBackground) {
+          nextAttention = 'needs-input'
+        } else if (becameIdleAfterWork && isPaneBackground) {
+          nextAttention = nextAttention === 'needs-input' ? 'needs-input' : 'done'
+        }
+
+        const nextUnread = nextAttention !== null
         const nextAgent =
           detectedAgent && target.agentKind === 'shell' ? detectedAgent : target.agentKind
         if (
           target.status === nextStatus &&
           target.unreadDone === nextUnread &&
+          (target.attention ?? null) === nextAttention &&
           target.agentKind === nextAgent
         ) {
           return prev
@@ -405,6 +524,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
           [paneId]: {
             ...target,
             status: nextStatus,
+            attention: nextAttention,
             unreadDone: nextUnread,
             agentKind: nextAgent
           }
@@ -414,6 +534,56 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
     [activePaneId]
   )
 
+  const focusNeighborPane = useCallback(
+    (dir: 'left' | 'right' | 'up' | 'down') => {
+      const leaves = collectLeafIds(layout)
+      if (leaves.length <= 1) return
+      const fromId = activePaneId && leaves.includes(activePaneId) ? activePaneId : leaves[0]
+      if (!fromId) return
+      if (zoomedPaneId) {
+        const idx = leaves.indexOf(fromId)
+        const delta = dir === 'left' || dir === 'up' ? -1 : 1
+        const nextId = leaves[(idx + delta + leaves.length) % leaves.length]
+        if (nextId) focusPane(nextId, true)
+        return
+      }
+      const neighbor = findDirectionalNeighbor(paneRectsRef.current, fromId, dir)
+      if (neighbor) {
+        focusPane(neighbor, true)
+      }
+    },
+    [layout, activePaneId, zoomedPaneId, focusPane]
+  )
+
+  const attentionQueues = useMemo(() => {
+    const leaves = collectLeafIds(layout)
+    const needsInputIds: string[] = []
+    const doneIds: string[] = []
+    for (const id of leaves) {
+      const p = panes[id]
+      if (!p) continue
+      if (p.attention === 'needs-input') {
+        needsInputIds.push(id)
+      } else if (p.attention === 'done' || p.unreadDone) {
+        doneIds.push(id)
+      }
+    }
+    return {
+      needsInputIds,
+      doneIds,
+      orderedIds: [...needsInputIds, ...doneIds]
+    }
+  }, [layout, panes])
+
+  const jumpToNextAttentionPane = useCallback(() => {
+    const queue = attentionQueues.orderedIds
+    if (queue.length === 0) return
+    const nextId = queue.find((id) => id !== activePaneId) ?? queue[0]
+    if (nextId) {
+      focusPane(nextId, true)
+    }
+  }, [attentionQueues.orderedIds, activePaneId, focusPane])
+
   const setSplitRatio = useCallback((splitId: string, ratio: number) => {
     setLayout((prev) => updateSplitRatio(prev, splitId, ratio))
   }, [])
@@ -421,6 +591,39 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
   const equalizeAllPanes = useCallback(() => {
     setLayout((prev) => equalizeSplits(prev))
   }, [])
+
+  const groupPanesByProject = useCallback(() => {
+    setLayout((prev) =>
+      clusterLayoutByProject(prev, (paneId) => {
+        const rawDir = panesRef.current[paneId]?.cwd ?? ''
+        return {
+          key: normalizeProjectKey(rawDir, isMac),
+          dir: projectRootFromCwd(rawDir)
+        }
+      })
+    )
+  }, [isMac])
+
+  const hasScatteredProjects = useMemo(() => {
+    if (!layout) return false
+    const leaves = collectLeafIds(layout)
+    if (leaves.length < 3) return false
+    const seenFinished = new Set<string>()
+    let prevKey = ''
+    for (const id of leaves) {
+      const key = normalizeProjectKey(panes[id]?.cwd ?? '', isMac)
+      if (!key) {
+        prevKey = ''
+        continue
+      }
+      if (key !== prevKey) {
+        if (seenFinished.has(key)) return true
+        if (prevKey) seenFinished.add(prevKey)
+        prevKey = key
+      }
+    }
+    return false
+  }, [layout, panes, isMac])
 
   const toggleZoomPane = useCallback((paneId: string) => {
     setZoomedPaneId((curr) => (curr === paneId ? null : paneId))
@@ -438,6 +641,20 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
     return map
   }, [panes])
 
+  const boundSessionStates = useMemo(() => {
+    const map = new Map<string, BoundSessionLiveState>()
+    for (const p of Object.values(panes)) {
+      if (p.boundSessionId) {
+        map.set(p.boundSessionId.toLowerCase(), {
+          paneId: p.id,
+          status: p.status,
+          attention: p.attention ?? (p.unreadDone ? 'done' : null)
+        })
+      }
+    }
+    return map
+  }, [panes])
+
   return {
     layout,
     panes,
@@ -448,15 +665,26 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null) {
     recentDirs,
     selectedDir: effectiveDefaultDir,
     boundSessionIds,
+    boundSessionStates,
+    attentionQueues,
     rememberDir,
+    adjustPaneFontSize,
+    clearPaneAttention,
     focusPane,
+    focusNeighborPane,
+    jumpToNextAttentionPane,
     createPane,
+    restartPane,
     openSessionInTerminal,
     removePaneState,
     updatePaneMeta,
     reportPaneStatus,
     setSplitRatio,
     equalizeAllPanes,
+    groupPanesByProject,
+    hasScatteredProjects,
+    reportPaneRects,
+    flushSnapshot: persistSnapshot,
     toggleZoomPane
   }
 }

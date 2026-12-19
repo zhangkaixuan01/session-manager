@@ -47,9 +47,17 @@ export function baseName(dir: string): string {
   return i === -1 ? t : t.slice(i + 1)
 }
 
-/** 跨平台项目路径归一化 Key：解决 Windows 盘符大小写与尾部斜杠导致同项目重复分组问题 */
+/** 提取项目根目录路径：自动剥离尾部斜杠及 Claude Code `/.claude/worktrees/<name>` 子目录，使同项目的隔离分支终端归入同一项目组 */
+export function projectRootFromCwd(dir: string | null | undefined): string {
+  const raw = (dir ?? '').trim().replace(/[\\/]+$/, '')
+  if (raw === '') return ''
+  const stripped = raw.replace(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/i, '')
+  return stripped || raw
+}
+
+/** 跨平台项目路径归一化 Key：解决 Windows 盘符大小写、尾部斜杠及 `.claude/worktrees` 子目录导致同项目分散问题 */
 export function normalizeProjectKey(dir: string | null | undefined, isMac = false): string {
-  const raw = (dir ?? '').trim()
+  const raw = projectRootFromCwd(dir)
   if (raw === '') return ''
   const stripped = raw.replace(/[\\/]+$/, '')
   if (stripped === '') return isMac ? '/' : raw

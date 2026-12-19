@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   FolderOpen,
+  FolderTree,
   GitBranch,
   LayoutGrid,
   Moon,
@@ -38,6 +39,7 @@ export function QuickPalette({
   onLaunchTerminal,
   onPickDirectory,
   onEqualize,
+  onGroupByProject,
   onToggleTheme,
   onOpenSession
 }: {
@@ -50,6 +52,7 @@ export function QuickPalette({
   onLaunchTerminal: (kind: PtyLaunchKind) => void
   onPickDirectory: () => void
   onEqualize: () => void
+  onGroupByProject: () => void
   onToggleTheme: () => void
   onOpenSession: (s: SessionMeta) => void
 }) {
@@ -109,6 +112,14 @@ export function QuickPalette({
       },
       {
         kind: 'command',
+        id: 'cmd-group-project',
+        label: '按项目归拢所有终端窗格',
+        hint: '同项目终端自动聚合并框选展示',
+        icon: <FolderTree className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
+        run: onGroupByProject
+      },
+      {
+        kind: 'command',
         id: 'cmd-equalize',
         label: '均分所有终端窗格比例',
         icon: <LayoutGrid className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
@@ -153,6 +164,7 @@ export function QuickPalette({
     onLaunchTerminal,
     onPickDirectory,
     onEqualize,
+    onGroupByProject,
     onToggleTheme
   ])
 

@@ -91,6 +91,13 @@ export interface UpdateCheckResult {
 export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex'
 export type PaneAgentKind = 'shell' | 'claude' | 'codex'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
+export type PaneAttentionKind = 'needs-input' | 'done' | null
+
+export interface BoundSessionLiveState {
+  paneId: string
+  status: PaneRuntimeStatus
+  attention: PaneAttentionKind
+}
 
 export interface PtySpawnArgs {
   paneId: string
@@ -157,7 +164,11 @@ export interface TerminalPaneModel {
   boundSourcePath: string | null
   worktreeName?: string | null
   shellLabel?: string
+  /** 当前窗格独立终端字号（默认 13.5，支持每个分屏独立 Ctrl+滚轮缩放） */
+  fontSize?: number
   status: PaneRuntimeStatus
+  /** 非焦点窗格或窗口处于后台时的注意力提醒：待确认 (needs-input) / 已完成 (done) */
+  attention?: PaneAttentionKind
   /** 非焦点窗格完成本轮输出后的未读提示 */
   unreadDone: boolean
   /** 递增序号，用于原地重启终端实例 */

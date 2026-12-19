@@ -37,3 +37,31 @@ export function classifyTerminalTitle(
   }
   return { status: null, detectedAgent }
 }
+
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+
+/**
+ * 识别 Claude Code / Codex 是否正停在交互式审批或确认提示（如工具权限询问 y/n、选项菜单）等待用户拍板
+ */
+export function detectNeedsInputPrompt(recentOutputTail: string): boolean {
+  if (!recentOutputTail) return false
+  const plain = recentOutputTail.replace(ANSI_ESCAPE_RE, '').replace(/\r/g, '')
+  const tailLines = plain
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(-5)
+    .join('\n')
+  if (!tailLines) return false
+
+  return (
+    /\([yY]\/[nN]\)|\[[yY]\/[nN]\]/.test(tailLines) ||
+    /Do you want to (?:proceed|make this edit|create|run|allow|execute|delete)/i.test(tailLines) ||
+    /Yes,\s*(?:allow|and don't ask|proceed)/i.test(tailLines) ||
+    /Allow\s+(?:once|for this session|always|command|tool)/i.test(tailLines) ||
+    /Approve\s+(?:this|command|patch|edit)/i.test(tailLines) ||
+    /Press Enter to continue/i.test(tailLines) ||
+    /(?:^|\n)\s*[❯›>]\s*1\.\s*(?:Yes|Allow|Approve)/i.test(tailLines)
+  )
+}

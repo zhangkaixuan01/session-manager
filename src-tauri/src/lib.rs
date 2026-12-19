@@ -101,7 +101,7 @@ impl Backend {
                 .into_iter()
                 .any(|id| stem_name == format!("{id}.jsonl"))
         } else {
-            sessions::live_codex().into_iter().any(|id| {
+            sessions::live_codex(&self.roots).into_iter().any(|id| {
                 let lower = stem_name.to_lowercase();
                 lower.ends_with(&format!("-{id}.jsonl"))
                     || lower.ends_with(&format!("-{id}.jsonl.zst"))
@@ -184,6 +184,17 @@ async fn preview_session(state: State<'_, Shared>, args: FileArgs) -> Result<Pre
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn search_session_contents(
+    state: State<'_, Shared>,
+    query: String,
+) -> Result<HashMap<String, String>> {
+    let roots = clone_roots(&state)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(sessions::search_contents(&roots, &query)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -297,6 +308,31 @@ async fn pty_kill(pty_state: State<'_, SharedPty>, pane_id: String) -> Result<()
 }
 
 #[tauri::command]
+async fn pty_kill_all(pty_state: State<'_, SharedPty>) -> Result<()> {
+    let manager = pty_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.kill_all();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn pty_sync_cwd(pty_state: State<'_, SharedPty>, pane_id: String, cwd: String) -> Result<()> {
+    pty_state.sync_cwd(&pane_id, cwd);
+    Ok(())
+}
+
+#[tauri::command]
+async fn pty_poll_cwd(pty_state: State<'_, SharedPty>, pane_id: String) -> Result<Option<String>> {
+    let manager = pty_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(manager.poll_cwd(&pane_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn pty_inspect(pty_state: State<'_, SharedPty>, pane_id: String) -> Result<PtyInspectResult> {
     let manager = pty_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || Ok(manager.inspect(&pane_id)))
@@ -342,6 +378,22 @@ fn set_theme(window: tauri::WebviewWindow, theme: String) -> Result<()> {
     window
         .set_theme(Some(tauri_theme))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_window_attention(
+    window: tauri::WebviewWindow,
+    title: String,
+    request_attention: bool,
+) -> Result<()> {
+    let _ = window.set_title(&title);
+    let attention = if request_attention {
+        Some(tauri::UserAttentionType::Informational)
+    } else {
+        None
+    };
+    let _ = window.request_user_attention(attention);
+    Ok(())
 }
 
 pub fn release_url(url: &str) -> bool {
@@ -510,6 +562,7 @@ pub fn run() {
             rename_session,
             delete_session,
             preview_session,
+            search_session_contents,
             convert_session,
             clone_session,
             reveal_path,
@@ -519,10 +572,14 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_kill_all,
+            pty_sync_cwd,
+            pty_poll_cwd,
             pty_inspect,
             pty_has_any_busy,
             pty_detect_session,
             set_theme,
+            set_window_attention,
             open_external,
             open_web_link,
             app_info,

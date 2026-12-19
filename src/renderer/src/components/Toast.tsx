@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Info } from 'lucide-react'
 
 export interface ToastItem {
@@ -33,6 +33,14 @@ export function useToasts() {
     },
     [dismiss]
   )
+
+  useEffect(() => {
+    const map = timers.current
+    return () => {
+      for (const timer of map.values()) clearTimeout(timer)
+      map.clear()
+    }
+  }, [])
 
   return { toasts, push, dismiss }
 }

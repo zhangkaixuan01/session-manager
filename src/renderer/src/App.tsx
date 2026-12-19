@@ -36,6 +36,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all')
   const [keyword, setKeyword] = useState('')
+  const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [quickOpen, setQuickOpen] = useState(false)
 
   const [previewing, setPreviewing] = useState<SessionMeta | null>(null)
@@ -49,6 +50,8 @@ export default function App() {
   const [hoveredDropTarget, setHoveredDropTarget] = useState<HoveredPaneDropTarget | null>(null)
   const visibleOrderedRef = useRef<SessionMeta[]>([])
   const suppressClickUntilRef = useRef<number>(0)
+  const allowForceExitRef = useRef<boolean>(false)
+  const prevAttentionTotalRef = useRef<number>(0)
 
   const { toasts, push, dismiss } = useToasts()
   const queryClient = useQueryClient()
@@ -60,18 +63,47 @@ export default function App() {
   })
   const isMac = useMemo(() => isMacPlatform(appInfoQuery.data?.os), [appInfoQuery.data?.os])
 
-  const workspace = useTerminalWorkspace(appInfoQuery.data?.homeDir)
+  const workspace = useTerminalWorkspace(appInfoQuery.data?.homeDir, isMac)
+  const {
+    activePaneId,
+    clearPaneAttention,
+    flushSnapshot,
+    focusNeighborPane,
+    jumpToNextAttentionPane
+  } = workspace
+  const flushSnapshotRef = useRef(flushSnapshot)
+  flushSnapshotRef.current = flushSnapshot
 
-  // 并行轮询 Claude 与 Codex 双端会话列表
+  // 并行轮询 Claude 与 Codex 双端会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
   const claudeQuery = useQuery({
     queryKey: ['sessions', 'claude'],
     queryFn: () => api.listSessions('claude'),
-    refetchInterval: 10_000
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false
   })
   const codexQuery = useQuery({
     queryKey: ['sessions', 'codex'],
     queryFn: () => api.listSessions('codex'),
-    refetchInterval: 15_000
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false
+  })
+
+  // 搜索框输入 >=2 个字符时，220ms 防抖触发 Rust 后端流式全文检索对话正文
+  useEffect(() => {
+    const trimmed = keyword.trim()
+    if (trimmed.length < 2) {
+      setDebouncedKeyword('')
+      return
+    }
+    const timer = setTimeout(() => setDebouncedKeyword(trimmed), 220)
+    return () => clearTimeout(timer)
+  }, [keyword])
+
+  const contentSearchQuery = useQuery({
+    queryKey: ['session-content-search', debouncedKeyword],
+    queryFn: () => api.searchSessionContents(debouncedKeyword),
+    enabled: debouncedKeyword.length >= 2,
+    staleTime: 20_000
   })
 
   const claudeSessions = useMemo(() => claudeQuery.data ?? [], [claudeQuery.data])
@@ -99,9 +131,10 @@ export default function App() {
     [claudeSessions.length, codexSessions.length]
   )
 
-  // 全局窗口快捷键（当焦点不在 xterm 内部时也能使用 Ctrl+K / Ctrl+B）
+  // 全局窗口快捷键（当焦点不在 xterm 内部时也能使用 Ctrl+K / Ctrl+B / Alt+U / Alt+方向键）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       const cmdOrCtrl = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyK') {
         e.preventDefault()
@@ -109,20 +142,93 @@ export default function App() {
       } else if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault()
         setSidebarCollapsed((v) => !v)
+      } else if (
+        (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyU') ||
+        (isMac && ((e.metaKey && e.shiftKey) || (e.altKey && !e.metaKey)) && e.code === 'KeyU')
+      ) {
+        e.preventDefault()
+        jumpToNextAttentionPane()
+      } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        (!e.metaKey || isMac) &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      ) {
+        const target = e.target as HTMLElement | null
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+        e.preventDefault()
+        const dirMap = {
+          ArrowLeft: 'left',
+          ArrowRight: 'right',
+          ArrowUp: 'up',
+          ArrowDown: 'down'
+        } as const
+        focusNeighborPane(dirMap[e.key])
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isMac])
+    const onGlobalWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || (isMac && e.metaKey)) {
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('wheel', onGlobalWheel, { passive: false })
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('wheel', onGlobalWheel)
+    }
+  }, [isMac, jumpToNextAttentionPane, focusNeighborPane])
 
-  // 主窗口关闭前检查是否有活跃运行的子进程（空闲终端直接退出不打扰）
+  // 注意力雷达窗口级同步：应用处于后台时若有 Agent 待确认或已完成，同步任务栏计数标题与轻量图标高亮；回到前台自动消警
+  const needsInputCount = workspace.attentionQueues.needsInputIds.length
+  const doneCount = workspace.attentionQueues.doneIds.length
+
+  useEffect(() => {
+    const total = needsInputCount + doneCount
+    const prefix =
+      needsInputCount > 0
+        ? `(${needsInputCount} 待确认) `
+        : doneCount > 0
+          ? `(${doneCount} 已完成) `
+          : ''
+    const nextTitle = `${prefix}Session Manager`
+    document.title = nextTitle
+
+    const increased = total > prevAttentionTotalRef.current
+    prevAttentionTotalRef.current = total
+    const isBackgroundWindow = typeof document !== 'undefined' ? !document.hasFocus() : false
+
+    if (isTauriRuntime()) {
+      void api.setWindowAttention(nextTitle, increased && isBackgroundWindow).catch(() => {})
+    }
+  }, [needsInputCount, doneCount])
+
+  useEffect(() => {
+    const onWinFocus = () => {
+      if (activePaneId) {
+        clearPaneAttention(activePaneId)
+      }
+      if (isTauriRuntime()) {
+        void api.setWindowAttention(document.title, false).catch(() => {})
+      }
+    }
+    window.addEventListener('focus', onWinFocus)
+    return () => window.removeEventListener('focus', onWinFocus)
+  }, [activePaneId, clearPaneAttention])
+
+  // 主窗口关闭前检查是否有活跃运行的子进程（仅首次挂载注册一次，空闲终端直接落盘退出不打扰）
   useEffect(() => {
     if (!isTauriRuntime()) return
+    allowForceExitRef.current = false
     let unlisten: (() => void) | null = null
-    let allowForceExit = false
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
-        if (allowForceExit) return
+        flushSnapshotRef.current()
+        if (allowForceExitRef.current) return
         try {
           const busy = await api.ptyHasAnyBusy()
           if (busy) {
@@ -139,7 +245,6 @@ export default function App() {
       .catch(() => {})
 
     return () => {
-      allowForceExit = true
       unlisten?.()
     }
   }, [])
@@ -247,7 +352,7 @@ export default function App() {
           boundSessionId: res.newSessionId,
           boundProviderId: res.targetProvider,
           boundSourcePath: res.newSourcePath ?? null,
-          split: { targetPaneId: targetPaneId ?? workspace.activePaneId, direction }
+          split: targetPaneId ? { targetPaneId, direction } : undefined
         })
         push(
           'success',
@@ -465,15 +570,18 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.3.0'}
+        version={appInfoQuery.data?.version ?? '0.3.1'}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={() => void checkUpdates()}
         providerFilter={providerFilter}
         onProviderFilterChange={setProviderFilter}
         keyword={keyword}
         onKeywordChange={setKeyword}
+        contentMatches={contentSearchQuery.data}
+        searchingContents={contentSearchQuery.isFetching}
         previewingId={previewing?.sessionId ?? null}
         boundSessionIds={workspace.boundSessionIds}
+        boundSessionStates={workspace.boundSessionStates}
         isMac={isMac}
         actions={drawerActions}
         onVisibleListChange={(list) => {
@@ -485,6 +593,13 @@ export default function App() {
         session={previewing}
         isOpenInTerminal={
           previewing ? workspace.boundSessionIds.has(previewing.sessionId.toLowerCase()) : false
+        }
+        modalOpen={
+          quickOpen ||
+          renaming !== null ||
+          deleting !== null ||
+          confirmExitApp ||
+          updateResult !== null
         }
         onClose={() => setPreviewing(null)}
         onNavigate={navigatePreview}
@@ -506,6 +621,13 @@ export default function App() {
           isMac={isMac}
           sessionDrag={sessionDrag}
           hoveredDropTarget={hoveredDropTarget}
+          attentionNeedsInputCount={
+            workspace.attentionQueues.needsInputIds.filter((id) => id !== workspace.activePaneId)
+              .length
+          }
+          attentionDoneCount={
+            workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
+          }
           onPickDirectory={() => void handlePickDirectory()}
           onSelectRecentDir={workspace.rememberDir}
           onLaunchFromEmpty={(kind, wtName) =>
@@ -517,6 +639,11 @@ export default function App() {
             })
           }
           onFocusPane={(id) => workspace.focusPane(id)}
+          onFocusDirection={workspace.focusNeighborPane}
+          onJumpAttention={workspace.jumpToNextAttentionPane}
+          onAdjustFontSize={workspace.adjustPaneFontSize}
+          onRestartPane={workspace.restartPane}
+          onCwdChanged={(paneId, nextCwd) => workspace.updatePaneMeta(paneId, { cwd: nextCwd })}
           onSplitPane={(targetId, direction, kind) => {
             const sourceCwd = workspace.panes[targetId]?.cwd ?? workspace.selectedDir
             workspace.createPane({
@@ -528,6 +655,9 @@ export default function App() {
           }}
           onToggleZoom={workspace.toggleZoomPane}
           onEqualize={workspace.equalizeAllPanes}
+          onGroupByProject={workspace.groupPanesByProject}
+          hasScatteredProjects={workspace.hasScatteredProjects}
+          onReportPaneRects={workspace.reportPaneRects}
           onSetSplitRatio={workspace.setSplitRatio}
           onClosePane={workspace.removePaneState}
           onRenamePane={handleRenamePane}
@@ -546,11 +676,14 @@ export default function App() {
             )
           }}
           onSessionAutoDetected={(paneId, detected) => {
+            const existingTitle = workspace.panes[paneId]?.customTitle
             workspace.updatePaneMeta(paneId, {
               agentKind: detected.providerId,
+              launchKind: detected.providerId === 'claude' ? 'claude' : 'codex',
               boundProviderId: detected.providerId,
               boundSessionId: detected.sessionId,
-              boundSourcePath: detected.sourcePath
+              boundSourcePath: detected.sourcePath,
+              ...(existingTitle ? {} : detected.title ? { customTitle: detected.title } : {})
             })
             void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
           }}
@@ -607,6 +740,7 @@ export default function App() {
         }
         onPickDirectory={() => void handlePickDirectory('shell')}
         onEqualize={workspace.equalizeAllPanes}
+        onGroupByProject={workspace.groupPanesByProject}
         onToggleTheme={toggleTheme}
         onOpenSession={(s) => handleOpenSessionInTerminal(s)}
       />
@@ -646,7 +780,14 @@ export default function App() {
           onClose={() => setConfirmExitApp(false)}
           onConfirm={() => {
             setConfirmExitApp(false)
-            void getCurrentWindow().destroy()
+            workspace.flushSnapshot()
+            allowForceExitRef.current = true
+            void api
+              .ptyKillAll()
+              .catch(() => {})
+              .finally(() => {
+                void getCurrentWindow().close()
+              })
           }}
         >
           <p className="text-sm leading-relaxed text-[var(--sm-fg)]">

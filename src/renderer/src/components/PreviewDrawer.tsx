@@ -41,6 +41,7 @@ function groupConsecutiveTurns(messages: PreviewMessage[]): MessageTurnGroup[] {
 export function PreviewDrawer({
   session,
   isOpenInTerminal,
+  modalOpen = false,
   onClose,
   onNavigate,
   onOpenTerminal,
@@ -48,6 +49,7 @@ export function PreviewDrawer({
 }: {
   session: SessionMeta | null
   isOpenInTerminal: boolean
+  modalOpen?: boolean
   onClose: () => void
   onNavigate: (delta: -1 | 1) => void
   onOpenTerminal: (s: SessionMeta) => void
@@ -106,22 +108,38 @@ export function PreviewDrawer({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [])
 
-  // 键盘连览：↑/↓ 秒切相邻会话，Enter 直接开启终端，Esc 收起面板
+  // 键盘连览：↑/↓ 秒切相邻会话，Enter 直接开启终端，Esc 收起面板（严格隔离顶层弹窗与右侧终端舞台焦点）
   useEffect(() => {
-    if (!session) return
+    if (!session || modalOpen) return
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('[data-terminal-stage], [role="menu"]')))
+      ) {
+        return
+      }
       if (e.key === 'Escape') {
         e.stopPropagation()
         onClose()
-      } else if (e.key === 'ArrowDown') {
+      } else if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         onNavigate(1)
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         onNavigate(-1)
-      } else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+      } else if (
+        e.key === 'Enter' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !(target && target.tagName === 'BUTTON')
+      ) {
         e.preventDefault()
         onOpenTerminal(session)
         onClose()
@@ -129,7 +147,7 @@ export function PreviewDrawer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [session, onClose, onNavigate, onOpenTerminal])
+  }, [session, modalOpen, onClose, onNavigate, onOpenTerminal])
 
   if (session === null) return null
 

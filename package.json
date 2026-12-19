@@ -1,6 +1,6 @@
 {
   "name": "session-manager",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "内置分屏终端的 Claude Code 与 Codex 本地会话管理器，支持分屏续接、会话互转、搜索预览、任务命名与安全清理。",
   "license": "MIT",
   "repository": {

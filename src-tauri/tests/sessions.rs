@@ -640,4 +640,12 @@ fn preview_filters_claude_api_request_blobs_sidechains_dead_branches_and_codex_i
             "[图片附件]\n帮看报错图"
         ]
     );
+
+    let hits = sessions::search_contents(&f.roots, "真正的 Codex 回答");
+    assert_eq!(hits.len(), 1);
+    assert!(hits.get(ID).unwrap().contains("真正的 Codex 回答"));
+
+    // Internal / blob strings must never surface in full-text search results
+    assert!(sessions::search_contents(&f.roots, "打包请求重复文本").is_empty());
+    assert!(sessions::search_contents(&f.roots, "codex_internal_context").is_empty());
 }

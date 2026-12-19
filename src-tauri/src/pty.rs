@@ -170,9 +170,11 @@ fn build_platform_command(
     };
     let utf8_init =
         "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
+    // Transparently wrap user's prompt (works in PowerShell 5.1, pwsh 7+, and Set-StrictMode -Version Latest) to emit Windows Terminal OSC 9;9 CWD updates and sync Win32 PEB CurrentDirectory on `cd`.
+    let osc_cwd_hook = "$__smP=(Get-Item Function:\\prompt -ErrorAction SilentlyContinue).ScriptBlock;function global:prompt{try{if($PWD.Provider.Name -eq 'FileSystem'){[Environment]::CurrentDirectory=$PWD.ProviderPath;[Console]::Write(\"$([char]27)]9;9;$($PWD.ProviderPath)$([char]7)\")}}catch{};if($__smP){&$__smP}else{\"PS $($executionContext.SessionState.Path.CurrentLocation)$('>'*($nestedPromptLevel+1)) \"}}";
     let startup_script = match agent_cmd {
-        Some(ac) => format!("{utf8_init}; {ac}"),
-        None => utf8_init.to_owned(),
+        Some(ac) => format!("{utf8_init}; {osc_cwd_hook}; {ac}"),
+        None => format!("{utf8_init}; {osc_cwd_hook}"),
     };
     let mut cmd = CommandBuilder::new(program);
     cmd.cwd(cwd);
@@ -427,6 +429,43 @@ impl PtyManager {
         Ok(())
     }
 
+    pub fn sync_cwd(&self, pane_id: &str, cwd: String) {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
+            return;
+        }
+        if let Ok(mut map) = self.entries.lock() {
+            if let Some(entry) = map.get_mut(pane_id) {
+                entry.cwd = trimmed.to_owned();
+            }
+        }
+    }
+
+    pub fn poll_cwd(&self, pane_id: &str) -> Option<String> {
+        let root_pid = {
+            let map = self.entries.lock().ok()?;
+            map.get(pane_id)?.pid?
+        };
+        let system =
+            sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
+                sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
+            ));
+        let cwd = system
+            .process(sysinfo::Pid::from_u32(root_pid))?
+            .cwd()?
+            .to_string_lossy()
+            .into_owned();
+        if cwd.trim().is_empty() {
+            return None;
+        }
+        if let Ok(mut map) = self.entries.lock() {
+            if let Some(entry) = map.get_mut(pane_id) {
+                entry.cwd = cwd.clone();
+            }
+        }
+        Some(cwd)
+    }
+
     pub fn kill_all(&self) {
         let drained: Vec<PtyEntry> = match self.entries.lock() {
             Ok(mut map) => map.drain().map(|(_, v)| v).collect(),
@@ -504,14 +543,28 @@ impl PtyManager {
         roots: &Roots,
         claimed_ids: &[String],
     ) -> Option<DetectedSession> {
-        let (root_pid, pane_cwd, spawned_at_ms) = {
+        let (root_pid, mut pane_cwd, spawned_at_ms) = {
             let map = self.entries.lock().ok()?;
             let entry = map.get(pane_id)?;
             (entry.pid?, entry.cwd.clone(), entry.spawned_at_ms)
         };
-        let system = sysinfo::System::new_with_specifics(
-            sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-        );
+        let system =
+            sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
+                sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always),
+            ));
+        if let Some(live_dir) = system
+            .process(sysinfo::Pid::from_u32(root_pid))
+            .and_then(|p| p.cwd())
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+        {
+            pane_cwd = live_dir.clone();
+            if let Ok(mut map) = self.entries.lock() {
+                if let Some(entry) = map.get_mut(pane_id) {
+                    entry.cwd = live_dir;
+                }
+            }
+        }
         let descendants = collect_descendants(root_pid, &system);
         if descendants.is_empty() {
             return None;
@@ -533,11 +586,13 @@ impl PtyManager {
                             .is_some_and(|n| n.to_string_lossy() == target_name)
                     });
                 if let Some(path) = found_file {
+                    let saved_title =
+                        sessions::resolve_saved_title(roots, Provider::Claude, sid, &path);
                     return Some(DetectedSession {
                         provider_id: Provider::Claude,
                         session_id: sid.clone(),
                         source_path: path.to_string_lossy().into_owned(),
-                        title: None,
+                        title: saved_title,
                     });
                 }
             }
@@ -555,7 +610,7 @@ impl PtyManager {
         let min_time_ms = spawned_at_ms - 3_000;
         let mut cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
         let mut any_recent_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
-        for p in storage::files(&roots.codex.join("sessions")) {
+        for p in sessions::recent_codex_files(roots) {
             let Ok(meta) = fs::metadata(&p) else {
                 continue;
             };
@@ -612,11 +667,12 @@ impl PtyManager {
                 }
             });
         if let Some((_, sid, path)) = best {
+            let saved_title = sessions::resolve_saved_title(roots, Provider::Codex, &sid, &path);
             return Some(DetectedSession {
                 provider_id: Provider::Codex,
                 session_id: sid,
                 source_path: path.to_string_lossy().into_owned(),
-                title: None,
+                title: saved_title,
             });
         }
         None

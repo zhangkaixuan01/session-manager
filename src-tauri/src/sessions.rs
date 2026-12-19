@@ -3,6 +3,7 @@ use crate::{
     model::{Preview, PreviewMessage, Provider, Result, Session},
     storage::{self, Roots},
 };
+use chrono::{Duration as ChronoDuration, Local, Utc};
 use regex::Regex;
 use serde_json::Value;
 use std::{
@@ -181,12 +182,49 @@ pub fn live(roots: &Roots) -> HashSet<String> {
     live_by_pid(roots).into_values().collect()
 }
 
-pub fn live_codex() -> HashSet<String> {
+/// Collect Codex session files from today and yesterday (covering local & UTC midnight crossover)
+/// so live process detection and session auto-binding avoid walking thousands of archival files.
+pub fn recent_codex_files(roots: &Roots) -> Vec<PathBuf> {
+    let sessions_root = roots.codex.join("sessions");
+    let now_local = Local::now();
+    let now_utc = Utc::now();
+    let mut day_dirs = Vec::new();
+    for dt_str in [
+        now_local.format("%Y/%m/%d").to_string(),
+        (now_local - ChronoDuration::days(1))
+            .format("%Y/%m/%d")
+            .to_string(),
+        now_utc.format("%Y/%m/%d").to_string(),
+        (now_utc - ChronoDuration::days(1))
+            .format("%Y/%m/%d")
+            .to_string(),
+    ] {
+        let candidate = sessions_root.join(dt_str);
+        if candidate.is_dir() && !day_dirs.contains(&candidate) {
+            day_dirs.push(candidate);
+        }
+    }
+    if day_dirs.is_empty() {
+        return storage::files(&sessions_root);
+    }
+    day_dirs
+        .into_iter()
+        .flat_map(|d| storage::files(&d))
+        .collect()
+}
+
+pub fn live_codex(roots: &Roots) -> HashSet<String> {
     let mut result = HashSet::new();
-    let system =
-        sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
-            sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::OnlyIfNotSet),
-        ));
+    let system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing().with_processes(
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+                .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+        ),
+    );
+    let mut unflagged_codex_cwds: HashSet<String> = HashSet::new();
+    let mut has_any_unflagged_codex = false;
+
     for process in system.processes().values() {
         let name = process.name().to_string_lossy().to_lowercase();
         let cmd_joined = process
@@ -196,11 +234,85 @@ pub fn live_codex() -> HashSet<String> {
             .collect::<Vec<_>>()
             .join(" ");
         if name.contains("codex") || cmd_joined.contains("codex") {
+            let mut found_uuid = false;
             for m in UUID_RE.find_iter(&cmd_joined) {
                 result.insert(m.as_str().to_lowercase());
+                found_uuid = true;
+            }
+            if !found_uuid {
+                has_any_unflagged_codex = true;
+                if let Some(cwd) = process.cwd() {
+                    let key = storage::normalize_dir_key(&cwd.to_string_lossy());
+                    if !key.is_empty() {
+                        unflagged_codex_cwds.insert(key);
+                    }
+                }
             }
         }
     }
+
+    // Fallback for newly launched no-arg `codex` processes (which carry no UUID in argv):
+    // match the freshest recently-modified rollout file in each active codex process's cwd.
+    if has_any_unflagged_codex {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut newest_by_cwd: HashMap<String, (i64, String)> = HashMap::new();
+        let mut newest_very_recent: Option<(i64, String)> = None;
+
+        for p in recent_codex_files(roots) {
+            let Some(mod_ms) = mtime(&p) else {
+                continue;
+            };
+            if now_ms.saturating_sub(mod_ms) > 5 * 60 * 1000 {
+                continue;
+            }
+            let Ok(head) = storage::head(&p, 10) else {
+                continue;
+            };
+            for v in &head {
+                if v["type"] == "session_meta" {
+                    let payload = &v["payload"];
+                    if payload["source"].get("subagent").is_some() {
+                        break;
+                    }
+                    let Some(sid) = payload["id"]
+                        .as_str()
+                        .or_else(|| payload["session_id"].as_str())
+                    else {
+                        break;
+                    };
+                    let sid_lower = sid.to_lowercase();
+                    if result.contains(&sid_lower) {
+                        break;
+                    }
+                    let file_cwd_key =
+                        storage::normalize_dir_key(payload["cwd"].as_str().unwrap_or_default());
+                    if !file_cwd_key.is_empty() && unflagged_codex_cwds.contains(&file_cwd_key) {
+                        if newest_by_cwd
+                            .get(&file_cwd_key)
+                            .is_none_or(|(prev_ts, _)| mod_ms > *prev_ts)
+                        {
+                            newest_by_cwd.insert(file_cwd_key, (mod_ms, sid_lower.clone()));
+                        }
+                    } else if unflagged_codex_cwds.is_empty()
+                        && now_ms.saturating_sub(mod_ms) <= 45_000
+                        && newest_very_recent
+                            .as_ref()
+                            .is_none_or(|(prev_ts, _)| mod_ms > *prev_ts)
+                    {
+                        newest_very_recent = Some((mod_ms, sid_lower));
+                    }
+                    break;
+                }
+            }
+        }
+        for (_, sid) in newest_by_cwd.into_values() {
+            result.insert(sid);
+        }
+        if let Some((_, sid)) = newest_very_recent {
+            result.insert(sid);
+        }
+    }
+
     result
 }
 
@@ -239,7 +351,7 @@ pub fn scan(
     let running = if provider == Provider::Claude {
         live(roots)
     } else {
-        live_codex()
+        live_codex(roots)
     };
     let paths: Vec<_> = roots
         .session_roots(provider)
@@ -640,4 +752,177 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
         messages: final_messages,
         truncated,
     })
+}
+
+/// Resolve a session's saved custom or auto title (if any) for auto-detected panes.
+pub fn resolve_saved_title(
+    roots: &Roots,
+    provider: Provider,
+    session_id: &str,
+    path: &Path,
+) -> Option<String> {
+    if provider == Provider::Codex {
+        let titles = db::titles(roots);
+        return titles
+            .get(session_id)
+            .map(|t| storage::truncate(t, 160))
+            .filter(|s| !s.is_empty());
+    }
+    let Ok(meta) = scan_file(path, Provider::Claude) else {
+        return None;
+    };
+    let s = meta?;
+    if s.title_source == "custom" || s.title_source == "auto" {
+        s.title
+    } else {
+        None
+    }
+}
+
+fn extract_match_snippet(text: &str, query_lower: &str) -> Option<String> {
+    let clean = storage::truncate(text, 4000);
+    if clean.is_empty() {
+        return None;
+    }
+    let lower = clean.to_lowercase();
+    let byte_idx = lower.find(query_lower)?;
+    let match_char_idx = lower[..byte_idx].chars().count();
+    let query_char_len = query_lower.chars().count();
+    let chars: Vec<char> = clean.chars().collect();
+    let start = match_char_idx.saturating_sub(28);
+    let end = (match_char_idx + query_char_len + 44).min(chars.len());
+    let mut snippet: String = chars[start..end].iter().collect();
+    if start > 0 {
+        snippet = format!("…{}", snippet.trim_start());
+    }
+    if end < chars.len() {
+        snippet = format!("{}…", snippet.trim_end());
+    }
+    Some(snippet)
+}
+
+/// Fast streaming full-text search across local Claude & Codex conversation histories.
+/// Returns `sessionId -> matched context snippet` for up to 120 matching sessions.
+pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
+    use std::io::{BufRead, Read};
+    const MAX_MATCHED_SESSIONS: usize = 120;
+    const MAX_SEARCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+    let trimmed = query.trim();
+    if trimmed.chars().count() < 2 {
+        return HashMap::new();
+    }
+    let q_lower = trimmed.to_lowercase();
+    let mut hits = HashMap::new();
+
+    for provider in [Provider::Claude, Provider::Codex] {
+        let mut paths: Vec<_> = roots
+            .session_roots(provider)
+            .iter()
+            .flat_map(|r| storage::files(r))
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if provider == Provider::Claude {
+                    name.ends_with(".jsonl")
+                        && !name.starts_with("agent-")
+                        && name != "journal.jsonl"
+                } else {
+                    name.ends_with(".jsonl")
+                        || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
+                }
+            })
+            .collect();
+        paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
+
+        for path in paths {
+            if hits.len() >= MAX_MATCHED_SESSIONS {
+                return hits;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > MAX_SEARCH_FILE_BYTES {
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let mut session_id = UUID_RE.find(&name).map(|m| m.as_str().to_owned());
+            let Ok(mut reader) = storage::reader(&path) else {
+                continue;
+            };
+            let mut consumed = 0usize;
+            loop {
+                let mut line = String::new();
+                let Ok(n) = reader
+                    .by_ref()
+                    .take(2 * 1024 * 1024 + 1)
+                    .read_line(&mut line)
+                else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                consumed += n;
+                if consumed > MAX_SEARCH_FILE_BYTES as usize || n > 2 * 1024 * 1024 {
+                    break;
+                }
+                if session_id.is_none() && consumed <= 64 * 1024 {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        session_id = if provider == Provider::Claude {
+                            v["sessionId"].as_str().map(str::to_owned)
+                        } else if v["type"] == "session_meta" {
+                            v["payload"]["id"]
+                                .as_str()
+                                .or_else(|| v["payload"]["session_id"].as_str())
+                                .map(str::to_owned)
+                        } else {
+                            None
+                        };
+                    }
+                }
+                let may_match = line.to_lowercase().contains(&q_lower)
+                    || (!q_lower.is_ascii() && line.contains("\\u"));
+                if !may_match {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if session_id.is_none() && provider == Provider::Claude {
+                    session_id = v["sessionId"].as_str().map(str::to_owned);
+                }
+                let raw_text = if provider == Provider::Claude {
+                    let kind = v["type"].as_str().unwrap_or_default();
+                    if (kind != "user" && kind != "assistant")
+                        || v["isMeta"] == true
+                        || v["isSidechain"] == true
+                    {
+                        continue;
+                    }
+                    text(&v["message"]["content"])
+                } else {
+                    if v["type"] != "response_item" || v["payload"]["type"] != "message" {
+                        continue;
+                    }
+                    let role = v["payload"]["role"].as_str().unwrap_or_default();
+                    if role != "user" && role != "assistant" {
+                        continue;
+                    }
+                    text(&v["payload"]["content"])
+                };
+                let clean = REMINDER_RE.replace_all(&raw_text, "");
+                let Some(body) = candidate(provider, &clean) else {
+                    continue;
+                };
+                if let Some(snippet) = extract_match_snippet(&body, &q_lower) {
+                    if let Some(sid) = session_id {
+                        hits.insert(sid, snippet);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    hits
 }

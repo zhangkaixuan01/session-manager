@@ -35,6 +35,9 @@ export const api = {
   previewSession: (args: FileArgs) =>
     invoke<PreviewResult>('preview_session', { args }),
 
+  searchSessionContents: (query: string) =>
+    invoke<Record<string, string>>('search_session_contents', { query }),
+
   convertSession: (args: FileArgs & { sessionId: string; title?: string }) =>
     invoke<ConvertResult>('convert_session', { args }),
 
@@ -64,6 +67,15 @@ export const api = {
   ptyKill: (paneId: string) =>
     invoke<void>('pty_kill', { paneId }),
 
+  ptyKillAll: () =>
+    invoke<void>('pty_kill_all'),
+
+  ptySyncCwd: (paneId: string, cwd: string) =>
+    invoke<void>('pty_sync_cwd', { paneId, cwd }),
+
+  ptyPollCwd: (paneId: string) =>
+    invoke<string | null>('pty_poll_cwd', { paneId }),
+
   ptyInspect: (paneId: string) =>
     invoke<PtyInspectResult>('pty_inspect', { paneId }),
 
@@ -75,6 +87,9 @@ export const api = {
 
   setTheme: (theme: 'light' | 'dark') =>
     invoke<void>('set_theme', { theme }),
+
+  setWindowAttention: (title: string, requestAttention: boolean) =>
+    invoke<void>('set_window_attention', { title, requestAttention }),
 
   checkUpdates: () =>
     invoke<UpdateCheckResult>('check_updates'),

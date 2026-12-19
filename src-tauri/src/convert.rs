@@ -552,9 +552,9 @@ fn resolve_claude_project_dir(roots: &Roots, cwd: &str) -> PathBuf {
                         if storage::normalize_dir_key(found) == target_key {
                             return dir;
                         }
+                        break;
                     }
                 }
-                break;
             }
         }
     }
