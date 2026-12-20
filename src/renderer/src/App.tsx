@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
@@ -12,7 +12,7 @@ import type {
 import { api, isTauriRuntime } from './api'
 import { applyTheme, loadTheme, saveTheme, type Theme } from './theme'
 import { baseName, isMacPlatform } from './utils'
-import { dropZoneToSplit, resolveDropZone } from './terminal/splitTree'
+import { collectLeafIds, dropZoneToSplit, resolveDropZone } from './terminal/splitTree'
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
 import {
   TerminalStage,
@@ -24,12 +24,51 @@ import {
   type DrawerSessionActions,
   type ProviderFilter
 } from './components/SessionDrawer'
-import { PreviewDrawer } from './components/PreviewDrawer'
-import { QuickPalette } from './components/QuickPalette'
-import { RenameDialog } from './components/RenameDialog'
-import { ConfirmDialog, DeleteConfirmDialog } from './components/ConfirmDialog'
-import { UpdateDialog } from './components/UpdateDialog'
 import { ToastStack, useToasts } from './components/Toast'
+
+const loadPreviewDrawer = () => import('./components/PreviewDrawer')
+const PreviewDrawer = lazy(() =>
+  loadPreviewDrawer().then((m) => ({ default: m.PreviewDrawer }))
+)
+const QuickPalette = lazy(() =>
+  import('./components/QuickPalette').then((m) => ({ default: m.QuickPalette }))
+)
+const RenameDialog = lazy(() =>
+  import('./components/RenameDialog').then((m) => ({ default: m.RenameDialog }))
+)
+const ConfirmDialog = lazy(() =>
+  import('./components/ConfirmDialog').then((m) => ({ default: m.ConfirmDialog }))
+)
+const DeleteConfirmDialog = lazy(() =>
+  import('./components/ConfirmDialog').then((m) => ({ default: m.DeleteConfirmDialog }))
+)
+const UpdateDialog = lazy(() =>
+  import('./components/UpdateDialog').then((m) => ({ default: m.UpdateDialog }))
+)
+
+const AUTO_UPDATE_LAST_CHECK_KEY = 'sm-auto-update-last-check-v1'
+const AUTO_UPDATE_CACHED_KEY = 'sm-auto-update-cached-v1'
+const AUTO_UPDATE_SKIPPED_VER_KEY = 'sm-auto-update-skipped-ver-v1'
+const AUTO_UPDATE_COOLDOWN_MS = 12 * 60 * 60 * 1000
+
+function isStrictlyNewerSemver(candidateRaw: string | null | undefined, currentRaw: string | null | undefined): boolean {
+  if (!candidateRaw || !currentRaw) return false
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0)
+  const a = parse(candidateRaw)
+  const b = parse(currentRaw)
+  for (let i = 0; i < 3; i++) {
+    const av = a[i] ?? 0
+    const bv = b[i] ?? 0
+    if (av !== bv) return av > bv
+  }
+  return false
+}
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => loadTheme())
@@ -43,6 +82,7 @@ export default function App() {
   const [renaming, setRenaming] = useState<SessionMeta | null>(null)
   const [deleting, setDeleting] = useState<SessionMeta | null>(null)
   const [confirmExitApp, setConfirmExitApp] = useState(false)
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
 
@@ -140,6 +180,14 @@ export default function App() {
       codex: codexSessions.length
     }),
     [claudeSessions.length, codexSessions.length]
+  )
+
+  const openPaneList = useMemo(
+    () =>
+      collectLeafIds(workspace.layout)
+        .map((id) => workspace.panes[id])
+        .filter((p): p is TerminalPaneModel => Boolean(p)),
+    [workspace.layout, workspace.panes]
   )
 
   // 全局窗口快捷键（当焦点不在 xterm 内部时也能使用 Ctrl+K / Ctrl+B / Alt+U / Alt+方向键）
@@ -476,36 +524,75 @@ export default function App() {
         }
       }
 
-      const onUp = () => {
+      const cleanupDrag = () => {
         if (dragRafId !== null) {
           cancelAnimationFrame(dragRafId)
           dragRafId = null
         }
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onCancel)
+        window.removeEventListener('keydown', onKeyDown, true)
+        setSessionDrag(null)
+        setHoveredDropTarget(null)
+      }
+
+      const onCancel = () => {
         if (dragging) {
           suppressClickUntilRef.current = Date.now() + 180
-          if (currentTarget) {
-            if (currentTarget.paneId === null) {
+        }
+        cleanupDrag()
+      }
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape' && dragging) {
+          ev.preventDefault()
+          ev.stopPropagation()
+          onCancel()
+        }
+      }
+
+      const onUp = () => {
+        const wasDragging = dragging
+        const dropTarget = currentTarget
+        cleanupDrag()
+        if (wasDragging) {
+          suppressClickUntilRef.current = Date.now() + 180
+          if (dropTarget) {
+            if (dropTarget.paneId === null) {
               handleOpenSessionInTerminal(session)
             } else {
-              const { direction, placeFirst } = dropZoneToSplit(currentTarget.zone)
+              const { direction, placeFirst } = dropZoneToSplit(dropTarget.zone)
               handleOpenSessionInTerminal(session, {
-                targetPaneId: currentTarget.paneId,
+                targetPaneId: dropTarget.paneId,
                 direction,
                 placeFirst
               })
             }
           }
         }
-        setSessionDrag(null)
-        setHoveredDropTarget(null)
       }
 
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onCancel)
+      window.addEventListener('keydown', onKeyDown, true)
     },
     [handleOpenSessionInTerminal]
+  )
+
+  const handlePrefetchPreview = useCallback(
+    (s: SessionMeta) => {
+      void loadPreviewDrawer()
+      void queryClient.prefetchQuery({
+        queryKey: ['preview', s.providerId, s.sourcePath, s.lastActiveAt],
+        queryFn: () => api.previewSession({ providerId: s.providerId, sourcePath: s.sourcePath }),
+        staleTime: 30_000
+      })
+    },
+    [queryClient]
   )
 
   const drawerActions = useMemo<DrawerSessionActions>(
@@ -514,6 +601,7 @@ export default function App() {
         if (Date.now() < suppressClickUntilRef.current) return
         setPreviewing((curr) => (curr?.sessionId === s.sessionId ? null : s))
       },
+      onPrefetchPreview: handlePrefetchPreview,
       onOpenTerminal: (s) => handleOpenSessionInTerminal(s),
       onConvertToSplit: (s) => void handleConvertAndOpenSplit(s, 'horizontal'),
       onRename: (s) => setRenaming(s),
@@ -526,6 +614,7 @@ export default function App() {
     }),
     [
       createPane,
+      handlePrefetchPreview,
       handleOpenSessionInTerminal,
       handleConvertAndOpenSplit,
       handlePickDirectory,
@@ -539,9 +628,23 @@ export default function App() {
       const r = await api.checkUpdates()
       if (r.error) {
         push('error', r.error)
-      } else if (r.hasUpdate) {
+      } else if (r.hasUpdate && r.latestVersion) {
+        try {
+          localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
+          localStorage.setItem(AUTO_UPDATE_CACHED_KEY, JSON.stringify(r))
+        } catch {
+          // ignore storage error
+        }
+        setAvailableUpdate(r)
         setUpdateResult(r)
       } else {
+        try {
+          localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
+          localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
+        } catch {
+          // ignore
+        }
+        setAvailableUpdate(null)
         push('success', `当前已是最新版本 v${r.currentVersion}`)
       }
     } catch (err) {
@@ -551,6 +654,104 @@ export default function App() {
       setCheckingUpdate(false)
     }
   }, [push])
+
+  // 启动后延迟 3.5s 静默检查版本更新（12 小时冷却 + 跳过版本记忆 + 离线 0 报错打扰，不弹模态框抢焦点，仅点亮顶栏微胶囊）
+  const currentAppVersion = appInfoQuery.data?.version
+  useEffect(() => {
+    if (!isTauriRuntime() || !currentAppVersion) return
+
+    let cancelled = false
+    const skippedVer = localStorage.getItem(AUTO_UPDATE_SKIPPED_VER_KEY)
+
+    // 若 12 小时内已缓存过新版本记录，先做本地版本比对（升级完成后自动清理旧缓存，仍需升级且未跳过则立即点亮胶囊）
+    try {
+      const rawCached = localStorage.getItem(AUTO_UPDATE_CACHED_KEY)
+      if (rawCached) {
+        const cached = JSON.parse(rawCached) as UpdateCheckResult
+        if (cached?.latestVersion && isStrictlyNewerSemver(cached.latestVersion, currentAppVersion)) {
+          if (cached.latestVersion !== skippedVer) {
+            setAvailableUpdate({ ...cached, currentVersion: currentAppVersion })
+          }
+        } else {
+          localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
+        }
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+
+    if (!import.meta.env.PROD) return
+    const lastCheck = Number(localStorage.getItem(AUTO_UPDATE_LAST_CHECK_KEY) || '0')
+    if (Number.isFinite(lastCheck) && Date.now() - lastCheck < AUTO_UPDATE_COOLDOWN_MS) {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      void api
+        .checkUpdates()
+        .then((r) => {
+          if (cancelled || r.error) return
+          try {
+            localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
+          } catch {
+            // ignore
+          }
+          if (r.hasUpdate && r.latestVersion) {
+            try {
+              localStorage.setItem(AUTO_UPDATE_CACHED_KEY, JSON.stringify(r))
+            } catch {
+              // ignore
+            }
+            const latestSkipped = localStorage.getItem(AUTO_UPDATE_SKIPPED_VER_KEY)
+            if (r.latestVersion !== latestSkipped) {
+              setAvailableUpdate(r)
+            }
+          } else {
+            try {
+              localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
+            } catch {
+              // ignore
+            }
+            setAvailableUpdate(null)
+          }
+        })
+        .catch(() => {
+          // 启动静默检查遇到断网/限流时完全静默，绝不打扰用户
+        })
+    }, 3500)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [currentAppVersion])
+
+  const handleOpenAvailableUpdate = useCallback(() => {
+    if (availableUpdate) {
+      setUpdateResult(availableUpdate)
+    }
+  }, [availableUpdate])
+
+  const handleSkipUpdateVersion = useCallback(
+    (ver: string) => {
+      try {
+        localStorage.setItem(AUTO_UPDATE_SKIPPED_VER_KEY, ver)
+      } catch {
+        // ignore
+      }
+      setAvailableUpdate(null)
+      setUpdateResult(null)
+      push('info', `已跳过 v${ver} 的自动提醒，您仍可随时从菜单手动检查更新`)
+    },
+    [push]
+  )
+
+  const handleSetForceExitForUpdate = useCallback((allow: boolean) => {
+    if (allow) {
+      flushSnapshotRef.current()
+    }
+    allowForceExitRef.current = allow
+  }, [])
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
   const handleOpenQuickPalette = useCallback(() => setQuickOpen(true), [])
@@ -590,6 +791,7 @@ export default function App() {
     [createPane]
   )
   const handleFocusStagePane = useCallback((id: string) => focusPane(id), [focusPane])
+  const handleJumpToOpenPane = useCallback((id: string) => focusPane(id, true), [focusPane])
   const handleCwdChanged = useCallback(
     (paneId: string, nextCwd: string) => updatePaneMeta(paneId, { cwd: nextCwd }),
     [updatePaneMeta]
@@ -702,9 +904,11 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.3.1'}
+        version={appInfoQuery.data?.version ?? '0.3.2'}
+        availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
+        onOpenAvailableUpdate={handleOpenAvailableUpdate}
         providerFilter={providerFilter}
         onProviderFilterChange={setProviderFilter}
         keyword={keyword}
@@ -719,23 +923,25 @@ export default function App() {
         onVisibleListChange={handleVisibleListChange}
       />
 
-      <PreviewDrawer
-        session={previewing}
-        isOpenInTerminal={
-          previewing ? workspace.boundSessionIds.has(previewing.sessionId.toLowerCase()) : false
-        }
-        modalOpen={
-          quickOpen ||
-          renaming !== null ||
-          deleting !== null ||
-          confirmExitApp ||
-          updateResult !== null
-        }
-        onClose={() => setPreviewing(null)}
-        onNavigate={navigatePreview}
-        onOpenTerminal={(s) => handleOpenSessionInTerminal(s)}
-        onConvertToSplit={(s) => void handleConvertAndOpenSplit(s, 'horizontal')}
-      />
+      {previewing !== null && (
+        <Suspense fallback={null}>
+          <PreviewDrawer
+            session={previewing}
+            isOpenInTerminal={workspace.boundSessionIds.has(previewing.sessionId.toLowerCase())}
+            modalOpen={
+              quickOpen ||
+              renaming !== null ||
+              deleting !== null ||
+              confirmExitApp ||
+              updateResult !== null
+            }
+            onClose={() => setPreviewing(null)}
+            onNavigate={navigatePreview}
+            onOpenTerminal={(s) => handleOpenSessionInTerminal(s)}
+            onConvertToSplit={(s) => void handleConvertAndOpenSplit(s, 'horizontal')}
+          />
+        </Suspense>
+      )}
 
       <main className="min-h-0 min-w-0 flex-1 bg-[var(--sm-surface)]">
         <TerminalStage
@@ -774,6 +980,7 @@ export default function App() {
           hasScatteredProjects={workspace.hasScatteredProjects}
           onReportPaneRects={workspace.reportPaneRects}
           onSetSplitRatio={workspace.setSplitRatio}
+          onMoveOrSwapPane={workspace.moveOrSwapPane}
           onClosePane={workspace.removePaneState}
           onRenamePane={handleRenamePane}
           onConvertCrossEngine={handleConvertPaneCrossEngine}
@@ -809,89 +1016,91 @@ export default function App() {
         </div>
       )}
 
-      {/* 全局快速面板与模态框 */}
-      <QuickPalette
-        open={quickOpen}
-        sessions={allSessions}
-        boundSessionIds={workspace.boundSessionIds}
-        isDark={theme === 'dark'}
-        isMac={isMac}
-        onClose={() => setQuickOpen(false)}
-        onLaunchTerminal={(kind) =>
-          workspace.createPane({
-            cwd: workspace.selectedDir,
-            launchKind: kind,
-            customTitle: null
-          })
-        }
-        onPickDirectory={() => void handlePickDirectory('shell')}
-        onEqualize={workspace.equalizeAllPanes}
-        onGroupByProject={workspace.groupPanesByProject}
-        onToggleTheme={toggleTheme}
-        onOpenSession={(s) => handleOpenSessionInTerminal(s)}
-      />
+      {/* 全局快速面板与模态框（全部按需懒加载拆包，首屏零脚本负担） */}
+      <Suspense fallback={null}>
+        {quickOpen && (
+          <QuickPalette
+            open={quickOpen}
+            sessions={allSessions}
+            openPanes={openPaneList}
+            activePaneId={workspace.activePaneId}
+            boundSessionIds={workspace.boundSessionIds}
+            isDark={theme === 'dark'}
+            isMac={isMac}
+            onClose={() => setQuickOpen(false)}
+            onFocusPane={handleJumpToOpenPane}
+            onLaunchTerminal={handleCreateTerminalFromDrawer}
+            onPickDirectory={handlePickDirAndLaunch}
+            onEqualize={workspace.equalizeAllPanes}
+            onGroupByProject={workspace.groupPanesByProject}
+            onToggleTheme={toggleTheme}
+            onOpenSession={(s) => handleOpenSessionInTerminal(s)}
+          />
+        )}
 
-      {renaming !== null && (
-        <RenameDialog
-          session={renaming}
-          running={
-            renaming.running || workspace.boundSessionIds.has(renaming.sessionId.toLowerCase())
-          }
-          onClose={() => setRenaming(null)}
-          onSubmit={(title) =>
-            renameMutation.mutate({
-              providerId: renaming.providerId,
-              sessionId: renaming.sessionId,
-              sourcePath: renaming.sourcePath,
-              title
-            })
-          }
-        />
-      )}
-
-      {deleting !== null && (
-        <DeleteConfirmDialog
-          session={deleting}
-          busy={deleteMutation.isPending}
-          onClose={() => setDeleting(null)}
-          onConfirm={() => deleteMutation.mutate({ session: deleting })}
-        />
-      )}
-
-      {confirmExitApp && (
-        <ConfirmDialog
-          title="终端任务正在运行"
-          confirmText="终止并退出"
-          danger
-          onClose={() => setConfirmExitApp(false)}
-          onConfirm={() => {
-            setConfirmExitApp(false)
-            workspace.flushSnapshot()
-            allowForceExitRef.current = true
-            void api
-              .ptyKillAll()
-              .catch(() => {})
-              .finally(() => {
-                void getCurrentWindow().close()
+        {renaming !== null && (
+          <RenameDialog
+            session={renaming}
+            running={
+              renaming.running || workspace.boundSessionIds.has(renaming.sessionId.toLowerCase())
+            }
+            onClose={() => setRenaming(null)}
+            onSubmit={(title) =>
+              renameMutation.mutate({
+                providerId: renaming.providerId,
+                sessionId: renaming.sessionId,
+                sourcePath: renaming.sourcePath,
+                title
               })
-          }}
-        >
-          <p className="text-sm leading-relaxed text-[var(--sm-fg)]">
-            当前仍有正在运行中的 AI 会话或终端子进程，直接退出应用将中断这些任务。
-          </p>
-        </ConfirmDialog>
-      )}
+            }
+          />
+        )}
 
-      {updateResult !== null && (
-        <UpdateDialog
-          result={updateResult}
-          onClose={() => setUpdateResult(null)}
-          onDownload={(url) => {
-            void api.openExternal(url).catch((error) => push('error', String(error)))
-            setUpdateResult(null)
-          }}
-        />
-      )}
+        {deleting !== null && (
+          <DeleteConfirmDialog
+            session={deleting}
+            busy={deleteMutation.isPending}
+            onClose={() => setDeleting(null)}
+            onConfirm={() => deleteMutation.mutate({ session: deleting })}
+          />
+        )}
+
+        {confirmExitApp && (
+          <ConfirmDialog
+            title="终端任务正在运行"
+            confirmText="终止并退出"
+            danger
+            onClose={() => setConfirmExitApp(false)}
+            onConfirm={() => {
+              setConfirmExitApp(false)
+              workspace.flushSnapshot()
+              allowForceExitRef.current = true
+              void api
+                .ptyKillAll()
+                .catch(() => {})
+                .finally(() => {
+                  void getCurrentWindow().close()
+                })
+            }}
+          >
+            <p className="text-sm leading-relaxed text-[var(--sm-fg)]">
+              当前仍有正在运行中的 AI 会话或终端子进程，直接退出应用将中断这些任务。
+            </p>
+          </ConfirmDialog>
+        )}
+
+        {updateResult !== null && (
+          <UpdateDialog
+            result={updateResult}
+            onClose={() => setUpdateResult(null)}
+            onSkipVersion={handleSkipUpdateVersion}
+            onSetForceExit={handleSetForceExitForUpdate}
+            onOpenReleasePage={(url) => {
+              void api.openExternal(url).catch((error) => push('error', String(error)))
+            }}
+          />
+        )}
+      </Suspense>
 
       <ToastStack toasts={toasts} dismiss={dismiss} />
     </div>

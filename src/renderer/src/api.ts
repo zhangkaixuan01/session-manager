@@ -5,6 +5,7 @@ import type {
   ConvertResult,
   DeleteResult,
   DetectedSession,
+  PreparedUpdateInfo,
   PreviewResult,
   ProviderId,
   PtyEvent,
@@ -13,7 +14,8 @@ import type {
   PtySpawnResult,
   RenameResult,
   SessionMeta,
-  UpdateCheckResult
+  UpdateCheckResult,
+  UpdateProgressEvent
 } from '@shared/types'
 
 type FileArgs = { providerId: ProviderId; sourcePath: string }
@@ -40,12 +42,6 @@ export const api = {
 
   convertSession: (args: FileArgs & { sessionId: string; title?: string }) =>
     invoke<ConvertResult>('convert_session', { args }),
-
-  cloneSession: (args: FileArgs & { sessionId: string; title?: string }) =>
-    invoke<ConvertResult>('clone_session', { args }),
-
-  revealPath: (path: string) =>
-    invoke<void>('reveal_path', { path }),
 
   pickDirectory: (initialDir?: string | null) =>
     invoke<string | null>('pick_directory', { initialDir: initialDir ?? null }),
@@ -93,6 +89,14 @@ export const api = {
 
   checkUpdates: () =>
     invoke<UpdateCheckResult>('check_updates'),
+
+  prepareUpdate: (version: string, onProgress: (ev: UpdateProgressEvent) => void) => {
+    const channel = new Channel<UpdateProgressEvent>(onProgress)
+    return invoke<PreparedUpdateInfo>('prepare_update', { version, onProgress: channel })
+  },
+
+  applyUpdate: (version: string) =>
+    invoke<{ exiting: boolean }>('apply_update', { version }),
 
   openExternal: (url: string) =>
     invoke<void>('open_external', { url }),

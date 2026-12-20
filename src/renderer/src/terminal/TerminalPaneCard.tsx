@@ -61,8 +61,11 @@ export interface TerminalPaneCardProps {
   isMac: boolean
   externalDropActive: boolean
   sessionDropZone: SplitDropZone | null
+  dropIsSwap?: boolean
+  isDraggingSelf?: boolean
   allClaimedSessionIds: string[]
   onFocus: (paneId: string) => void
+  onStartHeaderDrag?: (paneId: string, e: React.PointerEvent) => void
   onFocusDirection: (dir: 'left' | 'right' | 'up' | 'down') => void
   onJumpAttention: () => void
   onAdjustFontSize: (paneId: string, delta: number | 'reset') => void
@@ -190,8 +193,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   isMac,
   externalDropActive,
   sessionDropZone,
+  dropIsSwap = false,
+  isDraggingSelf = false,
   allClaimedSessionIds,
   onFocus,
+  onStartHeaderDrag,
   onFocusDirection,
   onJumpAttention,
   onAdjustFontSize,
@@ -225,6 +231,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef<HTMLInputElement | null>(null)
+  const skipBlurSubmitRef = useRef(false)
+  const suppressTitleClickUntilRef = useRef(0)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -316,6 +324,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   }, [])
 
   const startInlineRename = useCallback(() => {
+    if (Date.now() < suppressTitleClickUntilRef.current) return
+    skipBlurSubmitRef.current = false
     setRenameDraft(latestRef.current.pane.customTitle ?? '')
     setRenaming(true)
     setCtxMenu(null)
@@ -385,6 +395,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let oscOwnedStatus = false
     let outputIdleTimer: ReturnType<typeof setTimeout> | null = null
     let promptCheckTimer: ReturnType<typeof setTimeout> | null = null
+    let macCwdTimer: ReturnType<typeof setTimeout> | null = null
+    let bootTimer: ReturnType<typeof setTimeout> | null = null
+    let raf = 0
     let writeFlushRaf: number | null = null
     let pendingWriteBuf = ''
     let lastActivityAt = Date.now()
@@ -631,6 +644,23 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         latestRef.current.onFocus(pane.id)
       }
       void api.ptyWrite(pane.id, input).catch(() => {})
+      if (
+        latestRef.current.isMac &&
+        latestRef.current.pane.agentKind === 'shell' &&
+        (input.includes('\r') || input.includes('\n'))
+      ) {
+        if (macCwdTimer) clearTimeout(macCwdTimer)
+        macCwdTimer = setTimeout(() => {
+          macCwdTimer = null
+          if (disposed) return
+          void api
+            .ptyPollCwd(pane.id)
+            .then((liveDir) => {
+              if (!disposed && liveDir) syncLiveCwd(liveDir)
+            })
+            .catch(() => {})
+        }, 120)
+      }
     })
 
     const titleSub = term.onTitleChange((oscTitle) => {
@@ -779,26 +809,25 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         })
     }
 
-    const raf = requestAnimationFrame(bootPty)
+    const bootDelay =
+      !latestRef.current.isFocused && (pane.bootDelayMs ?? 0) > 0 ? (pane.bootDelayMs ?? 0) : 0
+    if (bootDelay > 0) {
+      bootTimer = setTimeout(() => {
+        bootTimer = null
+        raf = requestAnimationFrame(bootPty)
+      }, bootDelay)
+    } else {
+      raf = requestAnimationFrame(bootPty)
+    }
 
-    // Auto-detect newly started Claude / Codex sessionId in unbound panes & sync macOS shell CWD fallback
+    // Auto-detect newly started Claude / Codex sessionId in unbound panes
     const detectTimer = setInterval(() => {
       if (disposed || !spawned) return
       if (typeof document !== 'undefined' && document.hidden) return
       const curr = latestRef.current.pane
-      if (curr.status === 'exited') return
+      if (curr.status === 'exited' || curr.boundSessionId) return
       if (Date.now() - lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000) return
 
-      if (latestRef.current.isMac && curr.agentKind === 'shell') {
-        void api
-          .ptyPollCwd(pane.id)
-          .then((liveDir) => {
-            if (!disposed && liveDir) syncLiveCwd(liveDir)
-          })
-          .catch(() => {})
-      }
-
-      if (curr.boundSessionId) return
       void api
         .ptyDetectSession(pane.id, latestRef.current.allClaimedSessionIds)
         .then((found) => {
@@ -811,7 +840,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     return () => {
       disposed = true
-      cancelAnimationFrame(raf)
+      if (bootTimer) clearTimeout(bootTimer)
+      if (raf) cancelAnimationFrame(raf)
+      if (macCwdTimer) clearTimeout(macCwdTimer)
       if (writeFlushRaf !== null) cancelAnimationFrame(writeFlushRaf)
       pendingWriteBuf = ''
       if (resizeThrottleRef.current.timer) {
@@ -1105,10 +1136,34 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         />
       )}
 
-      {/* 30px 高辨识度窗格任务标题栏（窄屏优先保护标题宽度，操作自动收纳进 ··· 且菜单全局浮层永不裁切） */}
+      {/* 30px 高辨识度窗格任务标题栏（支持按住微拖 >6px 互换或重排分屏位置，原地单击照常改名） */}
       <div
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !canZoom || isZoomed || renaming || !onStartHeaderDrag) return
+          const target = e.target as HTMLElement | null
+          if (target?.closest('[data-no-pane-drag], input')) return
+          const sx = e.clientX
+          const sy = e.clientY
+          const watchMove = (mv: PointerEvent) => {
+            if (Math.hypot(mv.clientX - sx, mv.clientY - sy) > 6) {
+              suppressTitleClickUntilRef.current = Date.now() + 260
+              window.removeEventListener('pointermove', watchMove)
+            }
+          }
+          const clearWatch = () => {
+            window.removeEventListener('pointermove', watchMove)
+            window.removeEventListener('pointerup', clearWatch)
+            window.removeEventListener('pointercancel', clearWatch)
+          }
+          window.addEventListener('pointermove', watchMove)
+          window.addEventListener('pointerup', clearWatch)
+          window.addEventListener('pointercancel', clearWatch)
+          onStartHeaderDrag(pane.id, e)
+        }}
         className={`relative flex h-[30px] shrink-0 select-none items-center gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)]/55 text-[12.5px] ${
           paneWidth < 180 ? 'px-2' : 'px-3'
+        } ${canZoom && !isZoomed && !renaming ? 'cursor-grab active:cursor-grabbing' : ''} ${
+          isDraggingSelf ? 'opacity-50' : ''
         }`}
       >
         {/* 终端 / Agent 类型图标（超窄屏 <135px 自动让位给任务标题） */}
@@ -1144,13 +1199,21 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               onKeyDown={(e) => {
                 e.stopPropagation()
                 if (e.key === 'Enter' && !isImeComposing(e)) {
+                  skipBlurSubmitRef.current = true
                   submitRename()
                 } else if (e.key === 'Escape') {
+                  skipBlurSubmitRef.current = true
                   setRenaming(false)
                   restoreTerminalFocus()
                 }
               }}
-              onBlur={submitRename}
+              onBlur={() => {
+                if (skipBlurSubmitRef.current) {
+                  skipBlurSubmitRef.current = false
+                  return
+                }
+                submitRename()
+              }}
               maxLength={160}
               placeholder="输入任务/会话名称…"
               className="h-[22px] w-full max-w-52 min-w-0 rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1.5 text-xs font-medium text-[var(--sm-fg)] outline-none"
@@ -1222,6 +1285,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
         {/* 右侧工具组：窗格变窄时自动将拆分/放大/关闭逐级折叠进 ···，绝不挤压标题 */}
         <div
+          data-no-pane-drag=""
           className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
             isFocused || moreMenuOpen
               ? 'opacity-100'
@@ -1366,7 +1430,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           e.preventDefault()
           setMoreMenuPos(null)
           const menuW = 212
-          const estH = 260
+          const estH = 204
           setCtxMenu({
             x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
             y: Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
@@ -1612,6 +1676,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               />
               <div className="my-1 border-t border-[var(--sm-border)]" />
               <MenuRow
+                icon={<Columns2 className="h-3.5 w-3.5" />}
                 label="向右拆分终端"
                 shortcut={isMac ? '⌘D' : 'Alt+Shift+D'}
                 onClick={() => {
@@ -1620,6 +1685,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 }}
               />
               <MenuRow
+                icon={<Rows2 className="h-3.5 w-3.5" />}
                 label="向下拆分终端"
                 shortcut={isMac ? '⌘⇧D' : 'Alt+Shift+E'}
                 onClick={() => {
@@ -1627,32 +1693,24 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                   onSplit(pane.id, 'vertical', 'shell')
                 }}
               />
-              <MenuRow label="重命名此窗格会话" shortcut="F2" onClick={startInlineRename} />
-              {canSessionForkOrConvert && (
-                <>
-                  <div className="my-1 border-t border-[var(--sm-border)]" />
-                  <MenuRow
-                    label={`转为 ${pane.boundProviderId === 'claude' ? 'Codex' : 'Claude'} 打开`}
-                    onClick={() => {
-                      setCtxMenu(null)
-                      onConvertCrossEngine(pane, 'horizontal')
-                    }}
-                  />
-                </>
-              )}
               <div className="my-1 border-t border-[var(--sm-border)]" />
               <MenuRow
-                label="清空屏幕"
+                icon={<Search className="h-3.5 w-3.5" />}
+                label="终端内搜索"
+                shortcut={`${mod}F`}
+                onClick={() => {
+                  setCtxMenu(null)
+                  setSearchOpen(true)
+                }}
+              />
+              <MenuRow
+                icon={<Eraser className="h-3.5 w-3.5" />}
+                label="清空终端屏幕"
                 onClick={() => {
                   setCtxMenu(null)
                   termRef.current?.clear()
                   restoreTerminalFocus()
                 }}
-              />
-              <MenuRow
-                danger
-                label="关闭终端窗格"
-                onClick={() => void requestClosePane()}
               />
             </div>,
             document.body
@@ -1667,11 +1725,15 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           </div>
         )}
 
-        {/* 左侧历史会话拖入分屏方位预览热区 */}
+        {/* 会话拖入分屏 / 窗格拖拽重排与中心对调预览热区 */}
         {sessionDropZone && (
           <div className="pointer-events-none absolute inset-1.5 z-20">
             <div
-              className={`absolute rounded-lg border-2 border-sky-400/80 bg-sky-500/20 transition-all duration-75 ${
+              className={`absolute flex items-center justify-center rounded-lg border-2 transition-all duration-75 ${
+                dropIsSwap
+                  ? 'inset-0 border-amber-400/80 bg-amber-500/12'
+                  : 'border-sky-400/80 bg-sky-500/20'
+              } ${
                 sessionDropZone === 'left'
                   ? 'inset-y-0 left-0 w-1/2'
                   : sessionDropZone === 'right'
@@ -1682,7 +1744,13 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                         ? 'inset-x-0 bottom-0 h-1/2'
                         : 'inset-0'
               }`}
-            />
+            >
+              {dropIsSwap && (
+                <span className="rounded-md border border-amber-400/50 bg-[#12161f]/90 px-3 py-1 text-xs font-medium text-amber-200 shadow-lg">
+                  松手与此窗格互换位置
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>

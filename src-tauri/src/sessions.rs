@@ -5,6 +5,7 @@ use crate::{
 };
 use chrono::{Duration as ChronoDuration, Local, Utc};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -14,7 +15,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         LazyLock,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 static SEARCH_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -347,20 +348,108 @@ pub fn live_codex(roots: &Roots) -> HashSet<String> {
     result
 }
 
+const DISK_CACHE_VERSION: u32 = 1;
+type StampNanos = Option<(u64, u32)>;
+
+fn stamp_nanos(st: &fs::Metadata) -> StampNanos {
+    st.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskCachePayload {
+    version: u32,
+    entries: Vec<DiskCacheEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskCacheEntry {
+    path: String,
+    len: u64,
+    stamp: StampNanos,
+    session: Option<Session>,
+}
+
 #[derive(Default)]
 pub struct Cache {
-    entries: HashMap<PathBuf, (u64, Option<SystemTime>, Option<Session>)>,
+    entries: HashMap<PathBuf, (u64, StampNanos, Option<Session>)>,
     codex_titles: db::TitleCache,
+    disk_path: Option<PathBuf>,
+    dirty: bool,
 }
 
 impl Cache {
+    pub fn with_disk_path(path: PathBuf) -> Self {
+        let mut entries = HashMap::new();
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(payload) = serde_json::from_slice::<DiskCachePayload>(&bytes) {
+                if payload.version == DISK_CACHE_VERSION {
+                    entries.reserve(payload.entries.len());
+                    for item in payload.entries {
+                        entries.insert(
+                            PathBuf::from(item.path),
+                            (item.len, item.stamp, item.session),
+                        );
+                    }
+                }
+            }
+        }
+        Self {
+            entries,
+            codex_titles: Default::default(),
+            disk_path: Some(path),
+            dirty: false,
+        }
+    }
+
+    pub fn flush_to_disk(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        let Some(target) = &self.disk_path else {
+            self.dirty = false;
+            return;
+        };
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let payload = DiskCachePayload {
+            version: DISK_CACHE_VERSION,
+            entries: self
+                .entries
+                .iter()
+                .map(|(k, (len, stamp, session))| DiskCacheEntry {
+                    path: k.to_string_lossy().into_owned(),
+                    len: *len,
+                    stamp: *stamp,
+                    session: session.clone(),
+                })
+                .collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            let tmp = target.with_extension("json.tmp");
+            if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, target).is_err() {
+                let _ = fs::write(target, &bytes);
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+        self.dirty = false;
+    }
+
     pub fn invalidate(&mut self) {
-        self.entries.clear();
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.dirty = true;
+        }
         self.codex_titles.invalidate();
     }
 
     pub fn invalidate_path(&mut self, path: &Path) {
-        self.entries.remove(path);
+        if self.entries.remove(path).is_some() {
+            self.dirty = true;
+        }
     }
 
     pub fn invalidate_codex_titles(&mut self) {
@@ -400,16 +489,20 @@ pub fn scan(
         .collect();
     let seen_roots = roots.session_roots(provider);
     let seen_paths: HashSet<PathBuf> = paths.iter().cloned().collect();
+    let before_len = cache.entries.len();
     cache
         .entries
         .retain(|k, _| !seen_roots.iter().any(|r| k.starts_with(r)) || seen_paths.contains(k));
+    if cache.entries.len() != before_len {
+        cache.dirty = true;
+    }
 
     let mut result = Vec::new();
     for path in paths {
         let Ok(st) = fs::metadata(&path) else {
             continue;
         };
-        let key = (st.len(), st.modified().ok());
+        let key = (st.len(), stamp_nanos(&st));
         let cached = cache
             .entries
             .get(&path)
@@ -422,6 +515,7 @@ pub fn scan(
                     cache
                         .entries
                         .insert(path.clone(), (key.0, key.1, s.clone()));
+                    cache.dirty = true;
                     s
                 }
                 Err(_) => continue,
@@ -453,6 +547,7 @@ pub fn scan(
             })
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
+    cache.flush_to_disk();
     result
 }
 
@@ -954,7 +1049,7 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
                 };
                 if let Some(snippet) = extract_match_snippet(&body, &q_lower) {
                     if let Some(sid) = session_id {
-                        hits.insert(sid, snippet);
+                        hits.insert(sid.to_lowercase(), snippet);
                     }
                     break;
                 }

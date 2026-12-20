@@ -8,6 +8,7 @@ import type {
   PtyLaunchKind,
   SessionMeta,
   SplitDirection,
+  SplitDropZone,
   SplitLayoutNode,
   TerminalPaneModel
 } from '@shared/types'
@@ -16,6 +17,7 @@ import {
   collectLeafIds,
   equalizeSplits,
   findDirectionalNeighbor,
+  moveLeaf,
   pickReplacementFocus,
   pruneMissingLeaves,
   removeLeaf,
@@ -159,6 +161,13 @@ function loadInitialWorkspace(): {
     }
     const active =
       parsed.activePaneId && leaves.includes(parsed.activePaneId) ? parsed.activePaneId : leaves[0]
+    // 焦点窗格 0ms 立即启动，其余后台恢复分屏按 90ms 梯次错峰启动（上限 450ms），削平冷启动瞬时进程创建尖峰
+    let bgOrder = 1
+    for (const leafId of leaves) {
+      const model = panes[leafId]
+      if (!model) continue
+      model.bootDelayMs = leafId === active ? 0 : Math.min(450, bgOrder++ * 90)
+    }
     return {
       layout: cleanLayout,
       panes,
@@ -352,6 +361,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         boundSourcePath: input.boundSourcePath ?? null,
         worktreeName: input.worktreeName ?? null,
         fontSize: DEFAULT_TERMINAL_FONT_SIZE,
+        bootDelayMs: 0,
         status: 'idle',
         attention: null,
         unreadDone: false,
@@ -479,6 +489,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         ...prev,
         [paneId]: {
           ...target,
+          bootDelayMs: 0,
           status: 'idle',
           attention: null,
           unreadDone: false,
@@ -603,6 +614,15 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     setLayout((prev) => updateSplitRatio(prev, splitId, ratio))
   }, [])
 
+  const moveOrSwapPane = useCallback(
+    (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => {
+      if (!sourcePaneId || !targetPaneId || sourcePaneId === targetPaneId) return
+      setLayout((prev) => moveLeaf(prev, sourcePaneId, targetPaneId, zone))
+      focusPane(sourcePaneId, true)
+    },
+    [focusPane]
+  )
+
   const equalizeAllPanes = useCallback(() => {
     setLayout((prev) => equalizeSplits(prev))
   }, [])
@@ -708,6 +728,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     updatePaneMeta,
     reportPaneStatus,
     setSplitRatio,
+    moveOrSwapPane,
     equalizeAllPanes,
     groupPanesByProject,
     hasScatteredProjects,

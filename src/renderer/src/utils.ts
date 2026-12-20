@@ -1,4 +1,4 @@
-import type { SessionMeta } from '@shared/types'
+import type { BoundSessionLiveState, SessionMeta } from '@shared/types'
 
 export function isMacPlatform(osHint?: string): boolean {
   if (osHint) return osHint === 'macos' || osHint === 'darwin'
@@ -91,11 +91,16 @@ export interface ProjectGroup {
   label: string
   count: number
   runningCount: number
+  needsInputCount: number
   lastActive: number | null
   sessions: SessionMeta[]
 }
 
-export function groupByProject(sessions: SessionMeta[], isMac = false): ProjectGroup[] {
+export function groupByProject(
+  sessions: SessionMeta[],
+  isMac = false,
+  boundStates?: ReadonlyMap<string, BoundSessionLiveState>
+): ProjectGroup[] {
   const map = new Map<string, ProjectGroup>()
   for (const s of sessions) {
     const rawDir = (s.projectDir ?? '').trim().replace(/[\\/]+$/, '')
@@ -108,13 +113,20 @@ export function groupByProject(sessions: SessionMeta[], isMac = false): ProjectG
         label: rawDir === '' ? '未记录目录' : baseName(rawDir),
         count: 0,
         runningCount: 0,
+        needsInputCount: 0,
         lastActive: null,
         sessions: []
       }
       map.set(key, g)
     }
     g.count++
-    if (s.running) g.runningCount++
+    const liveState = boundStates?.get(s.sessionId.toLowerCase())
+    if (liveState?.attention === 'needs-input') {
+      g.needsInputCount++
+    }
+    if (s.running || Boolean(liveState)) {
+      g.runningCount++
+    }
     g.sessions.push(s)
     const t = s.lastActiveAt ?? s.createdAt
     if (t !== null && (g.lastActive === null || t > g.lastActive)) {
@@ -124,8 +136,10 @@ export function groupByProject(sessions: SessionMeta[], isMac = false): ProjectG
     }
   }
   return [...map.values()].sort((a, b) => {
-    if ((b.runningCount > 0) !== (a.runningCount > 0)) {
-      return b.runningCount > 0 ? 1 : -1
+    const aActive = a.needsInputCount > 0 || a.runningCount > 0
+    const bActive = b.needsInputCount > 0 || b.runningCount > 0
+    if (bActive !== aActive) {
+      return bActive ? 1 : -1
     }
     return (b.lastActive ?? 0) - (a.lastActive ?? 0)
   })

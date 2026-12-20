@@ -73,6 +73,12 @@ export interface AppInfo {
   homeDir?: string | null
 }
 
+export type UpdateInstallKind =
+  | 'windows-installer'
+  | 'windows-portable'
+  | 'macos-dmg'
+  | 'browser-only'
+
 /** 检查更新结果（GitHub Releases latest） */
 export interface UpdateCheckResult {
   currentVersion: string
@@ -82,8 +88,31 @@ export interface UpdateCheckResult {
   releaseUrl: string | null
   /** 更新说明（截断） */
   notes: string | null
+  /** 当前运行形态对应的一键更新模式 */
+  installKind?: UpdateInstallKind
   /** 请求失败时的错误信息（仓库不存在 / 网络不通） */
   error?: string
+}
+
+export type UpdateProgressEvent =
+  | {
+      stage: 'downloading'
+      downloadedBytes: number
+      totalBytes: number | null
+      percent: number | null
+    }
+  | { stage: 'verifying' }
+  | {
+      stage: 'ready'
+      installKind: UpdateInstallKind
+      assetName: string
+    }
+
+export interface PreparedUpdateInfo {
+  version: string
+  installKind: UpdateInstallKind
+  assetName: string
+  sha256: string
 }
 
 /* ==================== 内置分屏终端类型 ==================== */
@@ -166,6 +195,8 @@ export interface TerminalPaneModel {
   shellLabel?: string
   /** 当前窗格独立终端字号（默认 13.5，支持每个分屏独立 Ctrl+滚轮缩放） */
   fontSize?: number
+  /** 冷启动恢复多窗格时的梯次错峰延迟毫秒数（焦点窗格与手动新建窗格均为 0） */
+  bootDelayMs?: number
   status: PaneRuntimeStatus
   /** 非焦点窗格或窗口处于后台时的注意力提醒：待确认 (needs-input) / 已完成 (done) */
   attention?: PaneAttentionKind

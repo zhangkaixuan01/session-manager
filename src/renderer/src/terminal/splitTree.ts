@@ -93,6 +93,80 @@ export function dropZoneToSplit(zone: SplitDropZone): {
   }
 }
 
+/**
+ * 窗格顶栏拖拽 5 区落点判定：
+ * - 四周 24% 边缘带按 45° 对角最近边归属为 left / right / top / bottom（重新停靠分屏）；
+ * - 中心 52%×52% 区域归属为 center（原地对调互换两个窗格位置，保持原有分屏比例）。
+ */
+export function resolvePaneMoveZone(
+  rect: { left: number; top: number; width: number; height: number },
+  clientX: number,
+  clientY: number
+): SplitDropZone {
+  const rx = (clientX - rect.left) / Math.max(1, rect.width)
+  const ry = (clientY - rect.top) / Math.max(1, rect.height)
+  const distLeft = rx
+  const distRight = 1 - rx
+  const distTop = ry
+  const distBottom = 1 - ry
+  const minEdge = Math.min(distLeft, distRight, distTop, distBottom)
+  if (minEdge < 0.24) {
+    if (minEdge === distLeft) return 'left'
+    if (minEdge === distRight) return 'right'
+    if (minEdge === distTop) return 'top'
+    return 'bottom'
+  }
+  return 'center'
+}
+
+/** 原地交换布局树中两个叶子窗格的位置，100% 保留原有分屏结构与宽高比例 */
+export function swapLeaves(
+  root: SplitLayoutNode | null,
+  paneA: string,
+  paneB: string
+): SplitLayoutNode | null {
+  if (!root || paneA === paneB) return root
+  const leaves = collectLeafIds(root)
+  if (!leaves.includes(paneA) || !leaves.includes(paneB)) return root
+
+  const visit = (node: SplitLayoutNode): SplitLayoutNode => {
+    if (node.type === 'leaf') {
+      if (node.paneId === paneA) return { type: 'leaf', paneId: paneB }
+      if (node.paneId === paneB) return { type: 'leaf', paneId: paneA }
+      return node
+    }
+    const nextFirst = visit(node.first)
+    const nextSecond = visit(node.second)
+    if (nextFirst === node.first && nextSecond === node.second) return node
+    return { ...node, first: nextFirst, second: nextSecond }
+  }
+
+  return visit(root)
+}
+
+/**
+ * 窗格拖拽移动或互换：
+ * - zone === 'center'：原地对调 source 与 target；
+ * - zone 为四边：先摘除 source 叶子，再拆分停靠到 target 的指定边缘。
+ */
+export function moveLeaf(
+  root: SplitLayoutNode | null,
+  sourcePaneId: string,
+  targetPaneId: string,
+  zone: SplitDropZone
+): SplitLayoutNode | null {
+  if (!root || sourcePaneId === targetPaneId) return root
+  if (zone === 'center') {
+    return swapLeaves(root, sourcePaneId, targetPaneId)
+  }
+  const leaves = collectLeafIds(root)
+  if (!leaves.includes(sourcePaneId) || !leaves.includes(targetPaneId)) return root
+  const withoutSource = removeLeaf(root, sourcePaneId)
+  if (!withoutSource) return root
+  const { direction, placeFirst } = dropZoneToSplit(zone)
+  return splitLeaf(withoutSource, targetPaneId, sourcePaneId, direction, placeFirst)
+}
+
 export function removeLeaf(
   root: SplitLayoutNode | null,
   targetPaneId: string

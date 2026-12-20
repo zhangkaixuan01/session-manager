@@ -241,17 +241,23 @@ pub fn tail(p: &Path) -> Result<Vec<Value>> {
 }
 
 /// Fast substring-filtered scan for Claude title/relocation records buried before the tail window.
+/// Only scans bytes preceding `TAIL_BYTES` since `tail()` already inspects the trailing 256 KiB.
 pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
     let f = File::open(p).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     if len <= TAIL_BYTES {
         return Ok(Vec::new());
     }
+    let scan_limit = len.saturating_sub(TAIL_BYTES).min(MAX_HISTORY);
     let mut input = BufReader::new(f);
     let mut markers = Vec::new();
     let mut total = 0u64;
+    let mut line = String::with_capacity(4096);
     loop {
-        let mut line = String::new();
+        line.clear();
+        if line.capacity() > 64 * 1024 {
+            line.shrink_to(4096);
+        }
         let count = input
             .by_ref()
             .take(MAX_LINE + 1)
@@ -260,7 +266,6 @@ pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
         if count == 0 {
             break;
         }
-        total += count as u64;
         if count as u64 <= MAX_LINE
             && (line.contains("\"custom-title\"")
                 || line.contains("\"ai-title\"")
@@ -271,7 +276,8 @@ pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
                 markers.push(v);
             }
         }
-        if total > MAX_HISTORY {
+        total += count as u64;
+        if total >= scan_limit {
             break;
         }
     }

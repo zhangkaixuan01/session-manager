@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowRightLeft,
+  ArrowUpCircle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -62,6 +63,7 @@ function clampMenuCoords(
 
 export interface DrawerSessionActions {
   onPreview: (s: SessionMeta) => void
+  onPrefetchPreview?: (s: SessionMeta) => void
   onOpenTerminal: (s: SessionMeta) => void
   onConvertToSplit: (s: SessionMeta) => void
   onRename: (s: SessionMeta) => void
@@ -89,8 +91,10 @@ export const SessionDrawer = memo(function SessionDrawer({
   selectedDir,
   recentDirs,
   version,
+  availableUpdateVersion,
   checkingUpdate,
   onCheckUpdates,
+  onOpenAvailableUpdate,
   providerFilter,
   onProviderFilterChange,
   keyword,
@@ -121,8 +125,10 @@ export const SessionDrawer = memo(function SessionDrawer({
   selectedDir: string
   recentDirs: string[]
   version: string
+  availableUpdateVersion?: string | null
   checkingUpdate: boolean
   onCheckUpdates: () => void
+  onOpenAvailableUpdate?: () => void
   providerFilter: ProviderFilter
   onProviderFilterChange: (next: ProviderFilter) => void
   keyword: string
@@ -184,12 +190,16 @@ export const SessionDrawer = memo(function SessionDrawer({
     const seen = new Set(metaMatched.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`))
     const bodyMatched = byProvider.filter((s) => {
       const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
-      return !seen.has(key) && Boolean(contentMatches[s.sessionId])
+      const hit = contentMatches[s.sessionId.toLowerCase()] ?? contentMatches[s.sessionId]
+      return !seen.has(key) && Boolean(hit)
     })
     return [...metaMatched, ...bodyMatched]
   }, [allSessions, providerFilter, keyword, contentMatches])
 
-  const groups = useMemo(() => groupByProject(filtered, isMac), [filtered, isMac])
+  const groups = useMemo(
+    () => groupByProject(filtered, isMac, boundSessionStates),
+    [filtered, isMac, boundSessionStates]
+  )
 
   // 向父级同步当前可见顺序，供预览面板 ↑/↓ 键盘连览使用
   const flatVisibleOrder = useMemo(() => {
@@ -298,11 +308,21 @@ export const SessionDrawer = memo(function SessionDrawer({
             <div className="my-1 border-t border-[var(--sm-border)]" />
             <DrawerMenuRow
               icon={
-                <RefreshCw
-                  className={`h-3.5 w-3.5 text-[var(--sm-faint)] ${checkingUpdate ? 'animate-spin' : ''}`}
-                />
+                availableUpdateVersion ? (
+                  <ArrowUpCircle className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[var(--sm-faint)] ${checkingUpdate ? 'animate-spin' : ''}`}
+                  />
+                )
               }
-              label={checkingUpdate ? '正在检查更新…' : `检查版本更新 (v${version})`}
+              label={
+                checkingUpdate
+                  ? '正在检查更新…'
+                  : availableUpdateVersion
+                    ? `发现新版本 v${availableUpdateVersion}（点击更新）`
+                    : `检查版本更新 (v${version})`
+              }
               onClick={() => {
                 setNewMenuPos(null)
                 onCheckUpdates()
@@ -440,6 +460,17 @@ export const SessionDrawer = memo(function SessionDrawer({
         </div>
 
         <div className="flex flex-col items-center gap-1.5">
+          {availableUpdateVersion && onOpenAvailableUpdate && (
+            <button
+              type="button"
+              title={`发现新版本 v${availableUpdateVersion}，点击一键更新`}
+              onClick={onOpenAvailableUpdate}
+              className="relative flex h-7 w-7 items-center justify-center rounded-md text-emerald-500 transition-colors hover:bg-emerald-500/15"
+            >
+              <ArrowUpCircle className="h-4 w-4" strokeWidth={1.9} />
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            </button>
+          )}
           <RailBtn
             title={isDark ? '切换亮色外观' : '切换暗色外观'}
             onClick={onToggleTheme}
@@ -483,6 +514,17 @@ export const SessionDrawer = memo(function SessionDrawer({
               <Moon className="h-3.5 w-3.5" strokeWidth={1.75} />
             )}
           </button>
+          {availableUpdateVersion && onOpenAvailableUpdate && (
+            <button
+              type="button"
+              onClick={onOpenAvailableUpdate}
+              title={`发现新版本 v${availableUpdateVersion}，点击查看更新内容并一键升级`}
+              className="ml-0.5 inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <ArrowUpCircle className="h-3 w-3 shrink-0" strokeWidth={2} />
+              <span className="font-mono">v{availableUpdateVersion}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex min-w-0 items-center justify-end gap-1.5">
@@ -684,7 +726,10 @@ export const SessionDrawer = memo(function SessionDrawer({
                   isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
                   boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
                   matchedSnippet={
-                    keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
+                    keyword.trim().length >= 2
+                      ? (contentMatches?.[s.sessionId.toLowerCase()] ??
+                        contentMatches?.[s.sessionId])
+                      : undefined
                   }
                   menuOpen={rowMenu?.key === rowKey}
                   onToggleMenu={toggleRowMenu}
@@ -715,9 +760,17 @@ export const SessionDrawer = memo(function SessionDrawer({
                       <span className="truncate font-medium text-[var(--sm-fg-subtle)]">
                         {g.label}
                       </span>
-                      {g.runningCount > 0 && (
-                        <span className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                      )}
+                      {g.needsInputCount > 0 ? (
+                        <span
+                          title={`组内有 ${g.needsInputCount} 个终端正在等待你的确认`}
+                          className="ml-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500"
+                        />
+                      ) : g.runningCount > 0 ? (
+                        <span
+                          title="组内有运行中或已打开的终端"
+                          className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                        />
+                      ) : null}
                     </button>
                     {g.dir && (
                       <button
@@ -748,7 +801,10 @@ export const SessionDrawer = memo(function SessionDrawer({
                             isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
                             boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
                             matchedSnippet={
-                              keyword.trim().length >= 2 ? contentMatches?.[s.sessionId] : undefined
+                              keyword.trim().length >= 2
+                                ? (contentMatches?.[s.sessionId.toLowerCase()] ??
+                                  contentMatches?.[s.sessionId])
+                                : undefined
                             }
                             menuOpen={rowMenu?.key === rowKey}
                             onToggleMenu={toggleRowMenu}
@@ -859,7 +915,7 @@ const SessionCardRow = memo(function SessionCardRow({
   const isClaude = session.providerId === 'claude'
   const isWorking = boundLiveState?.status === 'working' || (session.running && !boundLiveState)
   const live = session.running || isOpenInTerminal
-  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const moreBtnRef = useRef<HTMLDivElement | null>(null)
   const cleanedSummary = useMemo(() => {
     const s = cleanSummaryText(session.summary)
@@ -871,31 +927,39 @@ const SessionCardRow = memo(function SessionCardRow({
 
   useEffect(() => {
     return () => {
-      if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     }
   }, [])
 
   return (
     <div
       style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
+      onMouseEnter={() => {
+        if (!actions.onPrefetchPreview) return
+        if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+        hoverTimerRef.current = setTimeout(() => {
+          hoverTimerRef.current = null
+          actions.onPrefetchPreview?.(session)
+        }, 80)
+      }}
+      onMouseLeave={() => {
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current)
+          hoverTimerRef.current = null
+        }
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         const target = e.target as HTMLElement
         if (target.closest('button')) return
         actions.onStartPointerDrag(session, e)
       }}
-      onClick={() => {
-        if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
-        clickTimerRef.current = setTimeout(() => {
-          clickTimerRef.current = null
-          actions.onPreview(session)
-        }, 160)
+      onClick={(e) => {
+        // 双击的第 2 下不重复翻转预览态，交由 onDoubleClick 直接进终端并自动收起预览
+        if (e.detail >= 2) return
+        actions.onPreview(session)
       }}
       onDoubleClick={() => {
-        if (clickTimerRef.current) {
-          clearTimeout(clickTimerRef.current)
-          clickTimerRef.current = null
-        }
         actions.onOpenTerminal(session)
       }}
       onContextMenu={(e) => {

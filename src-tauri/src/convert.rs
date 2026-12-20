@@ -697,12 +697,23 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
     } else {
         "Codex"
     };
-    let base = args
+    let raw_base = args
         .title
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("未命名会话");
-    let title = format!("{} ⟲自{label}", storage::truncate(base, 120));
+    let mut clean_base = raw_base;
+    while let Some(stripped) = clean_base
+        .strip_suffix("⟲自Claude")
+        .or_else(|| clean_base.strip_suffix("⟲自Codex"))
+    {
+        clean_base = stripped.trim_end();
+    }
+    if clean_base.is_empty() {
+        clean_base = "未命名会话";
+    }
+    let title = format!("{} ⟲自{label}", storage::truncate(clean_base, 120));
     let baseline = latest_headers(roots, target);
     let file_path = if target == Provider::Claude {
         let version = baseline
@@ -859,180 +870,5 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
         "targetProvider": target,
         "resumeCommand": target.command(&id),
         "warnings": src.warnings,
-    }))
-}
-
-/// Clone a session within the same CLI format so the user can fork a conversation into a split pane.
-pub fn clone_session(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
-    let source = roots.verify(args.provider_id, &args.source_path, Some(&args.session_id))?;
-    let records = storage::history(&source)?;
-    if records.is_empty() {
-        return Err("没有可分叉的对话内容".into());
-    }
-    let now_ms = Utc::now().timestamp_millis();
-    let id = if args.provider_id == Provider::Codex {
-        mint_codex_uuid(now_ms)
-    } else {
-        Uuid::new_v4().to_string()
-    };
-    let base = args
-        .title
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("未命名会话");
-    let title = format!("{} ⑂分叉", storage::truncate(base, 120));
-    let mut warnings = Vec::new();
-    let mut cwd = String::new();
-
-    let file_path = if args.provider_id == Provider::Claude {
-        let mut uuid_map: HashMap<String, String> = HashMap::new();
-        for r in &records {
-            if let Some(u) = r["uuid"].as_str() {
-                uuid_map.insert(u.to_owned(), Uuid::new_v4().to_string());
-            }
-            if cwd.is_empty() {
-                if let Some(c) = r["cwd"].as_str() {
-                    cwd = c.to_owned();
-                }
-            }
-            if r["type"] == "relocated" {
-                if let Some(c) = r["relocatedCwd"].as_str() {
-                    cwd = c.to_owned();
-                }
-            }
-        }
-        let mut lines = Vec::with_capacity(records.len() + 1);
-        for mut r in records {
-            if r["type"] == "custom-title" || r["type"] == "ai-title" {
-                continue;
-            }
-            if let Some(obj) = r.as_object_mut() {
-                if obj.contains_key("sessionId") {
-                    obj.insert("sessionId".into(), Value::String(id.clone()));
-                }
-                if obj.contains_key("session_id") {
-                    obj.insert("session_id".into(), Value::String(id.clone()));
-                }
-                if let Some(old_u) = obj.get("uuid").and_then(Value::as_str).map(str::to_owned) {
-                    if let Some(new_u) = uuid_map.get(&old_u) {
-                        obj.insert("uuid".into(), Value::String(new_u.clone()));
-                    }
-                }
-                if let Some(old_p) = obj
-                    .get("parentUuid")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                {
-                    if let Some(new_p) = uuid_map.get(&old_p) {
-                        obj.insert("parentUuid".into(), Value::String(new_p.clone()));
-                    }
-                }
-            }
-            lines.push(r);
-        }
-        lines.push(json!({"type":"custom-title","customTitle":title,"sessionId":id}));
-        let parent_dir = source.parent().ok_or("无效源会话目录")?;
-        let file = parent_dir.join(format!("{id}.jsonl"));
-        storage::write_new(&file, &lines)?;
-        file
-    } else {
-        let mut originator = String::from("codex-tui");
-        let mut version = String::from("0.163.0");
-        let mut model_provider = String::from("openai");
-        let mut model = String::from("gpt-6.1-sol");
-        let mut approval_policy = String::from("on-request");
-        let mut sandbox_policy = json!({
-            "type": "workspace-write",
-            "network_access": false,
-            "exclude_tmpdir_env_var": false,
-            "exclude_slash_tmp": false,
-        });
-        let mut first_user = String::new();
-        let mut lines = Vec::with_capacity(records.len());
-
-        for mut r in records {
-            if r["type"] == "session_meta" {
-                if let Some(p) = r.get_mut("payload").and_then(Value::as_object_mut) {
-                    if let Some(c) = p.get("cwd").and_then(Value::as_str) {
-                        cwd = c.to_owned();
-                    }
-                    if let Some(o) = p.get("originator").and_then(Value::as_str) {
-                        originator = o.to_owned();
-                    }
-                    if let Some(v) = p.get("cli_version").and_then(Value::as_str) {
-                        version = v.to_owned();
-                    }
-                    if let Some(mp) = p.get("model_provider").and_then(Value::as_str) {
-                        model_provider = mp.to_owned();
-                    }
-                    p.insert("id".into(), Value::String(id.clone()));
-                    p.insert("session_id".into(), Value::String(id.clone()));
-                }
-            } else if r["type"] == "turn_context" {
-                if let Some(m) = r["payload"]["model"].as_str() {
-                    model = m.to_owned();
-                }
-                if let Some(ap) = r["payload"]["approval_policy"].as_str() {
-                    approval_policy = ap.to_owned();
-                }
-                if r["payload"]["sandbox_policy"].is_object() {
-                    sandbox_policy = r["payload"]["sandbox_policy"].clone();
-                }
-            } else if first_user.is_empty()
-                && r["type"] == "response_item"
-                && r["payload"]["type"] == "message"
-                && r["payload"]["role"] == "user"
-            {
-                let t = sessions::text(&r["payload"]["content"]);
-                if let Some(c) = sessions::candidate(Provider::Codex, &t) {
-                    first_user = storage::truncate(&c, 240);
-                }
-            }
-            lines.push(r);
-        }
-        if cwd.trim().is_empty() {
-            return Err("源会话缺少 cwd，无法分叉".into());
-        }
-        let sandbox_str = sandbox_policy.to_string();
-        let now = Local::now();
-        let file = roots
-            .codex
-            .join("sessions")
-            .join(now.format("%Y/%m/%d").to_string())
-            .join(format!(
-                "rollout-{}-{id}.jsonl",
-                now.format("%Y-%m-%dT%H-%M-%S")
-            ));
-        storage::write_new(&file, &lines)?;
-        register_codex_copy(
-            roots,
-            &CodexCopyMeta {
-                id: &id,
-                file: &file,
-                cwd: &cwd,
-                title: &title,
-                first_user_message: &first_user,
-                originator: &originator,
-                version: &version,
-                model_provider: &model_provider,
-                model: &model,
-                approval_mode: &approval_policy,
-                sandbox_policy_json: &sandbox_str,
-                now_ms,
-            },
-            &mut warnings,
-        )?;
-        file
-    };
-
-    Ok(json!({
-        "ok": true,
-        "newSessionId": id,
-        "newSourcePath": file_path.to_string_lossy(),
-        "newTitle": title,
-        "projectDir": cwd,
-        "targetProvider": args.provider_id,
-        "resumeCommand": args.provider_id.command(&id),
-        "warnings": warnings,
     }))
 }

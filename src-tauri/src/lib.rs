@@ -4,53 +4,92 @@ pub mod model;
 pub mod pty;
 pub mod sessions;
 pub mod storage;
+pub mod updater;
 
 use model::{ConvertArgs, FileArgs, Preview, Provider, RenameArgs, Result, Session};
 use pty::{DetectedSession, PtyEvent, PtyInspectResult, PtyManager, PtySpawnArgs, PtySpawnResult};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tauri::{ipc::Channel, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
+use updater::{PreparedUpdateInfo, UpdateManager, UpdateProgressEvent};
 
 pub struct Backend {
     pub roots: storage::Roots,
-    pub cache: sessions::Cache,
-    pub overrides: HashMap<String, (String, bool)>,
+    claude_cache: Mutex<sessions::Cache>,
+    codex_cache: Mutex<sessions::Cache>,
+    overrides: Mutex<HashMap<String, (String, bool)>>,
 }
 
 impl Backend {
     pub fn new(roots: storage::Roots) -> Self {
         Self {
             roots,
-            cache: Default::default(),
-            overrides: HashMap::new(),
+            claude_cache: Mutex::new(Default::default()),
+            codex_cache: Mutex::new(Default::default()),
+            overrides: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn list(&mut self, provider: Provider) -> Vec<Session> {
-        if provider == Provider::Codex {
+    pub fn with_cache_dir(roots: storage::Roots, cache_dir: &Path) -> Self {
+        Self {
+            roots,
+            claude_cache: Mutex::new(sessions::Cache::with_disk_path(
+                cache_dir.join("claude-scan-cache-v1.json"),
+            )),
+            codex_cache: Mutex::new(sessions::Cache::with_disk_path(
+                cache_dir.join("codex-scan-cache-v1.json"),
+            )),
+            overrides: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn cache_for(&self, provider: Provider) -> &Mutex<sessions::Cache> {
+        match provider {
+            Provider::Claude => &self.claude_cache,
+            Provider::Codex => &self.codex_cache,
+        }
+    }
+
+    pub fn list(&self, provider: Provider) -> Vec<Session> {
+        let overrides_snapshot = if provider == Provider::Codex {
             let mut retried = false;
-            for (id, (title, pending)) in &mut self.overrides {
-                if *pending && db::rename(&self.roots, id, title) {
-                    *pending = false;
-                    retried = true;
+            let snap = if let Ok(mut ov) = self.overrides.lock() {
+                for (id, (title, pending)) in ov.iter_mut() {
+                    if *pending && db::rename(&self.roots, id, title) {
+                        *pending = false;
+                        retried = true;
+                    }
+                }
+                ov.clone()
+            } else {
+                HashMap::new()
+            };
+            if retried {
+                if let Ok(mut c) = self.codex_cache.lock() {
+                    c.invalidate_codex_titles();
                 }
             }
-            if retried {
-                self.cache.invalidate_codex_titles();
-            }
-        }
-        sessions::scan(&self.roots, provider, &mut self.cache, &self.overrides)
+            snap
+        } else {
+            HashMap::new()
+        };
+
+        let Ok(mut cache) = self.cache_for(provider).lock() else {
+            return Vec::new();
+        };
+        sessions::scan(&self.roots, provider, &mut cache, &overrides_snapshot)
     }
 
-    pub fn rename(&mut self, args: RenameArgs) -> Result<Value> {
+    pub fn rename(&self, args: RenameArgs) -> Result<Value> {
         let title = args.new_title.trim();
         if title.is_empty() || title.len() > 512 || title.chars().any(char::is_control) {
             return Err("标题应为 1–512 字节，不能包含换行或控制字符".into());
@@ -71,24 +110,30 @@ impl Backend {
                         .to_owned(),
                 );
             }
-            self.cache.invalidate_path(&path);
+            if let Ok(mut c) = self.claude_cache.lock() {
+                c.invalidate_path(&path);
+                c.flush_to_disk();
+            }
         } else {
             storage::append(
                 &self.roots.codex.join("session_index.jsonl"),
                 &json!({"id":args.session_id,"thread_name":title,"updated_at":storage::iso(None)}),
             )?;
             updated = db::rename(&self.roots, &args.session_id, title);
-            self.overrides
-                .insert(args.session_id, (title.into(), !updated));
+            if let Ok(mut ov) = self.overrides.lock() {
+                ov.insert(args.session_id, (title.into(), !updated));
+            }
             if !updated {
                 warnings.push("标题索引已保存，数据库暂未更新；刷新列表时会重试".into());
             }
-            self.cache.invalidate_codex_titles();
+            if let Ok(mut c) = self.codex_cache.lock() {
+                c.invalidate_codex_titles();
+            }
         }
         Ok(json!({"ok":true,"warnings":warnings,"dbUpdated":updated}))
     }
 
-    pub fn delete(&mut self, args: FileArgs) -> Result<Value> {
+    pub fn delete(&self, args: FileArgs) -> Result<Value> {
         let path = self
             .roots
             .verify(args.provider_id, &args.source_path, None)?;
@@ -134,30 +179,131 @@ impl Backend {
         // Never fall back to permanent deletion if recycle-bin operations fail.
         trash::delete_all(&paths)
             .map_err(|e| format!("移入回收站失败（部分文件可能已移动），请刷新列表：{e}"))?;
-        self.cache.invalidate_path(&path);
+        if let Ok(mut c) = self.cache_for(args.provider_id).lock() {
+            c.invalidate_path(&path);
+            c.flush_to_disk();
+        }
         Ok(json!({"ok":true,"extraTrashed":paths.len()-1}))
     }
 }
 
-type Shared = Arc<Mutex<Backend>>;
+type Shared = Arc<Backend>;
 type SharedPty = Arc<PtyManager>;
+type SharedUpdater = Arc<UpdateManager>;
 
-fn clone_roots(state: &State<'_, Shared>) -> Result<storage::Roots> {
-    let guard = state.lock().map_err(|_| "后台状态异常")?;
-    Ok(guard.roots.clone())
+fn default_theme_str() -> String {
+    "dark".to_owned()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UiWindowState {
+    #[serde(default = "default_theme_str")]
+    theme: String,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl Default for UiWindowState {
+    fn default() -> Self {
+        Self {
+            theme: default_theme_str(),
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+            maximized: false,
+        }
+    }
+}
+
+type SharedUiState = Arc<Mutex<(Option<PathBuf>, UiWindowState)>>;
+
+fn load_ui_window_state(path: Option<&Path>) -> UiWindowState {
+    let Some(p) = path else {
+        return UiWindowState::default();
+    };
+    fs::read(p)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<UiWindowState>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn flush_ui_window_state(shared: &SharedUiState) {
+    let (target, snapshot) = match shared.lock() {
+        Ok(guard) => (guard.0.clone(), guard.1.clone()),
+        Err(_) => return,
+    };
+    let Some(path) = target else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &path).is_err() {
+            let _ = fs::write(&path, &bytes);
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn apply_native_window_theme(window: &tauri::WebviewWindow, theme: &str) -> Result<()> {
+    let (tauri_theme, bg) = match theme {
+        "light" => (
+            tauri::Theme::Light,
+            tauri::webview::Color(255, 255, 255, 255),
+        ),
+        "dark" => (tauri::Theme::Dark, tauri::webview::Color(13, 14, 17, 255)),
+        _ => return Err("无效主题".into()),
+    };
+    let _ = window.set_background_color(Some(bg));
+    window
+        .set_theme(Some(tauri_theme))
+        .map_err(|e| e.to_string())
+}
+
+fn rect_visible_on_any_monitor(
+    window: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let wx1 = i64::from(x);
+    let wy1 = i64::from(y);
+    let wx2 = wx1 + i64::from(w);
+    let wy2 = wy1 + i64::from(h);
+    monitors.into_iter().any(|m| {
+        let mx1 = i64::from(m.position().x);
+        let my1 = i64::from(m.position().y);
+        let mx2 = mx1 + i64::from(m.size().width);
+        let my2 = my1 + i64::from(m.size().height);
+        let overlap_w = wx2.min(mx2) - wx1.max(mx1);
+        let overlap_h = wy2.min(my2) - wy1.max(my1);
+        overlap_w >= 140 && overlap_h >= 90 && wy1 >= my1 - 24
+    })
 }
 
 async fn background<T: Send + 'static>(
     state: &State<'_, Shared>,
-    task: impl FnOnce(&mut Backend) -> Result<T> + Send + 'static,
+    task: impl FnOnce(&Backend) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut b = state.lock().map_err(|_| "后台状态异常")?;
-        task(&mut b)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let backend = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || task(&backend))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -177,7 +323,7 @@ async fn delete_session(state: State<'_, Shared>, args: FileArgs) -> Result<Valu
 
 #[tauri::command]
 async fn preview_session(state: State<'_, Shared>, args: FileArgs) -> Result<Preview> {
-    let roots = clone_roots(&state)?;
+    let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let p = roots.verify(args.provider_id, &args.source_path, None)?;
         sessions::preview(&p, args.provider_id)
@@ -191,7 +337,7 @@ async fn search_session_contents(
     state: State<'_, Shared>,
     query: String,
 ) -> Result<HashMap<String, String>> {
-    let roots = clone_roots(&state)?;
+    let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || Ok(sessions::search_contents(&roots, &query)))
         .await
         .map_err(|e| e.to_string())?
@@ -199,49 +345,16 @@ async fn search_session_contents(
 
 #[tauri::command]
 async fn convert_session(state: State<'_, Shared>, args: ConvertArgs) -> Result<Value> {
-    let roots = clone_roots(&state)?;
-    let shared = state.inner().clone();
+    let backend = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = convert::convert(&roots, &args)?;
-        if let Ok(mut b) = shared.lock() {
-            b.cache.invalidate_codex_titles();
+        let result = convert::convert(&backend.roots, &args)?;
+        if let Ok(mut c) = backend.codex_cache.lock() {
+            c.invalidate_codex_titles();
         }
         Ok(result)
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn clone_session(state: State<'_, Shared>, args: ConvertArgs) -> Result<Value> {
-    let roots = clone_roots(&state)?;
-    let shared = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = convert::clone_session(&roots, &args)?;
-        if args.provider_id == Provider::Codex {
-            if let Ok(mut b) = shared.lock() {
-                b.cache.invalidate_codex_titles();
-            }
-        }
-        Ok(result)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn reveal_path(app: tauri::AppHandle, state: State<'_, Shared>, path: String) -> Result<()> {
-    let roots = clone_roots(&state)?;
-    let verified = tauri::async_runtime::spawn_blocking(move || {
-        roots
-            .verify(Provider::Claude, &path, None)
-            .or_else(|_| roots.verify(Provider::Codex, &path, None))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    app.opener()
-        .reveal_item_in_dir(verified)
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -355,7 +468,7 @@ async fn pty_detect_session(
     pane_id: String,
     claimed_ids: Vec<String>,
 ) -> Result<Option<DetectedSession>> {
-    let roots = clone_roots(&state)?;
+    let roots = state.roots.clone();
     let manager = pty_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         Ok(manager.detect_session(&pane_id, &roots, &claimed_ids))
@@ -365,19 +478,27 @@ async fn pty_detect_session(
 }
 
 #[tauri::command]
-fn set_theme(window: tauri::WebviewWindow, theme: String) -> Result<()> {
-    let (tauri_theme, bg) = match theme.as_str() {
-        "light" => (
-            tauri::Theme::Light,
-            tauri::webview::Color(255, 255, 255, 255),
-        ),
-        "dark" => (tauri::Theme::Dark, tauri::webview::Color(13, 14, 17, 255)),
-        _ => return Err("无效主题".into()),
+fn set_theme(
+    window: tauri::WebviewWindow,
+    ui_state: State<'_, SharedUiState>,
+    theme: String,
+) -> Result<()> {
+    apply_native_window_theme(&window, &theme)?;
+    let changed = if let Ok(mut guard) = ui_state.lock() {
+        if guard.1.theme != theme {
+            guard.1.theme = theme;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
     };
-    let _ = window.set_background_color(Some(bg));
-    window
-        .set_theme(Some(tauri_theme))
-        .map_err(|e| e.to_string())
+    if changed {
+        let shared = ui_state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || flush_ui_window_state(&shared));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -536,7 +657,44 @@ async fn check_updates(app: tauri::AppHandle) -> Result<Value> {
         "hasUpdate": latest > installed,
         "releaseUrl": url,
         "notes": notes,
+        "installKind": updater::detect_install_kind(),
     }))
+}
+
+#[tauri::command]
+async fn prepare_update(
+    app: tauri::AppHandle,
+    updater_state: State<'_, SharedUpdater>,
+    version: String,
+    on_progress: Channel<UpdateProgressEvent>,
+) -> Result<PreparedUpdateInfo> {
+    let current = app.package_info().version.to_string();
+    updater_state
+        .download_and_verify(&version, &current, on_progress)
+        .await
+}
+
+#[tauri::command]
+async fn apply_update(
+    app: tauri::AppHandle,
+    updater_state: State<'_, SharedUpdater>,
+    pty_state: State<'_, SharedPty>,
+    ui_state: State<'_, SharedUiState>,
+    version: String,
+) -> Result<Value> {
+    let updater = updater_state.inner().clone();
+    let should_exit =
+        tauri::async_runtime::spawn_blocking(move || updater.launch_prepared_install(&version))
+            .await
+            .map_err(|e| e.to_string())??;
+
+    if should_exit {
+        flush_ui_window_state(ui_state.inner());
+        let pty = pty_state.inner().clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || pty.kill_all()).await;
+        app.exit(0);
+    }
+    Ok(json!({ "exiting": should_exit }))
 }
 
 pub fn run() {
@@ -552,9 +710,78 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let roots = storage::Roots::discover().map_err(std::io::Error::other)?;
-            app.manage(Arc::new(Mutex::new(Backend::new(roots))));
+            let local_data_dir = app.path().app_local_data_dir().ok();
+            let backend = match &local_data_dir {
+                Some(dir) => Backend::with_cache_dir(roots, dir),
+                None => Backend::new(roots),
+            };
+            let ui_state_path = local_data_dir.map(|d| d.join("ui-state.json"));
+            let initial_ui = load_ui_window_state(ui_state_path.as_deref());
+            let shared_ui: SharedUiState =
+                Arc::new(Mutex::new((ui_state_path, initial_ui.clone())));
+
+            app.manage(Arc::new(backend));
             app.manage(Arc::new(PtyManager::default()));
-            tauri::async_runtime::spawn_blocking(pty::cleanup_old_pastes);
+            app.manage(Arc::new(UpdateManager::default()));
+            app.manage(shared_ui.clone());
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = apply_native_window_theme(&win, &initial_ui.theme);
+                if let (Some(w), Some(h)) = (initial_ui.width, initial_ui.height) {
+                    if (640..=16_384).contains(&w) && (420..=16_384).contains(&h) {
+                        let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+                        if let (Some(x), Some(y)) = (initial_ui.x, initial_ui.y) {
+                            if rect_visible_on_any_monitor(&win, x, y, w, h) {
+                                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+                            }
+                        }
+                    }
+                }
+                if initial_ui.maximized {
+                    let _ = win.maximize();
+                }
+                // Synchronously guarantee main window visibility after applying saved theme & geometry
+                let _ = win.show();
+                let _ = win.set_focus();
+
+                let win_for_events = win.clone();
+                let ui_for_events = shared_ui.clone();
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                        if win_for_events.is_minimized().unwrap_or(false) {
+                            return;
+                        }
+                        let is_max = win_for_events.is_maximized().unwrap_or(false);
+                        if let Ok(mut guard) = ui_for_events.lock() {
+                            guard.1.maximized = is_max;
+                            if !is_max {
+                                if let Ok(sz) = win_for_events.inner_size() {
+                                    if sz.width >= 640 && sz.height >= 420 {
+                                        guard.1.width = Some(sz.width);
+                                        guard.1.height = Some(sz.height);
+                                    }
+                                }
+                                if let Ok(pos) = win_for_events.outer_position() {
+                                    // Guard against Windows -32000 minimized sentinel coordinates
+                                    if pos.x > -25_000 && pos.y > -25_000 {
+                                        guard.1.x = Some(pos.x);
+                                        guard.1.y = Some(pos.y);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        flush_ui_window_state(&ui_for_events);
+                    }
+                    _ => {}
+                });
+            }
+
+            tauri::async_runtime::spawn_blocking(|| {
+                pty::cleanup_old_pastes();
+                updater::cleanup_old_updates();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -564,8 +791,6 @@ pub fn run() {
             preview_session,
             search_session_contents,
             convert_session,
-            clone_session,
-            reveal_path,
             pick_directory,
             save_clipboard_image,
             pty_spawn,
@@ -583,13 +808,16 @@ pub fn run() {
             open_external,
             open_web_link,
             app_info,
-            check_updates
+            check_updates,
+            prepare_update,
+            apply_update
         ])
         .build(tauri::generate_context!())
         .expect("无法构建 Session Manager");
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            flush_ui_window_state(app_handle.state::<SharedUiState>().inner());
             app_handle.state::<SharedPty>().kill_all();
         }
     });

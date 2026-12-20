@@ -1,6 +1,6 @@
 [package]
 name = "session-manager"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local-first Claude Code and Codex session manager"
 authors = ["LAS"]
 license = "MIT"
@@ -36,10 +36,10 @@ semver = "1"
 portable-pty = "0.9"
 rfd = "0.15"
 png = "0.18"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
-sha2 = "0.10"
 
 [profile.release]
 codegen-units = 1

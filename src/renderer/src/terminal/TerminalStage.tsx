@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { Bell, CheckCircle2 } from 'lucide-react'
+import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
 import type {
   PaneAgentKind,
   PaneRuntimeStatus,
@@ -12,11 +13,12 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api, isTauriRuntime } from '../api'
-import { escapeShellPath, normalizeProjectKey, projectRootFromCwd } from '../utils'
+import { baseName, escapeShellPath, normalizeProjectKey, projectRootFromCwd } from '../utils'
 import {
   analyzeProjectSubtrees,
   collectLeafIds,
-  computeProjectGroupBoxes
+  computeProjectGroupBoxes,
+  resolvePaneMoveZone
 } from './splitTree'
 import { LaunchpadView } from './LaunchpadView'
 import { TerminalPaneCard, type PaneRect } from './TerminalPaneCard'
@@ -118,6 +120,7 @@ export const TerminalStage = memo(function TerminalStage({
   hasScatteredProjects,
   onReportPaneRects,
   onSetSplitRatio,
+  onMoveOrSwapPane,
   onClosePane,
   onRenamePane,
   onConvertCrossEngine,
@@ -158,6 +161,7 @@ export const TerminalStage = memo(function TerminalStage({
   hasScatteredProjects: boolean
   onReportPaneRects?: (rects: Record<string, PaneRect>) => void
   onSetSplitRatio: (splitId: string, ratio: number) => void
+  onMoveOrSwapPane: (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => void
   onClosePane: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
   onConvertCrossEngine: (pane: TerminalPaneModel, direction: SplitDirection) => void
@@ -190,6 +194,18 @@ export const TerminalStage = memo(function TerminalStage({
     height: 0
   })
   const [externalDropPaneId, setExternalDropPaneId] = useState<string | null>(null)
+  const [paneDragSource, setPaneDragSource] = useState<{
+    paneId: string
+    label: string
+    agentKind: PaneAgentKind
+    initialX: number
+    initialY: number
+  } | null>(null)
+  const [paneDropTarget, setPaneDropTarget] = useState<{
+    paneId: string
+    zone: SplitDropZone
+  } | null>(null)
+  const paneGhostRef = useRef<HTMLDivElement | null>(null)
 
   const zoomedRect = useMemo<PaneRect>(
     () => ({
@@ -341,13 +357,151 @@ export const TerminalStage = memo(function TerminalStage({
   // Tauri 原生外部文件拖拽通道（物理像素换算逻辑坐标命中目标终端窗格）
   const latestDropState = useRef({
     rects,
+    panes,
+    leafCount: leafIds.length,
     zoomedPaneId,
     activePaneId,
     isMac,
     onFocusPane,
     onToast
   })
-  latestDropState.current = { rects, zoomedPaneId, activePaneId, isMac, onFocusPane, onToast }
+  latestDropState.current = {
+    rects,
+    panes,
+    leafCount: leafIds.length,
+    zoomedPaneId,
+    activePaneId,
+    isMac,
+    onFocusPane,
+    onToast
+  }
+
+  // 窗格 30px 顶栏拖拽：中心对调位置（Swap） + 四边重新停靠分屏（Re-dock），全程 GPU translate3d 直驱零卡顿
+  const handleStartPaneHeaderDrag = useCallback(
+    (sourcePaneId: string, startEvent: React.PointerEvent) => {
+      if (latestDropState.current.leafCount < 2 || latestDropState.current.zoomedPaneId !== null) {
+        return
+      }
+      const startX = startEvent.clientX
+      const startY = startEvent.clientY
+      let dragging = false
+      let dragRafId: number | null = null
+      let latestX = startX
+      let latestY = startY
+      let currentTarget: { paneId: string; zone: SplitDropZone } | null = null
+
+      const computePaneTarget = (
+        cx: number,
+        cy: number
+      ): { paneId: string; zone: SplitDropZone } | null => {
+        const stage = stageRef.current
+        if (!stage) return null
+        const stageBox = stage.getBoundingClientRect()
+        if (
+          cx < stageBox.left ||
+          cx > stageBox.right ||
+          cy < stageBox.top ||
+          cy > stageBox.bottom
+        ) {
+          return null
+        }
+        const relX = cx - stageBox.left
+        const relY = cy - stageBox.top
+        const currentRects = latestDropState.current.rects
+        for (const [id, r] of Object.entries(currentRects)) {
+          if (relX >= r.left && relX <= r.left + r.width && relY >= r.top && relY <= r.top + r.height) {
+            if (id === sourcePaneId) return null
+            const zone = resolvePaneMoveZone(
+              {
+                left: stageBox.left + r.left,
+                top: stageBox.top + r.top,
+                width: r.width,
+                height: r.height
+              },
+              cx,
+              cy
+            )
+            return { paneId: id, zone }
+          }
+        }
+        return null
+      }
+
+      const cleanup = () => {
+        if (dragRafId !== null) {
+          cancelAnimationFrame(dragRafId)
+          dragRafId = null
+        }
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onCancel)
+        window.removeEventListener('keydown', onKeyDown, true)
+        setPaneDragSource(null)
+        setPaneDropTarget(null)
+      }
+
+      const onMove = (ev: PointerEvent) => {
+        latestX = ev.clientX
+        latestY = ev.clientY
+        if (!dragging && Math.hypot(latestX - startX, latestY - startY) > 6) {
+          dragging = true
+          const src = latestDropState.current.panes[sourcePaneId]
+          const label = src?.customTitle || (src?.cwd ? baseName(src.cwd) : '终端窗格')
+          setPaneDragSource({
+            paneId: sourcePaneId,
+            label,
+            agentKind: src?.agentKind ?? 'shell',
+            initialX: latestX,
+            initialY: latestY
+          })
+        }
+        if (dragging && dragRafId === null) {
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = null
+            if (paneGhostRef.current) {
+              paneGhostRef.current.style.transform = `translate3d(${latestX + 12}px, ${latestY + 12}px, 0)`
+            }
+            const nextTarget = computePaneTarget(latestX, latestY)
+            const changed =
+              (currentTarget?.paneId ?? null) !== (nextTarget?.paneId ?? null) ||
+              (currentTarget?.zone ?? null) !== (nextTarget?.zone ?? null)
+            currentTarget = nextTarget
+            if (changed) {
+              setPaneDropTarget(nextTarget)
+            }
+          })
+        }
+      }
+
+      const onCancel = () => {
+        cleanup()
+      }
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape' && dragging) {
+          ev.preventDefault()
+          ev.stopPropagation()
+          cleanup()
+        }
+      }
+
+      const onUp = () => {
+        const dropped = dragging ? currentTarget : null
+        cleanup()
+        if (dropped && dropped.paneId !== sourcePaneId) {
+          onMoveOrSwapPane(sourcePaneId, dropped.paneId, dropped.zone)
+        }
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onCancel)
+      window.addEventListener('keydown', onKeyDown, true)
+    },
+    [onMoveOrSwapPane]
+  )
 
   useEffect(() => {
     if (!isTauriRuntime()) return
@@ -385,7 +539,7 @@ export const TerminalStage = memo(function TerminalStage({
       .onDragDropEvent((event) => {
         if (cancelled) return
         const payload = event.payload
-        if (payload.type === 'over') {
+        if (payload.type === 'enter' || payload.type === 'over') {
           setExternalDropPaneId(hitTestPane(payload.position.x, payload.position.y))
         } else if (payload.type === 'leave') {
           setExternalDropPaneId(null)
@@ -457,10 +611,14 @@ export const TerminalStage = memo(function TerminalStage({
             const effectiveRect: PaneRect | null = isZoomed
               ? zoomedRect
               : (rects[pane.id] ?? null)
+            const isPaneDropHere = Boolean(paneDragSource && paneDropTarget?.paneId === pane.id)
             const dropZone =
               sessionDrag && hoveredDropTarget?.paneId === pane.id
                 ? hoveredDropTarget.zone
-                : null
+                : isPaneDropHere
+                  ? paneDropTarget!.zone
+                  : null
+            const dropIsSwap = isPaneDropHere && paneDropTarget?.zone === 'center'
 
             return (
               <TerminalPaneCard
@@ -479,8 +637,11 @@ export const TerminalStage = memo(function TerminalStage({
                 isMac={isMac}
                 externalDropActive={externalDropPaneId === pane.id}
                 sessionDropZone={dropZone}
+                dropIsSwap={dropIsSwap}
+                isDraggingSelf={paneDragSource?.paneId === pane.id}
                 allClaimedSessionIds={allClaimedSessionIds}
                 onFocus={onFocusPane}
+                onStartHeaderDrag={handleStartPaneHeaderDrag}
                 onFocusDirection={onFocusDirection}
                 onJumpAttention={onJumpAttention}
                 onAdjustFontSize={onAdjustFontSize}
@@ -556,6 +717,32 @@ export const TerminalStage = memo(function TerminalStage({
               </span>
             </button>
           )}
+
+          {/* 5. 窗格拖拽互换/重排时的跟随胶囊（Portal + GPU translate3d 直驱） */}
+          {paneDragSource &&
+            createPortal(
+              <div
+                ref={paneGhostRef}
+                style={{
+                  left: 0,
+                  top: 0,
+                  transform: `translate3d(${paneDragSource.initialX + 12}px, ${paneDragSource.initialY + 12}px, 0)`,
+                  willChange: 'transform'
+                }}
+                className="pointer-events-none fixed z-50 flex max-w-64 items-center gap-2 rounded-lg border border-amber-400/55 bg-[#12161f]/95 px-3 py-1.5 text-xs text-zinc-100 shadow-2xl"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="truncate font-medium">{paneDragSource.label}</span>
+                <span className="shrink-0 text-[10px] text-zinc-400">
+                  {paneDropTarget
+                    ? paneDropTarget.zone === 'center'
+                      ? '松手互换'
+                      : '松手停靠'
+                    : '拖至目标窗格'}
+                </span>
+              </div>,
+              document.body
+            )}
         </>
       )}
     </div>

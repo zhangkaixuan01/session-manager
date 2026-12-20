@@ -95,7 +95,7 @@ fn claude_titles_live_pinning_cache_and_append_only_rename() {
     )
     .unwrap();
     let original = fs::read(&p).unwrap();
-    let mut b = Backend::new(f.roots.clone());
+    let b = Backend::new(f.roots.clone());
     let list = b.list(Provider::Claude);
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].session_id, ID);
@@ -135,7 +135,7 @@ fn paths_and_ids_are_validated_before_mutation() {
         .roots
         .verify(Provider::Claude, &outside.to_string_lossy(), Some(ID))
         .is_err());
-    let mut b = Backend::new(f.roots.clone());
+    let b = Backend::new(f.roots.clone());
     assert!(b
         .rename(RenameArgs {
             provider_id: Provider::Claude,
@@ -169,7 +169,7 @@ fn codex_titles_compression_and_database_rename() {
         zstd::encode_all(fs::read(&p).unwrap().as_slice(), 1).unwrap(),
     )
     .unwrap();
-    let mut b = Backend::new(f.roots.clone());
+    let b = Backend::new(f.roots.clone());
     let list = b.list(Provider::Codex);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].title.as_deref(), Some("数据库标题"));
@@ -408,7 +408,7 @@ fn relative_sqlite_config_and_pending_rename_retry() {
     let db = f.db();
     db.execute("INSERT INTO threads(id,title,rollout_path,cwd,created_at,updated_at) VALUES (?1,'old',?2,'cwd',1,1)", rusqlite::params![ID,p.to_string_lossy()]).unwrap();
     db.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let mut backend = Backend::new(f.roots.clone());
+    let backend = Backend::new(f.roots.clone());
     let result = backend
         .rename(RenameArgs {
             provider_id: Provider::Codex,
@@ -443,7 +443,7 @@ fn recycle_bin_roundtrip_restores_session_and_sidecar() {
     fs::create_dir_all(&sidecar).unwrap();
     fs::write(sidecar.join("fixture.txt"), "fixture").unwrap();
     let before = hash(&p);
-    let mut backend = Backend::new(f.roots.clone());
+    let backend = Backend::new(f.roots.clone());
     let result = backend
         .delete(FileArgs {
             provider_id: Provider::Claude,
@@ -473,7 +473,7 @@ fn recycle_bin_roundtrip_restores_session_and_sidecar() {
 }
 
 #[test]
-fn claude_custom_title_survives_large_trailing_output_and_clone_roundtrip() {
+fn claude_custom_title_survives_large_trailing_output_and_disk_cache_roundtrip() {
     let f = Fixture::new();
     let big = "x".repeat(300 * 1024);
     let p = f.claude(
@@ -485,15 +485,31 @@ fn claude_custom_title_survives_large_trailing_output_and_clone_roundtrip() {
             user(ID, "最新提问", "2026-11-09T00:02:00Z"),
         ],
     );
-    let mut b = Backend::new(f.roots.clone());
+    let cache_dir = f.roots.claude.join("test-cache");
+    let b = Backend::with_cache_dir(f.roots.clone(), &cache_dir);
     let list = b.list(Provider::Claude);
     assert_eq!(list[0].title.as_deref(), Some("持久标题"));
+    assert!(cache_dir.join("claude-scan-cache-v1.json").is_file());
 
-    let cloned = convert::clone_session(&f.roots, &args(Provider::Claude, &p)).unwrap();
-    assert_eq!(cloned["ok"], true);
-    assert_eq!(cloned["targetProvider"], "claude");
-    let list_after = b.list(Provider::Claude);
-    assert_eq!(list_after.len(), 2);
+    // Reloading a brand-new Backend from disk cache hits the persisted entry immediately
+    let b_reloaded = Backend::with_cache_dir(f.roots.clone(), &cache_dir);
+    let cached_list = b_reloaded.list(Provider::Claude);
+    assert_eq!(cached_list[0].title.as_deref(), Some("持久标题"));
+
+    // Repeated cross-engine conversion strips stacked `⟲自...` suffixes cleanly
+    let db = f.db();
+    let _ = db;
+    let to_codex = convert::convert(
+        &f.roots,
+        &ConvertArgs {
+            provider_id: Provider::Claude,
+            source_path: p.to_string_lossy().into(),
+            session_id: ID.into(),
+            title: Some("持久标题 ⟲自Codex".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(to_codex["newTitle"], "持久标题 ⟲自Claude");
 }
 
 #[test]
@@ -537,7 +553,7 @@ fn claude_active_branch_prunes_dead_forks_and_syncs_codex_name_and_legacy_mode()
     assert!(!converted_body.contains("已废弃分支回答"));
 
     // Verify renaming updates both `title` and `name` in Codex SQLite.
-    let mut b = Backend::new(f.roots.clone());
+    let b = Backend::new(f.roots.clone());
     b.rename(RenameArgs {
         provider_id: Provider::Codex,
         source_path: rollout_path,

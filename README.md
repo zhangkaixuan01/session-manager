@@ -20,28 +20,28 @@
 
 直接读取本机 Claude Code 与 Codex 的会话存档，并在内置分屏终端中一站式运行、续接与接力多任务对话。
 
-- 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组
+- 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组
 - 🔔 **多开并发注意力雷达**：智能识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`），侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
-- 🔄 **工作区与会话自动恢复**：关闭后自动记住上次开启的分屏布局、各窗格字号、实时目录与任务命名，下次打开直接恢复并自动执行 `claude --resume` / `codex resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
-- ✏️ **任务命名与双向同步**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称；已绑定会话改名自动同步回 CLI 本地记录与数据库
+- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与双引擎并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
+- ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 CLI 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
 - 🔁 **Claude Code ⇄ Codex 会话互转**：一键将历史会话或当前终端会话转换为另一引擎格式，并直接在旁侧分屏启动接力
 - 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并填入安全转义路径；支持从系统文件管理器直接拖入文件插入路径
-- 🔍 **对话正文全文秒搜与 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` 对话正文流式全文检索（直接展示命中上下文片段）；预览面板支持完整 GFM Markdown 表格/列表渲染、一键置顶/置底与鲜明人机气泡区分
-- 🛡 **智能防误关与安全清理**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删
+- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底与鲜明人机气泡区分
+- 🛡 **智能防误关、安全清理与一键校验升级**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删；启动静默检测新版本并支持 SHA-256 强制校验的一键应用内升级
 
 支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动置顶，列表定期刷新最新状态。
 
 ## 下载安装
 
-当前版本 **v0.3.1**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **4.3 MB**，macOS DMG 约 **7 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.3.2**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.3.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/session-manager-0.3.1-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.3.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/session-manager-portable-0.3.1.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.3.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/Session.Manager_0.3.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.3.2-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/session-manager-0.3.2-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.3.2.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/session-manager-portable-0.3.2.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.3.2_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/Session.Manager_0.3.2_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -52,7 +52,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 1. **浏览与预览**：左侧会话栏支持按 **全部 / Claude / Codex** 过滤，或切换「按项目目录分组 / 最近活跃时间流」。单击会话可展开对话预览（支持 `↑` / `↓` 键连续切换预览）。
 2. **恢复与分屏开启**：**双击会话行**（或点击行上的 `▶`）即可在内置终端中恢复该会话；也可以直接**按住会话行拖拽**到右侧终端舞台的上/下/左/右边缘自选方位分屏打开。
 3. **新建终端与目录切换**：点击左上角 `+ 新建` 右侧紧邻的目录胶囊可切换默认启动目录；点击 `+ 新建` 打开原生终端，或通过 `▾` 下拉菜单直接新建 **Claude Code**（含 `-w` Worktree 隔离模式）与 **Codex** 会话。
-4. **任务命名**：点击任意终端窗格顶部的标题（或按 `F2`）即可随时为该窗格任务命名，窄分屏下操作按钮会自动收纳进 `···` 菜单以完整保留任务标题。
+4. **任务命名与分屏拖拽重排**：点击任意终端窗格顶部的标题（或按 `F2`）即可随时为该窗格任务命名，窄分屏下操作按钮会自动收纳进 `···` 菜单以完整保留任务标题；开启多个分屏时，**按住任意窗格顶栏拖动**至另一窗格中心可原地互换位置，拖至另一窗格上/下/左/右边缘可重新停靠拆分，终端进程与输出全程不断连。
 
 ### 常用快捷键
 
@@ -82,13 +82,15 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 - 系统提示和环境上下文由目标 CLI 重建；超过 64 MiB 读取上限或单行超过 8 MiB 时会停止转换，不生成不完整副本。
 - 两个 CLI 的内部会话格式可能随版本演进变化；恢复后建议快速核对上下文是否符合预期。
 
-### 检查更新
+### 检查与一键更新
 
-点击侧栏顶部的 `+ 新建 ▾` → **检查版本更新** 会查询本仓库的最新正式 Release（自动适配系统代理）；发现新版本时展示更新说明，点击 **前往下载** 在浏览器打开发布页面，不会在后台静默安装。
+应用启动后会延迟静默检测是否有新版本（12 小时冷却、离线完全静默，绝不弹出抢焦点的启动弹窗，也不会在后台静默偷装）；发现新版本时仅在侧栏顶栏点亮醒目微胶囊 `↑ vX.Y.Z`（也可随时通过 `+ 新建 ▾` → **检查版本更新** 手动刷新）。
+
+点击更新提示可查看更新日志并**一键下载升级**：应用会自动匹配当前安装形态、流式下载并强制核对官方 `SHA256SUMS.txt` 指纹——Windows 安装版校验通过后自动保存分屏快照并拉起安装向导，Windows 便携版支持退出后原地无缝替换并自动重启，macOS 自动校验并在 Finder 中挂载打开 DMG。
 
 ## 数据与隐私
 
-所有会话读取、终端运行与格式转换均在本地完成，不上传任何会话内容，不内置统计或遥测。仅在手动点击「检查版本更新」时请求 GitHub。
+所有会话读取、终端运行与格式转换均在本地完成，不上传任何会话内容，不内置统计或遥测。仅在定频检测新版本（每 12 小时至多一次，不携带任何会话或设备隐私）及手动检查/下载更新时请求 GitHub 官方 Release。
 
 默认读取位置如下，`~` 表示当前用户目录：
 
@@ -129,7 +131,7 @@ pnpm dev
 | `pnpm dist:win` | 构建 Windows NSIS 安装包 |
 | `pnpm dist:mac` | 在 Mac 上构建当前架构的 DMG 与 app |
 | `pnpm check:scan` | 只读扫描本机会话 |
-| `pnpm test` | 在临时目录测试扫描、改名、克隆、互转及路径校验 |
+| `pnpm test` | 在临时目录测试扫描、落盘索引缓存、改名、互转、更新校验及路径校验 |
 | `pnpm check:rust` | Rust Clippy 静态检查 |
 | `pnpm dev:web` | 仅启动界面开发服务器，原生终端功能需 `pnpm dev` |
 
@@ -140,7 +142,7 @@ Windows 回收站恢复测试需要桌面环境，可单独运行 `cargo test --
 ## 发布维护
 
 - **版本**：`package.json` 是桌面应用版本来源，`src-tauri/Cargo.toml` 保持相同版本；发布时更新 `CHANGELOG.md` 和 README 下载链接。
-- **地址**：更新检查与下载地址校验在 `src-tauri/src/lib.rs`，打包配置在 `src-tauri/tauri.conf.json`，项目元信息在 `package.json` 与 `src-tauri/Cargo.toml`。
+- **地址**：更新检查与一键升级校验在 `src-tauri/src/lib.rs` 与 `src-tauri/src/updater.rs`，打包配置在 `src-tauri/tauri.conf.json`，项目元信息在 `package.json` 与 `src-tauri/Cargo.toml`。
 - **发布**：通过类型检查、Rust 测试和构建后，创建对应版本的正式 Release，上传 Windows 安装包、便携 EXE、macOS DMG 与 SHA-256 校验文件。更新检查只提示比当前版本更高的正式 Release。
 - **Fork**：发布自己的版本前，同步修改以上仓库地址和 README 链接。
 
