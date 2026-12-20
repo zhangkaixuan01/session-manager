@@ -1,6 +1,10 @@
 import type { PaneAgentKind, PaneRuntimeStatus } from '@shared/types'
 
 const CLAUDE_IDLE = '\u2733' // ✳
+const GEMINI_READY = '\u25c7' // ◇  Ready (folder)
+const GEMINI_WORKING = '\u2726' // ✦  Thinking... (folder)
+const GEMINI_HOURGLASS = '\u23f3' // ⏳ Working... (folder)
+const GEMINI_ACTION = '\u270b' // ✋ Action Required (folder)
 
 function hasSpinnerGlyph(title: string): boolean {
   for (const ch of title) {
@@ -14,25 +18,53 @@ function hasSpinnerGlyph(title: string): boolean {
   return false
 }
 
-export function classifyTerminalTitle(
-  rawTitle: string
-): { status: PaneRuntimeStatus | null; detectedAgent: PaneAgentKind | null } {
+export function classifyTerminalTitle(rawTitle: string): {
+  status: PaneRuntimeStatus | null
+  detectedAgent: PaneAgentKind | null
+  forceNeedsInput?: boolean
+} {
   const title = rawTitle.trim()
   if (!title) return { status: null, detectedAgent: null }
 
   const lower = title.toLowerCase()
   const mentionsClaude = lower.includes('claude') || title.startsWith(CLAUDE_IDLE)
   const mentionsCodex = lower.includes('codex')
+  const mentionsGemini =
+    lower.includes('gemini') ||
+    title.startsWith(GEMINI_READY) ||
+    title.startsWith(GEMINI_WORKING) ||
+    title.startsWith(GEMINI_ACTION)
   const detectedAgent: PaneAgentKind | null = mentionsClaude
     ? 'claude'
     : mentionsCodex
       ? 'codex'
-      : null
+      : mentionsGemini
+        ? 'gemini'
+        : null
 
+  if (title.startsWith(GEMINI_ACTION) || lower.includes('action required')) {
+    return {
+      status: 'idle',
+      detectedAgent: detectedAgent ?? 'gemini',
+      forceNeedsInput: true
+    }
+  }
   if (title === CLAUDE_IDLE || title.startsWith(`${CLAUDE_IDLE} `) || title.startsWith('* ')) {
     return { status: 'idle', detectedAgent: detectedAgent ?? 'claude' }
   }
-  if (hasSpinnerGlyph(title) || title.startsWith('. ')) {
+  if (
+    title.startsWith(GEMINI_READY) ||
+    lower === 'gemini' ||
+    lower.startsWith('gemini - ')
+  ) {
+    return { status: 'idle', detectedAgent: 'gemini' }
+  }
+  if (
+    title.startsWith(GEMINI_WORKING) ||
+    title.startsWith(GEMINI_HOURGLASS) ||
+    hasSpinnerGlyph(title) ||
+    title.startsWith('. ')
+  ) {
     return { status: 'working', detectedAgent }
   }
   return { status: null, detectedAgent }
@@ -59,9 +91,10 @@ export function detectNeedsInputPrompt(recentOutputTail: string): boolean {
     /\([yY]\/[nN]\)|\[[yY]\/[nN]\]/.test(tailLines) ||
     /Do you want to (?:proceed|make this edit|create|run|allow|execute|delete)/i.test(tailLines) ||
     /Yes,\s*(?:allow|and don't ask|proceed)/i.test(tailLines) ||
-    /Allow\s+(?:once|for this session|always|command|tool)/i.test(tailLines) ||
+    /Allow\s+(?:once|for this session|always|command|tool|execution)/i.test(tailLines) ||
+    /Apply this change\?|Waiting for user confirmation/i.test(tailLines) ||
     /Approve\s+(?:this|command|patch|edit)/i.test(tailLines) ||
     /Press Enter to continue/i.test(tailLines) ||
-    /(?:^|\n)\s*[❯›>]\s*1\.\s*(?:Yes|Allow|Approve)/i.test(tailLines)
+    /(?:^|\n)\s*[❯›>●]\s*1\.\s*(?:Yes|Allow|Approve)/i.test(tailLines)
   )
 }

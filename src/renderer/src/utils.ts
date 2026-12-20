@@ -1,4 +1,66 @@
-import type { BoundSessionLiveState, SessionMeta } from '@shared/types'
+import type {
+  BoundSessionLiveState,
+  ProviderAvailability,
+  ProviderId,
+  PtyLaunchKind,
+  SessionMeta
+} from '@shared/types'
+
+export const ALL_PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini'] as const
+
+export function isProviderId(v: unknown): v is ProviderId {
+  return v === 'claude' || v === 'codex' || v === 'gemini'
+}
+
+export function providerLabel(provider: ProviderId): string {
+  switch (provider) {
+    case 'claude':
+      return 'Claude Code'
+    case 'codex':
+      return 'Codex'
+    case 'gemini':
+      return 'Gemini CLI'
+  }
+}
+
+export function providerShortLabel(provider: ProviderId): string {
+  switch (provider) {
+    case 'claude':
+      return 'Claude'
+    case 'codex':
+      return 'Codex'
+    case 'gemini':
+      return 'Gemini'
+  }
+}
+
+export function providerToLaunchKind(provider: ProviderId): PtyLaunchKind {
+  return provider
+}
+
+export function providerDotClass(provider: ProviderId): string {
+  switch (provider) {
+    case 'claude':
+      return 'bg-[#c66a4b]'
+    case 'codex':
+      return 'bg-[#1d8f6e]'
+    case 'gemini':
+      return 'bg-[#3b82f6]'
+  }
+}
+
+/** 计算某个源会话可转换的目标引擎列表（仅展示本机已安装的目标 CLI；若处于无 CLI 的纯预览环境则回退为可见引擎） */
+export function conversionTargetsFor(
+  source: ProviderId,
+  availability: ProviderAvailability
+): ProviderId[] {
+  const anyInstalled =
+    availability.installed.claude || availability.installed.codex || availability.installed.gemini
+  return ALL_PROVIDERS.filter((p) => {
+    if (p === source) return false
+    return anyInstalled ? availability.installed[p] : availability.visible[p]
+  })
+}
 
 export function isMacPlatform(osHint?: string): boolean {
   if (osHint) return osHint === 'macos' || osHint === 'darwin'

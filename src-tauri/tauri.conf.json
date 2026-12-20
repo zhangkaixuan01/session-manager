@@ -31,7 +31,7 @@
     "targets": ["nsis", "dmg", "app"],
     "icon": ["../build/icon.png", "../build/icon@512.png", "../build/icon.ico", "icons/icon.icns"],
     "category": "DeveloperTool",
-    "shortDescription": "内置分屏终端的 Claude Code 与 Codex 本地会话管理器",
+    "shortDescription": "内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台",
     "homepage": "https://github.com/zhangkaixuan01/session-manager",
     "macOS": {
       "signingIdentity": "-"

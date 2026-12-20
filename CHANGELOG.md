@@ -1,5 +1,12 @@
 # 更新记录
 
+## v0.4.0
+
+- **深度接入 Google Gemini CLI (`gemini`)**：原生支持扫描 `~/.gemini/tmp/<project>/chats/session-*.{jsonl,json}`（含 `GEMINI_CLI_HOME` 自定义根目录，定向跳过非会话目录与 `subagent` 子会话），完整实现上游 `ChatRecordingService` 的 `$patch`、`$rewindTo`、`$set` 增量回放与同 ID 消息覆盖，支持 `.project_root`、`projects.json`、`<session_context>` 与旧版 SHA-256 哈希（跨正反斜杠兼容及缓存自愈）四级项目目录还原；支持 `F2` 零重写追加 `$set.summary` 原生改名、`4 KiB` 流式全文秒搜、预览图片附件标记、终端无参启动自动探测绑定、重启 `gemini --resume` 自动续接与旧版 `.json` 兄弟文件同步回收站清理。
+- **三引擎全对称按需自适应工作台**：新增纯 Rust 亚毫秒级（`< 0.2ms`、零子进程）本机 CLI 安装探测（覆盖系统 `PATH` 及 `nvm` / `fnm` / `mise` / `asdf` / `volta` / `bun` / `pnpm` 常见路径）与首帧 `localStorage` 同步缓存防闪烁；无论是单修、双修还是三修用户，侧栏过滤栏、`+ 新建 ▾` 下拉菜单、空态启动台、`Ctrl + K` 全局面板与转换菜单均按本机已安装 CLI 及已有历史存档自动裁剪，零无效入口噪音。
+- **Claude Code ⇄ Codex ⇄ Gemini CLI 六向会话互转**：支持任意两引擎之间一键互转并直接在旁侧分屏启动接力，完整配对文本、工具调用（含 GenAI SDK `Part.functionCall` / `functionResponse` 与错误状态）及工作目录；转入 Gemini 时自动按上游 `ProjectRegistry` 规范分配防冲突 `slug` 并原子更新 `projects.json` 与 `.project_root` 标记。
+- **Gemini CLI 原生注意力雷达、三锁并行缓存与防误绑加固**：原生识别 Gemini CLI 的 OSC 窗口标题状态机（`✦` / `⏳` 运行中、`◇ Ready` 已完成空闲、`✋ Action Required` 直接触发琥珀色「待确认」提醒）与终端审批提示；新增独立 `gemini-scan-cache-v1.json` 落盘索引缓存实现三引擎无锁争用真并发扫描；收敛终端子进程会话探测策略，彻底消除 `npm run dev` 等普通 `node` 进程跨目录误绑会话的边界问题。
+
 ## v0.3.2
 
 - **分屏窗格顶栏拖拽互换与四边重新停靠**：开启多个分屏时，按住任意终端顶栏拖动（`> 6px` 触发，轻点仍为行内改名，按 `Esc` 随时取消）至目标窗格中心区域可原地互换位置（100% 保留原有分屏比例），拖至目标窗格上/下/左/右边缘可拔出并重新拆分布局；全程基于扁平挂载架构，运行中的 PTY 进程、WebGL2 画布与输出缓冲零重载、零断连。

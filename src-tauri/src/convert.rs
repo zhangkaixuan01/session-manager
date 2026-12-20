@@ -176,7 +176,101 @@ fn push_codex_call(rows: &mut Vec<Row>, ts: Option<i64>, call: Call) {
     rows.push(row);
 }
 
-fn read(path: &Path, provider: Provider) -> Result<Source> {
+fn read_gemini(roots: &Roots, path: &Path, known_dirs: &[String]) -> Result<Source> {
+    let conv = crate::gemini::load_conversation(path)?
+        .ok_or_else(|| String::from("没有可转换的 Gemini 会话内容"))?;
+    let mut resolver = crate::gemini::ProjectResolver::load(roots);
+    resolver.seed_known_dirs(known_dirs.iter().map(String::as_str));
+    let cwd = resolver
+        .resolve_for_file(path, conv.cwd.as_deref(), conv.project_hash.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("源会话缺少 cwd，无法定位项目目录")?;
+
+    let mut rows: Vec<Row> = Vec::new();
+    let mut dropped_thoughts = 0usize;
+    let mut unsupported_media = 0usize;
+    let mut paired_call_ids: HashSet<String> = HashSet::new();
+
+    for m in conv.messages {
+        if crate::gemini::is_internal_gemini_context(&m.text)
+            || crate::gemini::is_internal_gemini_slash_cmd(&m.role, &m.text)
+        {
+            continue;
+        }
+        dropped_thoughts += m.thought_count;
+        unsupported_media += m.image_count;
+        if m.role == "user" {
+            let mut row = Row::new("user", m.timestamp);
+            row.text = m.text;
+            for out in m.standalone_outputs {
+                let cid = sanitize_tool_id(&out.id);
+                if !paired_call_ids.contains(&cid) {
+                    row.outputs.push(Output {
+                        id: cid,
+                        text: out.text,
+                        error: out.is_error,
+                    });
+                }
+            }
+            if row.meaningful() {
+                rows.push(row);
+            }
+        } else if m.role == "gemini" {
+            let mut row = Row::new("assistant", m.timestamp);
+            row.message_id = m.id;
+            row.text = m.text;
+            let mut out_row = Row::new("user", m.timestamp);
+            for tc in m.tool_calls {
+                let cid = sanitize_tool_id(&tc.id);
+                row.calls.push(Call {
+                    id: cid.clone(),
+                    name: tc.name,
+                    args: tc.args.to_string(),
+                });
+                if let Some(res_text) = tc.result_text {
+                    paired_call_ids.insert(cid.clone());
+                    out_row.outputs.push(Output {
+                        id: cid,
+                        text: res_text,
+                        error: tc.is_error,
+                    });
+                }
+            }
+            if row.meaningful() {
+                rows.push(row);
+            }
+            if out_row.meaningful() {
+                rows.push(out_row);
+            }
+        }
+    }
+
+    if rows.is_empty() {
+        return Err("没有可转换的对话内容".into());
+    }
+    let mut warnings = Vec::new();
+    if dropped_thoughts > 0 {
+        warnings.push(format!(
+            "已略过 {dropped_thoughts} 条不可跨 CLI 移植的思考记录"
+        ));
+    }
+    if unsupported_media > 0 {
+        warnings.push(format!(
+            "已略过 {unsupported_media} 个目标格式不支持的内容块（如图片或内联媒体）"
+        ));
+    }
+    Ok(Source {
+        cwd,
+        created: conv.start_time,
+        rows: pair_tools(rows, &mut warnings),
+        warnings,
+    })
+}
+
+fn read(roots: &Roots, path: &Path, provider: Provider, known_dirs: &[String]) -> Result<Source> {
+    if provider == Provider::Gemini {
+        return read_gemini(roots, path, known_dirs);
+    }
     let raw_records = storage::history(path)?;
     let records: Vec<&Value> = if provider == Provider::Claude {
         filter_claude_active_branch(&raw_records)
@@ -679,12 +773,25 @@ fn default_codex_policies(baseline: &[Value], config: &toml::Value) -> (String, 
 }
 
 pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
+    convert_with_known_dirs(roots, args, &[])
+}
+
+pub fn convert_with_known_dirs(
+    roots: &Roots,
+    args: &ConvertArgs,
+    known_dirs: &[String],
+) -> Result<Value> {
     let source = roots.verify(args.provider_id, &args.source_path, Some(&args.session_id))?;
-    let mut src = read(&source, args.provider_id)?;
-    let target = if args.provider_id == Provider::Claude {
-        Provider::Codex
-    } else {
-        Provider::Claude
+    let mut src = read(roots, &source, args.provider_id, known_dirs)?;
+    let target = match args.target_provider {
+        Some(tp) if tp == args.provider_id => {
+            return Err("目标引擎不能与源会话引擎相同".into());
+        }
+        Some(tp) => tp,
+        None => match args.provider_id {
+            Provider::Claude => Provider::Codex,
+            Provider::Codex | Provider::Gemini => Provider::Claude,
+        },
     };
     let now_ms = Utc::now().timestamp_millis();
     let id = if target == Provider::Codex {
@@ -692,10 +799,10 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
     } else {
         Uuid::new_v4().to_string()
     };
-    let label = if args.provider_id == Provider::Claude {
-        "Claude"
-    } else {
-        "Codex"
+    let label = match args.provider_id {
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Gemini => "Gemini",
     };
     let raw_base = args
         .title
@@ -707,6 +814,7 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
     while let Some(stripped) = clean_base
         .strip_suffix("⟲自Claude")
         .or_else(|| clean_base.strip_suffix("⟲自Codex"))
+        .or_else(|| clean_base.strip_suffix("⟲自Gemini"))
     {
         clean_base = stripped.trim_end();
     }
@@ -714,7 +822,11 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
         clean_base = "未命名会话";
     }
     let title = format!("{} ⟲自{label}", storage::truncate(clean_base, 120));
-    let baseline = latest_headers(roots, target);
+    let baseline = if target == Provider::Gemini {
+        Vec::new()
+    } else {
+        latest_headers(roots, target)
+    };
     let file_path = if target == Provider::Claude {
         let version = baseline
             .iter()
@@ -753,6 +865,100 @@ pub fn convert(roots: &Roots, args: &ConvertArgs) -> Result<Value> {
             parent = Some(uid);
         }
         lines.push(json!({"type":"custom-title","customTitle":title,"sessionId":id}));
+        storage::write_new(&file, &lines)?;
+        file
+    } else if target == Provider::Gemini {
+        let (chats_dir, project_hash) =
+            crate::gemini::ensure_project_chats_dir(&roots.gemini, &src.cwd)?;
+        let ts_slug = Utc::now().format("%Y-%m-%dT%H-%M").to_string();
+        let short_id: String = id.chars().take(8).collect();
+        let mut filename = format!("session-{ts_slug}-{short_id}.jsonl");
+        let mut collision = 1usize;
+        while chats_dir.join(&filename).exists() {
+            filename = format!("session-{ts_slug}-{collision}-{short_id}.jsonl");
+            collision += 1;
+        }
+        let file = chats_dir.join(filename);
+
+        let mut outputs_by_call: HashMap<&str, &Output> = HashMap::new();
+        for row in &src.rows {
+            for o in &row.outputs {
+                outputs_by_call.insert(o.id.as_str(), o);
+            }
+        }
+
+        let mut lines = Vec::with_capacity(src.rows.len() + 1);
+        lines.push(json!({
+            "sessionId": id,
+            "projectHash": project_hash,
+            "startTime": storage::iso(src.created.or(Some(now_ms))),
+            "lastUpdated": storage::iso(Some(now_ms)),
+            "kind": "main",
+            "directories": [&src.cwd],
+            "summary": title,
+        }));
+
+        for row in &src.rows {
+            let msg_ts = storage::iso(row.ts.or(Some(now_ms)));
+            if row.role == "assistant" {
+                let mut tool_calls = Vec::with_capacity(row.calls.len());
+                for call in &row.calls {
+                    let args_obj = serde_json::from_str::<Value>(&call.args)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({ "input": call.args }));
+                    let (status, result_val) = match outputs_by_call.get(call.id.as_str()) {
+                        Some(out) if out.error => (
+                            "error",
+                            json!([{
+                                "functionResponse": {
+                                    "id": call.id,
+                                    "name": call.name,
+                                    "response": { "error": out.text }
+                                }
+                            }]),
+                        ),
+                        Some(out) => (
+                            "success",
+                            json!([{
+                                "functionResponse": {
+                                    "id": call.id,
+                                    "name": call.name,
+                                    "response": { "output": out.text }
+                                }
+                            }]),
+                        ),
+                        None => ("error", Value::Null),
+                    };
+                    tool_calls.push(json!({
+                        "id": call.id,
+                        "name": call.name,
+                        "args": args_obj,
+                        "result": result_val,
+                        "status": status,
+                        "timestamp": msg_ts,
+                    }));
+                }
+                let mut record = json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "timestamp": msg_ts,
+                    "type": "gemini",
+                    "content": row.text,
+                });
+                if !tool_calls.is_empty() {
+                    record["toolCalls"] = Value::Array(tool_calls);
+                }
+                lines.push(record);
+            } else if !row.text.trim().is_empty() {
+                lines.push(json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "timestamp": msg_ts,
+                    "type": "user",
+                    "content": [{ "text": row.text }],
+                }));
+            }
+        }
+
         storage::write_new(&file, &lines)?;
         file
     } else {

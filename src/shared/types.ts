@@ -1,4 +1,17 @@
-export type ProviderId = 'claude' | 'codex'
+export type ProviderId = 'claude' | 'codex' | 'gemini'
+
+export interface InstalledProviders {
+  claude: boolean
+  codex: boolean
+  gemini: boolean
+}
+
+export interface ProviderAvailability {
+  installed: InstalledProviders
+  visible: InstalledProviders
+  /** 首次冷启动尚未收到后端 app_info 探测结果时为 true，避免首帧闪现未安装提示 */
+  detecting?: boolean
+}
 
 /** 标题来源：custom=用户改名 / auto=CLI 自动生成 / firstMessage=首条消息 / dir=目录名 */
 export type TitleSource = 'custom' | 'auto' | 'firstMessage' | 'dir'
@@ -71,6 +84,8 @@ export interface AppInfo {
   os?: string
   /** 用户主目录 */
   homeDir?: string | null
+  /** 本机已探测到的 CLI 可执行文件状态 */
+  installedProviders?: InstalledProviders
 }
 
 export type UpdateInstallKind =
@@ -117,8 +132,8 @@ export interface PreparedUpdateInfo {
 
 /* ==================== 内置分屏终端类型 ==================== */
 
-export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex'
-export type PaneAgentKind = 'shell' | 'claude' | 'codex'
+export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex' | 'gemini'
+export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
 export type PaneAttentionKind = 'needs-input' | 'done' | null
 

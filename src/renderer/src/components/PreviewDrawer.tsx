@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   Check,
+  Compass,
   Copy,
   Loader2,
   Play,
@@ -14,9 +15,14 @@ import {
   User,
   X
 } from 'lucide-react'
-import type { PreviewMessage, ProviderId, SessionMeta } from '@shared/types'
+import type {
+  PreviewMessage,
+  ProviderAvailability,
+  ProviderId,
+  SessionMeta
+} from '@shared/types'
 import { api } from '../api'
-import { baseName, formatTime } from '../utils'
+import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
 
 interface MessageTurnGroup {
   role: 'user' | 'assistant'
@@ -40,6 +46,7 @@ function groupConsecutiveTurns(messages: PreviewMessage[]): MessageTurnGroup[] {
 /** 无黑遮罩悬浮对话检视面板：自动定位最新对话，支持完整 GFM Markdown 渲染、连续回合聚合与一键置顶/置底 */
 export function PreviewDrawer({
   session,
+  availability,
   isOpenInTerminal,
   modalOpen = false,
   onClose,
@@ -48,12 +55,13 @@ export function PreviewDrawer({
   onConvertToSplit
 }: {
   session: SessionMeta | null
+  availability: ProviderAvailability
   isOpenInTerminal: boolean
   modalOpen?: boolean
   onClose: () => void
   onNavigate: (delta: -1 | 1) => void
   onOpenTerminal: (s: SessionMeta) => void
-  onConvertToSplit: (s: SessionMeta) => void
+  onConvertToSplit: (s: SessionMeta, targetProvider: ProviderId) => void
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const scrollRafRef = useRef<number | null>(null)
@@ -165,7 +173,7 @@ export function PreviewDrawer({
 
   if (session === null) return null
 
-  const isClaude = session.providerId === 'claude'
+  const convertTargets = conversionTargetsFor(session.providerId, availability)
   const hasMessages = turnGroups.length > 0
 
   return (
@@ -175,10 +183,12 @@ export function PreviewDrawer({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              {isClaude ? (
+              {session.providerId === 'claude' ? (
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#c66a4b]" />
-              ) : (
+              ) : session.providerId === 'codex' ? (
                 <Terminal className="h-3.5 w-3.5 shrink-0 text-[#1d8f6e]" />
+              ) : (
+                <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
               )}
               <span
                 className="truncate text-[13px] font-semibold text-[var(--sm-fg)]"
@@ -221,23 +231,26 @@ export function PreviewDrawer({
               onOpenTerminal(session)
               onClose()
             }}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--sm-fg)] px-2.5 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
+            className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--sm-fg)] px-2.5 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
           >
-            <Play className="h-3 w-3 fill-current" />
-            <span>{isOpenInTerminal ? '定位到该终端' : '在终端打开'}</span>
+            <Play className="h-3 w-3 shrink-0 fill-current" />
+            <span className="truncate">{isOpenInTerminal ? '定位到该终端' : '在终端打开'}</span>
           </button>
-          <button
-            type="button"
-            title={`转换为 ${isClaude ? 'Codex' : 'Claude Code'} 会话并打开`}
-            onClick={() => {
-              onConvertToSplit(session)
-              onClose()
-            }}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
-          >
-            <ArrowRightLeft className="h-3.5 w-3.5" />
-            <span>转 {isClaude ? 'Codex' : 'Claude'}</span>
-          </button>
+          {convertTargets.map((tp) => (
+            <button
+              key={tp}
+              type="button"
+              title={`转换为 ${providerShortLabel(tp)} 会话并分屏打开`}
+              onClick={() => {
+                onConvertToSplit(session, tp)
+                onClose()
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 py-1.5 text-xs whitespace-nowrap text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
+              <span>转 {providerShortLabel(tp)}</span>
+            </button>
+          ))}
         </div>
       </header>
 
@@ -314,8 +327,6 @@ const TurnGroupView = memo(function TurnGroupView({
   group: MessageTurnGroup
   providerId: ProviderId
 }) {
-  const isClaude = providerId === 'claude'
-
   if (group.role === 'user') {
     return (
       <div className="flex flex-col items-end space-y-2 pl-7">
@@ -351,17 +362,21 @@ const TurnGroupView = memo(function TurnGroupView({
       <div className="mb-1.5 flex items-center gap-1.5 text-[11px]">
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-            isClaude
+            providerId === 'claude'
               ? 'bg-[#c66a4b]/14 text-[#b85636] dark:bg-[#c66a4b]/18 dark:text-[#e58e71]'
-              : 'bg-[#1d8f6e]/14 text-[#147458] dark:bg-[#1d8f6e]/18 dark:text-[#4bc49f]'
+              : providerId === 'codex'
+                ? 'bg-[#1d8f6e]/14 text-[#147458] dark:bg-[#1d8f6e]/18 dark:text-[#4bc49f]'
+                : 'bg-[#3b82f6]/14 text-[#1d4ed8] dark:bg-[#3b82f6]/18 dark:text-[#7aa2f7]'
           }`}
         >
-          {isClaude ? (
+          {providerId === 'claude' ? (
             <Sparkles className="h-2.5 w-2.5" strokeWidth={2.1} />
-          ) : (
+          ) : providerId === 'codex' ? (
             <Terminal className="h-2.5 w-2.5" strokeWidth={2.1} />
+          ) : (
+            <Compass className="h-2.5 w-2.5" strokeWidth={2.1} />
           )}
-          <span>{isClaude ? 'Claude' : 'Codex'}</span>
+          <span>{providerShortLabel(providerId)}</span>
         </span>
         {endTs !== null && (
           <span className="font-mono text-[10px] tabular-nums text-[var(--sm-faint)]">
@@ -378,9 +393,11 @@ const TurnGroupView = memo(function TurnGroupView({
       {/* 连续 AI 步骤沿统一左侧导引线顺次排布 */}
       <div
         className={`w-full space-y-2.5 border-l-2 pl-3 text-[12.5px] leading-relaxed text-[var(--sm-fg)] ${
-          isClaude
+          providerId === 'claude'
             ? 'border-[#c66a4b]/35 dark:border-[#c66a4b]/40'
-            : 'border-[#1d8f6e]/35 dark:border-[#1d8f6e]/40'
+            : providerId === 'codex'
+              ? 'border-[#1d8f6e]/35 dark:border-[#1d8f6e]/40'
+              : 'border-[#3b82f6]/35 dark:border-[#3b82f6]/40'
         }`}
       >
         {group.steps.map((step, i) => {

@@ -25,7 +25,12 @@ import {
   splitProjectAware,
   updateSplitRatio
 } from './splitTree'
-import { normalizeProjectKey, projectRootFromCwd } from '../utils'
+import {
+  isProviderId,
+  normalizeProjectKey,
+  projectRootFromCwd,
+  providerToLaunchKind
+} from '../utils'
 
 const STORAGE_LAYOUT_KEY = 'sm-terminal-workspace-v1'
 const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
@@ -58,6 +63,7 @@ function mintPaneId(): string {
 function launchKindToAgent(kind: PtyLaunchKind): PaneAgentKind {
   if (kind === 'claude' || kind === 'claude-worktree') return 'claude'
   if (kind === 'codex') return 'codex'
+  if (kind === 'gemini') return 'gemini'
   return 'shell'
 }
 
@@ -99,8 +105,9 @@ function loadInitialWorkspace(): {
     const now = Date.now()
     for (const p of parsed.panes) {
       if (!p || typeof p.id !== 'string') continue
-      const savedProvider: ProviderId | null =
-        p.boundProviderId === 'claude' || p.boundProviderId === 'codex' ? p.boundProviderId : null
+      const savedProvider: ProviderId | null = isProviderId(p.boundProviderId)
+        ? p.boundProviderId
+        : null
       const savedSessionId =
         typeof p.boundSessionId === 'string' && p.boundSessionId.trim() !== ''
           ? p.boundSessionId.trim()
@@ -109,21 +116,20 @@ function loadInitialWorkspace(): {
 
       const restoredAgentKind: PaneAgentKind = hasBoundSession
         ? savedProvider!
-        : p.agentKind === 'claude' || p.agentKind === 'codex'
+        : isProviderId(p.agentKind)
           ? p.agentKind
           : 'shell'
 
       const restoredLaunchKind: PtyLaunchKind = hasBoundSession
-        ? savedProvider === 'claude'
-          ? 'claude'
-          : 'codex'
-        : p.launchKind === 'claude' || p.launchKind === 'codex' || p.launchKind === 'shell'
+        ? providerToLaunchKind(savedProvider!)
+        : p.launchKind === 'claude' ||
+            p.launchKind === 'codex' ||
+            p.launchKind === 'gemini' ||
+            p.launchKind === 'shell'
           ? p.launchKind
-          : restoredAgentKind === 'claude'
-            ? 'claude'
-            : restoredAgentKind === 'codex'
-              ? 'codex'
-              : 'shell'
+          : restoredAgentKind !== 'shell'
+            ? providerToLaunchKind(restoredAgentKind)
+            : 'shell'
 
       // 下次启动时自动恢复上次的分屏布局、目录、任务命名，并直接 resume 已绑定的 Claude / Codex 会话
       panes[p.id] = {
@@ -425,7 +431,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         session.title && session.titleSource !== 'dir' ? session.title : null
       const paneId = createPane({
         cwd: session.projectDir ?? effectiveDefaultDirRef.current,
-        launchKind: session.providerId === 'claude' ? 'claude' : 'codex',
+        launchKind: providerToLaunchKind(session.providerId),
         customTitle: inheritedTitle,
         boundSessionId: session.sessionId,
         boundProviderId: session.providerId,

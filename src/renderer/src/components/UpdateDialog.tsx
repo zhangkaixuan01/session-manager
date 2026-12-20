@@ -198,8 +198,8 @@ export function UpdateDialog({
               <span>安装包已下载并通过 SHA-256 校验，检测到仍有运行中的终端命令</span>
             </div>
             <p className="leading-relaxed text-[var(--sm-fg-subtle)]">
-              立即重启更新将结束当前运行的子进程；您的分屏布局、目录及已绑定的 Claude / Codex
-              会话快照将自动保存并在新版打开后继续恢复。
+              立即重启更新将结束当前运行的子进程；您的分屏布局、目录及已绑定的 Claude / Codex /
+              Gemini 会话快照将自动保存并在新版打开后继续恢复。
             </p>
           </div>
         )}

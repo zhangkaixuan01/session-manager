@@ -40,8 +40,9 @@ export const api = {
   searchSessionContents: (query: string) =>
     invoke<Record<string, string>>('search_session_contents', { query }),
 
-  convertSession: (args: FileArgs & { sessionId: string; title?: string }) =>
-    invoke<ConvertResult>('convert_session', { args }),
+  convertSession: (
+    args: FileArgs & { sessionId: string; targetProvider?: ProviderId; title?: string }
+  ) => invoke<ConvertResult>('convert_session', { args }),
 
   pickDirectory: (initialDir?: string | null) =>
     invoke<string | null>('pick_directory', { initialDir: initialDir ?? null }),

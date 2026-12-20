@@ -140,6 +140,11 @@ pub fn candidate(provider: Provider, s: &str) -> Option<String> {
                 return None;
             }
         }
+        Provider::Gemini => {
+            if crate::gemini::is_internal_gemini_context(s) {
+                return None;
+            }
+        }
     }
     Some(s.into())
 }
@@ -348,6 +353,129 @@ pub fn live_codex(roots: &Roots) -> HashSet<String> {
     result
 }
 
+fn is_gemini_cli_process(name_lower: &str, cmd_lower: &str) -> bool {
+    if matches!(name_lower, "gemini" | "gemini.exe" | "gemini.cmd") {
+        return !cmd_lower.contains("gemini-api");
+    }
+    (cmd_lower.contains("@google/gemini-cli")
+        || cmd_lower.contains("@google\\gemini-cli")
+        || cmd_lower.contains("gemini-cli/bundle")
+        || cmd_lower.contains("gemini-cli\\bundle")
+        || cmd_lower.contains("/bin/gemini")
+        || cmd_lower.contains("\\npm\\node_modules\\@google\\gemini-cli"))
+        && !cmd_lower.contains("gemini-api")
+}
+
+pub fn live_gemini(roots: &Roots) -> HashSet<String> {
+    let mut result = HashSet::new();
+    let mut system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
+    );
+    let candidate_pids: Vec<sysinfo::Pid> = system
+        .processes()
+        .iter()
+        .filter_map(|(pid, proc_info)| {
+            let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
+            (name.contains("gemini") || name.contains("node") || name.contains("bun"))
+                .then_some(*pid)
+        })
+        .collect();
+    if candidate_pids.is_empty() {
+        return result;
+    }
+
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&candidate_pids),
+        false,
+        sysinfo::ProcessRefreshKind::nothing()
+            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+
+    let mut unflagged_cwds: HashSet<String> = HashSet::new();
+    let mut has_unflagged = false;
+
+    for pid in &candidate_pids {
+        let Some(process) = system.process(*pid) else {
+            continue;
+        };
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        let cmd_joined = process
+            .cmd()
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let cmd_lower = cmd_joined.to_ascii_lowercase();
+        if is_gemini_cli_process(&name, &cmd_lower) {
+            let mut found_uuid = false;
+            for m in UUID_RE.find_iter(&cmd_joined) {
+                result.insert(m.as_str().to_lowercase());
+                found_uuid = true;
+            }
+            if !found_uuid {
+                has_unflagged = true;
+                if let Some(cwd) = process.cwd() {
+                    let key = storage::normalize_dir_key(&cwd.to_string_lossy());
+                    if !key.is_empty() {
+                        unflagged_cwds.insert(key);
+                    }
+                }
+            }
+        }
+    }
+
+    if has_unflagged {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut resolver = crate::gemini::ProjectResolver::load(roots);
+        let mut newest_by_cwd: HashMap<String, (i64, String)> = HashMap::new();
+        let mut newest_very_recent: Option<(i64, String)> = None;
+
+        for p in crate::gemini::chat_files(&roots.gemini.join("tmp")) {
+            let Some(mod_ms) = mtime(&p) else {
+                continue;
+            };
+            if now_ms.saturating_sub(mod_ms) > 5 * 60 * 1000 {
+                continue;
+            }
+            let Ok(Some(conv)) = crate::gemini::load_conversation(&p) else {
+                continue;
+            };
+            let sid_lower = conv.session_id.to_lowercase();
+            if result.contains(&sid_lower) {
+                continue;
+            }
+            let resolved_dir =
+                resolver.resolve_for_file(&p, conv.cwd.as_deref(), conv.project_hash.as_deref());
+            let file_cwd_key =
+                storage::normalize_dir_key(resolved_dir.as_deref().unwrap_or_default());
+            if !file_cwd_key.is_empty() && unflagged_cwds.contains(&file_cwd_key) {
+                if newest_by_cwd
+                    .get(&file_cwd_key)
+                    .is_none_or(|(prev_ts, _)| mod_ms > *prev_ts)
+                {
+                    newest_by_cwd.insert(file_cwd_key, (mod_ms, sid_lower));
+                }
+            } else if unflagged_cwds.is_empty()
+                && now_ms.saturating_sub(mod_ms) <= 45_000
+                && newest_very_recent
+                    .as_ref()
+                    .is_none_or(|(prev_ts, _)| mod_ms > *prev_ts)
+            {
+                newest_very_recent = Some((mod_ms, sid_lower));
+            }
+        }
+        for (_, sid) in newest_by_cwd.into_values() {
+            result.insert(sid);
+        }
+        if let Some((_, sid)) = newest_very_recent {
+            result.insert(sid);
+        }
+    }
+
+    result
+}
+
 const DISK_CACHE_VERSION: u32 = 1;
 type StampNanos = Option<(u64, u32)>;
 
@@ -455,6 +583,18 @@ impl Cache {
     pub fn invalidate_codex_titles(&mut self) {
         self.codex_titles.invalidate();
     }
+
+    pub fn cached_project_dirs(&self) -> Vec<String> {
+        let mut set = HashSet::new();
+        for (_, _, sess) in self.entries.values() {
+            if let Some(dir) = sess.as_ref().and_then(|s| s.project_dir.as_deref()) {
+                if !dir.trim().is_empty() {
+                    set.insert(dir.to_owned());
+                }
+            }
+        }
+        set.into_iter().collect()
+    }
 }
 
 pub fn scan(
@@ -463,30 +603,46 @@ pub fn scan(
     cache: &mut Cache,
     overrides: &HashMap<String, (String, bool)>,
 ) -> Vec<Session> {
+    scan_with_known_dirs(roots, provider, cache, overrides, &[])
+}
+
+pub fn scan_with_known_dirs(
+    roots: &Roots,
+    provider: Provider,
+    cache: &mut Cache,
+    overrides: &HashMap<String, (String, bool)>,
+    known_dirs: &[String],
+) -> Vec<Session> {
     let titles = if provider == Provider::Codex {
         db::titles_cached(roots, &mut cache.codex_titles)
     } else {
         HashMap::new()
     };
-    let running = if provider == Provider::Claude {
-        live(roots)
-    } else {
-        live_codex(roots)
+    let running = match provider {
+        Provider::Claude => live(roots),
+        Provider::Codex => live_codex(roots),
+        Provider::Gemini => live_gemini(roots),
     };
-    let paths: Vec<_> = roots
-        .session_roots(provider)
-        .iter()
-        .flat_map(|r| storage::files(r))
-        .filter(|p| {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if provider == Provider::Claude {
-                name.ends_with(".jsonl") && !name.starts_with("agent-") && name != "journal.jsonl"
-            } else {
-                name.ends_with(".jsonl")
-                    || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
-            }
-        })
-        .collect();
+    let paths: Vec<_> = if provider == Provider::Gemini {
+        crate::gemini::chat_files(&roots.gemini.join("tmp"))
+    } else {
+        roots
+            .session_roots(provider)
+            .iter()
+            .flat_map(|r| storage::files(r))
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if provider == Provider::Claude {
+                    name.ends_with(".jsonl")
+                        && !name.starts_with("agent-")
+                        && name != "journal.jsonl"
+                } else {
+                    name.ends_with(".jsonl")
+                        || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
+                }
+            })
+            .collect()
+    };
     let seen_roots = roots.session_roots(provider);
     let seen_paths: HashSet<PathBuf> = paths.iter().cloned().collect();
     let before_len = cache.entries.len();
@@ -496,6 +652,12 @@ pub fn scan(
     if cache.entries.len() != before_len {
         cache.dirty = true;
     }
+
+    let mut gemini_resolver = (provider == Provider::Gemini).then(|| {
+        let mut r = crate::gemini::ProjectResolver::load(roots);
+        r.seed_known_dirs(known_dirs.iter().map(String::as_str));
+        r
+    });
 
     let mut result = Vec::new();
     for path in paths {
@@ -508,9 +670,37 @@ pub fn scan(
             .get(&path)
             .filter(|e| e.0 == key.0 && e.1 == key.1);
         let meta = if let Some(e) = cached {
-            e.2.clone()
+            let mut cached_sess = e.2.clone();
+            if let (Some(ref mut s), Some(ref mut resolver)) =
+                (&mut cached_sess, &mut gemini_resolver)
+            {
+                if s.project_dir.is_none() {
+                    if let Some(healed_dir) = resolver.resolve_for_file(&path, None, None) {
+                        if s.title_source == "dir" && s.title.is_none() {
+                            let dir_base = healed_dir
+                                .trim_end_matches(['/', '\\'])
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(&healed_dir)
+                                .to_owned();
+                            s.title = Some(storage::truncate(&dir_base, 160));
+                        }
+                        s.project_dir = Some(healed_dir);
+                        cache
+                            .entries
+                            .insert(path.clone(), (key.0, key.1, Some(s.clone())));
+                        cache.dirty = true;
+                    }
+                }
+            }
+            cached_sess
         } else {
-            match scan_file(&path, provider) {
+            let scanned = if let Some(ref mut resolver) = gemini_resolver {
+                crate::gemini::scan_file(&path, resolver)
+            } else {
+                scan_file(&path, provider)
+            };
+            match scanned {
                 Ok(s) => {
                     cache
                         .entries
@@ -536,6 +726,26 @@ pub fn scan(
             }
             result.push(session);
         }
+    }
+
+    // Deduplicate Gemini sessions by session_id when both legacy `.json` and migrated `.jsonl` exist with distinct timestamps
+    if provider == Provider::Gemini && result.len() > 1 {
+        let mut by_id: HashMap<String, Session> = HashMap::with_capacity(result.len());
+        for sess in result {
+            if let Some(existing) = by_id.get(&sess.session_id) {
+                let sess_jsonl = sess.source_path.ends_with(".jsonl");
+                let exist_jsonl = existing.source_path.ends_with(".jsonl");
+                let replace = (sess_jsonl && !exist_jsonl)
+                    || (sess_jsonl == exist_jsonl
+                        && sess.last_active_at.unwrap_or(0) > existing.last_active_at.unwrap_or(0));
+                if replace {
+                    by_id.insert(sess.session_id.clone(), sess);
+                }
+            } else {
+                by_id.insert(sess.session_id.clone(), sess);
+            }
+        }
+        result = by_id.into_values().collect();
     }
     result.sort_by(|a, b| {
         b.running
@@ -723,6 +933,9 @@ fn truncate_utf8(s: &mut String, max_bytes: usize) {
 }
 
 pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
+    if provider == Provider::Gemini {
+        return crate::gemini::preview(path);
+    }
     use std::io::{BufRead, Read};
     const MAX_PREVIEW_MESSAGES: usize = 500;
     const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
@@ -894,6 +1107,11 @@ pub fn resolve_saved_title(
             .map(|t| storage::truncate(t, 160))
             .filter(|s| !s.is_empty());
     }
+    if provider == Provider::Gemini {
+        let mut resolver = crate::gemini::ProjectResolver::load(roots);
+        let s = crate::gemini::scan_file(path, &mut resolver).ok()??;
+        return (s.title_source == "custom").then_some(s.title).flatten();
+    }
     let Ok(meta) = scan_file(path, Provider::Claude) else {
         return None;
     };
@@ -1053,6 +1271,74 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
                     }
                     break;
                 }
+            }
+        }
+    }
+
+    // Stream-search Gemini CLI `.jsonl` & `.json` conversations (4 KiB line buffer pre-filter + full delta resolution)
+    let mut gemini_paths = crate::gemini::chat_files(&roots.gemini.join("tmp"));
+    gemini_paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
+    for path in gemini_paths {
+        if hits.len() >= MAX_MATCHED_SESSIONS || SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen
+        {
+            return hits;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_SEARCH_FILE_BYTES {
+            continue;
+        }
+        let Ok(mut reader) = storage::reader(&path) else {
+            continue;
+        };
+        let mut consumed = 0usize;
+        let mut may_match = false;
+        let mut line = String::with_capacity(4096);
+        loop {
+            line.clear();
+            if line.capacity() > 64 * 1024 {
+                line.shrink_to(4096);
+            }
+            let Ok(n) = reader
+                .by_ref()
+                .take(2 * 1024 * 1024 + 1)
+                .read_line(&mut line)
+            else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            consumed += n;
+            if consumed > MAX_SEARCH_FILE_BYTES as usize || n > 2 * 1024 * 1024 {
+                break;
+            }
+            if line.to_lowercase().contains(&q_lower)
+                || (!q_lower.is_ascii() && line.contains("\\u"))
+            {
+                may_match = true;
+                break;
+            }
+        }
+        if !may_match {
+            continue;
+        }
+        let Ok(Some(conv)) = crate::gemini::load_conversation(&path) else {
+            continue;
+        };
+        for m in &conv.messages {
+            if m.role != "user" && m.role != "gemini" {
+                continue;
+            }
+            if crate::gemini::is_internal_gemini_context(&m.text)
+                || crate::gemini::is_internal_gemini_slash_cmd(&m.role, &m.text)
+            {
+                continue;
+            }
+            if let Some(snippet) = extract_match_snippet(&m.text, &q_lower) {
+                hits.insert(conv.session_id.to_lowercase(), snippet);
+                break;
             }
         }
     }

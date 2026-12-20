@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Compass,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react'
 import type {
   BoundSessionLiveState,
+  ProviderAvailability,
   ProviderId,
   PtyLaunchKind,
   SessionMeta
@@ -35,9 +37,13 @@ import type {
 import {
   baseName,
   cleanSummaryText,
+  conversionTargetsFor,
   filterSessions,
   formatCompactTime,
-  groupByProject
+  groupByProject,
+  providerDotClass,
+  providerLabel,
+  providerShortLabel
 } from '../utils'
 
 export type ProviderFilter = 'all' | ProviderId
@@ -65,7 +71,7 @@ export interface DrawerSessionActions {
   onPreview: (s: SessionMeta) => void
   onPrefetchPreview?: (s: SessionMeta) => void
   onOpenTerminal: (s: SessionMeta) => void
-  onConvertToSplit: (s: SessionMeta) => void
+  onConvertToSplit: (s: SessionMeta, targetProvider: ProviderId) => void
   onRename: (s: SessionMeta) => void
   onDelete: (s: SessionMeta) => void
   onStartPointerDrag: (s: SessionMeta, e: React.PointerEvent) => void
@@ -78,6 +84,7 @@ export const SessionDrawer = memo(function SessionDrawer({
   onToggleCollapse,
   allSessions,
   counts,
+  availability,
   loading,
   refreshing,
   onRefresh,
@@ -111,7 +118,8 @@ export const SessionDrawer = memo(function SessionDrawer({
   collapsed: boolean
   onToggleCollapse: () => void
   allSessions: SessionMeta[]
-  counts: { all: number; claude: number; codex: number }
+  counts: { all: number; claude: number; codex: number; gemini: number }
+  availability: ProviderAvailability
   loading: boolean
   refreshing: boolean
   onRefresh: () => void
@@ -162,6 +170,14 @@ export const SessionDrawer = memo(function SessionDrawer({
   const newGroupRef = useRef<HTMLDivElement | null>(null)
 
   const mod = isMac ? '⌘' : 'Ctrl+'
+  const newMenuEstHeight =
+    118 +
+    ((availability.installed.claude ? 2 : 0) +
+      (availability.installed.codex ? 1 : 0) +
+      (availability.installed.gemini ? 1 : 0)) *
+      30
+  const allThreeProvidersVisible =
+    availability.visible.claude && availability.visible.codex && availability.visible.gemini
 
   useEffect(() => {
     if (!rowMenu && !newMenuPos && !dirMenuPos) return
@@ -272,30 +288,46 @@ export const SessionDrawer = memo(function SessionDrawer({
                 onCreateTerminal('shell')
               }}
             />
-            <DrawerMenuRow
-              icon={<Sparkles className="h-3.5 w-3.5 text-[#c66a4b]" />}
-              label="新建 Claude Code"
-              onClick={() => {
-                setNewMenuPos(null)
-                onCreateTerminal('claude')
-              }}
-            />
-            <DrawerMenuRow
-              icon={<GitBranch className="h-3.5 w-3.5 text-[#c66a4b]" />}
-              label="新建 Claude (-w Worktree)"
-              onClick={() => {
-                setNewMenuPos(null)
-                onCreateTerminal('claude-worktree')
-              }}
-            />
-            <DrawerMenuRow
-              icon={<Terminal className="h-3.5 w-3.5 text-[#1d8f6e]" />}
-              label="新建 Codex"
-              onClick={() => {
-                setNewMenuPos(null)
-                onCreateTerminal('codex')
-              }}
-            />
+            {availability.installed.claude && (
+              <>
+                <DrawerMenuRow
+                  icon={<Sparkles className="h-3.5 w-3.5 text-[#c66a4b]" />}
+                  label="新建 Claude Code"
+                  onClick={() => {
+                    setNewMenuPos(null)
+                    onCreateTerminal('claude')
+                  }}
+                />
+                <DrawerMenuRow
+                  icon={<GitBranch className="h-3.5 w-3.5 text-[#c66a4b]" />}
+                  label="新建 Claude (-w Worktree)"
+                  onClick={() => {
+                    setNewMenuPos(null)
+                    onCreateTerminal('claude-worktree')
+                  }}
+                />
+              </>
+            )}
+            {availability.installed.codex && (
+              <DrawerMenuRow
+                icon={<Terminal className="h-3.5 w-3.5 text-[#1d8f6e]" />}
+                label="新建 Codex"
+                onClick={() => {
+                  setNewMenuPos(null)
+                  onCreateTerminal('codex')
+                }}
+              />
+            )}
+            {availability.installed.gemini && (
+              <DrawerMenuRow
+                icon={<Compass className="h-3.5 w-3.5 text-[#3b82f6]" />}
+                label="新建 Gemini CLI"
+                onClick={() => {
+                  setNewMenuPos(null)
+                  onCreateTerminal('gemini')
+                }}
+              />
+            )}
             <div className="my-1 border-t border-[var(--sm-border)]" />
             <DrawerMenuRow
               icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
@@ -374,60 +406,69 @@ export const SessionDrawer = memo(function SessionDrawer({
         )
       : null
 
-  const renderRowDropdown = () =>
-    rowMenu
-      ? createPortal(
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            style={{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }}
-            className="fixed z-50 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
-          >
-            <DrawerMenuRow
-              icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
-              label={`转为 ${rowMenu.session.providerId === 'claude' ? 'Codex' : 'Claude'} 打开`}
-              onClick={() => {
-                const target = rowMenu.session
-                setRowMenu(null)
-                actions.onConvertToSplit(target)
-              }}
-            />
-            <DrawerMenuRow
-              icon={<Pencil className="h-3.5 w-3.5" />}
-              label="重命名"
-              onClick={() => {
-                const target = rowMenu.session
-                setRowMenu(null)
-                actions.onRename(target)
-              }}
-            />
-            <div className="my-1 border-t border-[var(--sm-border)]" />
-            <DrawerMenuRow
-              danger
-              icon={<Trash2 className="h-3.5 w-3.5" />}
-              label="删除"
-              onClick={() => {
-                const target = rowMenu.session
-                setRowMenu(null)
-                actions.onDelete(target)
-              }}
-            />
-          </div>,
-          document.body
-        )
-      : null
+  const renderRowDropdown = () => {
+    if (!rowMenu) return null
+    const convertTargets = conversionTargetsFor(rowMenu.session.providerId, availability)
+    return createPortal(
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        style={{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }}
+        className="fixed z-50 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+      >
+        {convertTargets.map((tp) => (
+          <DrawerMenuRow
+            key={tp}
+            icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+            label={`转为 ${providerShortLabel(tp)} 打开`}
+            onClick={() => {
+              const target = rowMenu.session
+              setRowMenu(null)
+              actions.onConvertToSplit(target, tp)
+            }}
+          />
+        ))}
+        <DrawerMenuRow
+          icon={<Pencil className="h-3.5 w-3.5" />}
+          label="重命名"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onRename(target)
+          }}
+        />
+        <div className="my-1 border-t border-[var(--sm-border)]" />
+        <DrawerMenuRow
+          danger
+          icon={<Trash2 className="h-3.5 w-3.5" />}
+          label="删除"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onDelete(target)
+          }}
+        />
+      </div>,
+      document.body
+    )
+  }
 
   const toggleRowMenu = useCallback(
-    (rowKey: string, session: SessionMeta, anchorRect: { left: number; right: number; top: number; bottom: number }) => {
+    (
+      rowKey: string,
+      session: SessionMeta,
+      anchorRect: { left: number; right: number; top: number; bottom: number }
+    ) => {
       setDirMenuPos(null)
       setNewMenuPos(null)
       setRowMenu((curr) => {
         if (curr?.key === rowKey) return null
-        const pos = clampMenuCoords(anchorRect, 176, 124, false)
+        const targetCount = conversionTargetsFor(session.providerId, availability).length
+        const pos = clampMenuCoords(anchorRect, 176, 96 + targetCount * 30, false)
         return { key: rowKey, session, x: pos.x, y: pos.y }
       })
     },
-    []
+    [availability]
   )
 
   // 折叠态：40px 极简垂直窄轨，不占用右侧终端任何顶部高度
@@ -446,7 +487,9 @@ export const SessionDrawer = memo(function SessionDrawer({
               onContextMenu={(e) => {
                 e.preventDefault()
                 const box = e.currentTarget.getBoundingClientRect()
-                setNewMenuPos((curr) => (curr ? null : clampMenuCoords(box, 208, 220, true)))
+                setNewMenuPos((curr) =>
+                  curr ? null : clampMenuCoords(box, 208, newMenuEstHeight, true)
+                )
               }}
             >
               <Plus className="h-4 w-4" strokeWidth={1.85} />
@@ -585,7 +628,7 @@ export const SessionDrawer = memo(function SessionDrawer({
                   if (curr) return null
                   const box = newGroupRef.current?.getBoundingClientRect()
                   if (!box) return { x: 8, y: 38 }
-                  return clampMenuCoords(box, 208, 220, false)
+                  return clampMenuCoords(box, 208, newMenuEstHeight, false)
                 })
               }}
               className="inline-flex h-[24px] items-center rounded-r-md border border-l-0 border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
@@ -638,25 +681,41 @@ export const SessionDrawer = memo(function SessionDrawer({
         </div>
 
         <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-0.5 text-[11.5px]">
+          <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-[11.5px]">
             <FilterTab
               active={providerFilter === 'all'}
+              compact={allThreeProvidersVisible}
               label="全部"
               count={counts.all}
               onClick={() => onProviderFilterChange('all')}
             />
-            <FilterTab
-              active={providerFilter === 'claude'}
-              label="Claude"
-              count={counts.claude}
-              onClick={() => onProviderFilterChange('claude')}
-            />
-            <FilterTab
-              active={providerFilter === 'codex'}
-              label="Codex"
-              count={counts.codex}
-              onClick={() => onProviderFilterChange('codex')}
-            />
+            {availability.visible.claude && (
+              <FilterTab
+                active={providerFilter === 'claude'}
+                compact={allThreeProvidersVisible}
+                label="Claude"
+                count={counts.claude}
+                onClick={() => onProviderFilterChange('claude')}
+              />
+            )}
+            {availability.visible.codex && (
+              <FilterTab
+                active={providerFilter === 'codex'}
+                compact={allThreeProvidersVisible}
+                label="Codex"
+                count={counts.codex}
+                onClick={() => onProviderFilterChange('codex')}
+              />
+            )}
+            {availability.visible.gemini && (
+              <FilterTab
+                active={providerFilter === 'gemini'}
+                compact={allThreeProvidersVisible}
+                label="Gemini"
+                count={counts.gemini}
+                onClick={() => onProviderFilterChange('gemini')}
+              />
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -860,11 +919,13 @@ function RailBtn({
 
 function FilterTab({
   active,
+  compact,
   label,
   count,
   onClick
 }: {
   active: boolean
+  compact?: boolean
   label: string
   count: number
   onClick: () => void
@@ -873,7 +934,9 @@ function FilterTab({
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+      className={`inline-flex items-center gap-1 rounded py-0.5 transition-colors ${
+        compact ? 'px-1.5' : 'px-2'
+      } ${
         active
           ? 'bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs ring-1 ring-[var(--sm-border)]'
           : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]'
@@ -912,7 +975,6 @@ const SessionCardRow = memo(function SessionCardRow({
   ) => void
   actions: DrawerSessionActions
 }) {
-  const isClaude = session.providerId === 'claude'
   const isWorking = boundLiveState?.status === 'working' || (session.running && !boundLiveState)
   const live = session.running || isOpenInTerminal
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -981,10 +1043,10 @@ const SessionCardRow = memo(function SessionCardRow({
       {/* 第 1 行：固定 20px 行高 + 右侧固定 44px 叠层切换（仅切换 opacity，0 布局重排、彻底杜绝悬停上下抖动） */}
       <div className="flex h-[20px] items-center gap-1.5">
         <span
-          title={`${isClaude ? 'Claude Code' : 'Codex'}${isWorking ? '（运行中）' : live ? '（已打开）' : ''}`}
-          className={`h-[6px] w-[6px] shrink-0 rounded-full ${
-            isClaude ? 'bg-[#c66a4b]' : 'bg-[#1d8f6e]'
-          } ${isWorking ? 'animate-pulse opacity-100' : live ? 'opacity-100' : 'opacity-65'}`}
+          title={`${providerLabel(session.providerId)}${isWorking ? '（运行中）' : live ? '（已打开）' : ''}`}
+          className={`h-[6px] w-[6px] shrink-0 rounded-full ${providerDotClass(
+            session.providerId
+          )} ${isWorking ? 'animate-pulse opacity-100' : live ? 'opacity-100' : 'opacity-65'}`}
         />
         <span
           className="min-w-0 flex-1 truncate text-[12.5px] leading-[20px] font-medium tracking-[-0.01em] text-[var(--sm-fg)]"

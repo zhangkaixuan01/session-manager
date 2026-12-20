@@ -4,9 +4,9 @@
 
 # Session Manager
 
-**内置分屏终端的 Claude Code 与 Codex 本地会话工作台**
+**内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台**
 
-内置终端分屏 · 同项目自动归组 · 多开注意力雷达 · 双端会话互转 · 全文秒搜 · 重启自动续接
+内置终端分屏 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 全文秒搜 · 重启自动续接
 
 [![Release](https://img.shields.io/github/v/release/zhangkaixuan01/session-manager)](https://github.com/zhangkaixuan01/session-manager/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -18,30 +18,31 @@
 
 ## 功能
 
-直接读取本机 Claude Code 与 Codex 的会话存档，并在内置分屏终端中一站式运行、续接与接力多任务对话。
+直接读取本机 **Claude Code**、**Codex** 与 **Google Gemini CLI** 的会话存档，并在内置分屏终端中一站式运行、续接与跨引擎接力多任务对话；自动识别本机已安装的 CLI 与现有历史记录，单修、双修或三修用户均自动呈现零冗余界面。
 
 - 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组
-- 🔔 **多开并发注意力雷达**：智能识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`），侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
-- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与双引擎并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
-- ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 CLI 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
-- 🔁 **Claude Code ⇄ Codex 会话互转**：一键将历史会话或当前终端会话转换为另一引擎格式，并直接在旁侧分屏启动接力
+- 🧩 **三引擎全对称按需自适应**：亚毫秒级无感探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
+- 🔔 **多开并发注意力雷达**：智能识别后台终端（含 Claude / Codex / Gemini CLI 原生状态信号）是停在交互审批（`待确认`）还是执行完毕（`已完成`），侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
+- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
+- ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 Claude / Codex / Gemini 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
+- 🔁 **Claude Code ⇄ Codex ⇄ Gemini CLI 三端会话互转**：一键将历史会话或当前终端会话转换为任意另一已安装引擎的原生格式，并直接在旁侧分屏启动接力
 - 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并填入安全转义路径；支持从系统文件管理器直接拖入文件插入路径
-- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底与鲜明人机气泡区分
+- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` / `.json` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底与鲜明人机气泡区分
 - 🛡 **智能防误关、安全清理与一键校验升级**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删；启动静默检测新版本并支持 SHA-256 强制校验的一键应用内升级
 
 支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动置顶，列表定期刷新最新状态。
 
 ## 下载安装
 
-当前版本 **v0.3.2**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.4.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.3.2-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/session-manager-0.3.2-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.3.2.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/session-manager-portable-0.3.2.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.3.2_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/Session.Manager_0.3.2_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.4.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/session-manager-0.4.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.4.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/session-manager-portable-0.4.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.4.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/Session.Manager_0.4.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.3.2/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -49,9 +50,9 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ## 使用
 
-1. **浏览与预览**：左侧会话栏支持按 **全部 / Claude / Codex** 过滤，或切换「按项目目录分组 / 最近活跃时间流」。单击会话可展开对话预览（支持 `↑` / `↓` 键连续切换预览）。
+1. **浏览与预览**：左侧会话栏按本机可见引擎自动展示 **全部 / Claude / Codex / Gemini** 过滤标签，并支持切换「按项目目录分组 / 最近活跃时间流」。单击会话可展开对话预览（支持 `↑` / `↓` 键连续切换预览）。
 2. **恢复与分屏开启**：**双击会话行**（或点击行上的 `▶`）即可在内置终端中恢复该会话；也可以直接**按住会话行拖拽**到右侧终端舞台的上/下/左/右边缘自选方位分屏打开。
-3. **新建终端与目录切换**：点击左上角 `+ 新建` 右侧紧邻的目录胶囊可切换默认启动目录；点击 `+ 新建` 打开原生终端，或通过 `▾` 下拉菜单直接新建 **Claude Code**（含 `-w` Worktree 隔离模式）与 **Codex** 会话。
+3. **新建终端与目录切换**：点击左上角 `+ 新建` 紧邻的目录胶囊可切换默认启动目录；点击 `+ 新建` 打开原生终端，或通过 `▾` 下拉菜单按本机已安装环境直接新建 **Claude Code**（含 `-w` Worktree 隔离模式）、**Codex** 与 **Gemini CLI** 会话。
 4. **任务命名与分屏拖拽重排**：点击任意终端窗格顶部的标题（或按 `F2`）即可随时为该窗格任务命名，窄分屏下操作按钮会自动收纳进 `···` 菜单以完整保留任务标题；开启多个分屏时，**按住任意窗格顶栏拖动**至另一窗格中心可原地互换位置，拖至另一窗格上/下/左/右边缘可重新停靠拆分，终端进程与输出全程不断连。
 
 ### 常用快捷键
@@ -73,14 +74,14 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 会话互转
 
-在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Codex/Claude 打开**，应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude` 或 `⟲自Codex` 标记），并直接在右侧新建分屏终端启动接力，原会话保持不变。
+在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Claude / Codex / Gemini 打开**（自动列出本机已安装的目标引擎），应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude`、`⟲自Codex` 或 `⟲自Gemini` 标记），并直接在右侧新建分屏终端启动接力，原会话保持不变。
 
 转换用于延续文本对话和工具历史，存在以下限制：
 
-- `thinking` / `reasoning` 不迁移，图片和其他非文本内容可能无法保留。
+- `thinking` / `reasoning` / `thought` 不迁移，图片和其他非文本内容可能无法保留。
 - 工具调用作为历史记录保留，不会重新执行；缺失或无法匹配的结果会补齐占位说明并提示。
 - 系统提示和环境上下文由目标 CLI 重建；超过 64 MiB 读取上限或单行超过 8 MiB 时会停止转换，不生成不完整副本。
-- 两个 CLI 的内部会话格式可能随版本演进变化；恢复后建议快速核对上下文是否符合预期。
+- 各 CLI 的内部会话格式可能随版本演进变化；恢复后建议快速核对上下文是否符合预期。
 
 ### 检查与一键更新
 
@@ -98,18 +99,19 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 |---|---|---|
 | Claude Code | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` 环境变量 |
 | Codex | `~/.codex/sessions`、`~/.codex/archived_sessions` | `CODEX_HOME` 环境变量 |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats` | `GEMINI_CLI_HOME` 环境变量 |
 
-自定义环境变量需在启动应用前设置，并由应用进程继承。原生支持读取 Codex 的 `.jsonl.zst` 压缩存档。
+自定义环境变量需在启动应用前设置，并由应用进程继承。原生支持读取 Codex 的 `.jsonl.zst` 压缩存档，以及 Gemini CLI 新版增量 `.jsonl`（含 `$patch` / `$rewindTo` / `$set`）与旧版单文件 `.json` 会话。
 
-重命名会更新本地标题记录；转换会新建会话并写入目标 CLI 的索引与数据库。Codex 数据库位置支持默认目录、`CODEX_SQLITE_HOME` 和 `config.toml` 的 `sqlite_home`。删除通过系统回收站处理，也会一并移动关联目录或同名压缩存档。
+重命名会更新本地标题记录（Claude 追加 `custom-title`、Gemini 追加 `$set.summary`、Codex 更新索引与 SQLite 数据库）；转换会新建会话并写入目标 CLI 的索引、数据库或 `projects.json` 目录注册表。Codex 数据库位置支持默认目录、`CODEX_SQLITE_HOME` 和 `config.toml` 的 `sqlite_home`。删除通过系统回收站处理，也会一并移动关联目录、同名压缩存档或迁移前的旧版 `.json` 兄弟文件。
 
 ## 常见问题
 
-**没有发现会话？** 先确认本机已有 CLI 会话存档；如使用自定义目录，检查应用是否继承了对应环境变量，再点击刷新按钮。
+**没有发现会话或新建菜单未显示某个 CLI？** 应用会自动按本机已安装的 CLI 与现有历史存档自适应显示。如刚在终端安装新 CLI，点击左侧刷新按钮即可自动识别；如使用自定义目录，检查应用是否继承了对应环境变量。
 
 **改名后外部 CLI 还显示旧标题？** 重新打开 CLI 的会话列表即可刷新。若提示 Codex 数据库暂时占用未写入，关闭占用进程后在本应用中刷新列表会自动补写。
 
-**转换后无法恢复？** 先查看界面右上角转换提示，确认本机已安装并登录目标 CLI（`claude` / `codex` 在终端 `PATH` 中可直接调用）。若仍失败，请提交 CLI 版本、转换方向和报错信息到 [Issues](https://github.com/zhangkaixuan01/session-manager/issues)。
+**转换后无法恢复？** 先查看界面下方转换提示，确认本机已安装并登录目标 CLI（`claude` / `codex` / `gemini` 在终端 `PATH` 中可直接调用）。若仍失败，请提交 CLI 版本、转换方向和报错信息到 [Issues](https://github.com/zhangkaixuan01/session-manager/issues)。
 
 ## 本地开发
 

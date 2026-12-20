@@ -1,5 +1,6 @@
 pub mod convert;
 pub mod db;
+pub mod gemini;
 pub mod model;
 pub mod pty;
 pub mod sessions;
@@ -26,6 +27,7 @@ pub struct Backend {
     pub roots: storage::Roots,
     claude_cache: Mutex<sessions::Cache>,
     codex_cache: Mutex<sessions::Cache>,
+    gemini_cache: Mutex<sessions::Cache>,
     overrides: Mutex<HashMap<String, (String, bool)>>,
 }
 
@@ -35,6 +37,7 @@ impl Backend {
             roots,
             claude_cache: Mutex::new(Default::default()),
             codex_cache: Mutex::new(Default::default()),
+            gemini_cache: Mutex::new(Default::default()),
             overrides: Mutex::new(HashMap::new()),
         }
     }
@@ -48,6 +51,9 @@ impl Backend {
             codex_cache: Mutex::new(sessions::Cache::with_disk_path(
                 cache_dir.join("codex-scan-cache-v1.json"),
             )),
+            gemini_cache: Mutex::new(sessions::Cache::with_disk_path(
+                cache_dir.join("gemini-scan-cache-v1.json"),
+            )),
             overrides: Mutex::new(HashMap::new()),
         }
     }
@@ -56,7 +62,19 @@ impl Backend {
         match provider {
             Provider::Claude => &self.claude_cache,
             Provider::Codex => &self.codex_cache,
+            Provider::Gemini => &self.gemini_cache,
         }
+    }
+
+    fn known_other_project_dirs(&self) -> Vec<String> {
+        let mut dirs = Vec::new();
+        if let Ok(c) = self.claude_cache.lock() {
+            dirs.extend(c.cached_project_dirs());
+        }
+        if let Ok(c) = self.codex_cache.lock() {
+            dirs.extend(c.cached_project_dirs());
+        }
+        dirs
     }
 
     pub fn list(&self, provider: Provider) -> Vec<Session> {
@@ -83,10 +101,22 @@ impl Backend {
             HashMap::new()
         };
 
+        let known_dirs = if provider == Provider::Gemini {
+            self.known_other_project_dirs()
+        } else {
+            Vec::new()
+        };
+
         let Ok(mut cache) = self.cache_for(provider).lock() else {
             return Vec::new();
         };
-        sessions::scan(&self.roots, provider, &mut cache, &overrides_snapshot)
+        sessions::scan_with_known_dirs(
+            &self.roots,
+            provider,
+            &mut cache,
+            &overrides_snapshot,
+            &known_dirs,
+        )
     }
 
     pub fn rename(&self, args: RenameArgs) -> Result<Value> {
@@ -114,6 +144,19 @@ impl Backend {
                 c.invalidate_path(&path);
                 c.flush_to_disk();
             }
+        } else if args.provider_id == Provider::Gemini {
+            gemini::rename_file(&path, title)?;
+            if sessions::live_gemini(&self.roots).contains(&args.session_id.to_lowercase()) {
+                warnings.push(
+                    "会话正在运行，CLI 后续保存可能覆盖标题；如被覆盖，可结束后再次重命名"
+                        .to_owned(),
+                );
+            }
+            if let Ok(mut c) = self.gemini_cache.lock() {
+                c.invalidate_path(&path);
+                c.flush_to_disk();
+            }
+            updated = true;
         } else {
             storage::append(
                 &self.roots.codex.join("session_index.jsonl"),
@@ -141,46 +184,117 @@ impl Backend {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let is_live = if args.provider_id == Provider::Claude {
-            sessions::live(&self.roots)
-                .into_iter()
-                .any(|id| stem_name == format!("{id}.jsonl"))
+        let gemini_header_sid = if args.provider_id == Provider::Gemini {
+            gemini::read_header_session_id(&path).ok().flatten()
         } else {
-            sessions::live_codex(&self.roots).into_iter().any(|id| {
+            None
+        };
+        let is_live = match args.provider_id {
+            Provider::Claude => sessions::live(&self.roots)
+                .into_iter()
+                .any(|id| stem_name == format!("{id}.jsonl")),
+            Provider::Codex => sessions::live_codex(&self.roots).into_iter().any(|id| {
                 let lower = stem_name.to_lowercase();
                 lower.ends_with(&format!("-{id}.jsonl"))
                     || lower.ends_with(&format!("-{id}.jsonl.zst"))
-            })
+            }),
+            Provider::Gemini => {
+                let live_ids = sessions::live_gemini(&self.roots);
+                gemini_header_sid
+                    .as_deref()
+                    .is_some_and(|sid| live_ids.contains(&sid.to_lowercase()))
+                    || live_ids
+                        .iter()
+                        .any(|id| gemini::filename_matches_session_id(&stem_name, id))
+            }
         };
         if is_live {
             return Err("该会话正在运行中，请先退出对应 CLI 或关闭终端窗格后再删除".into());
         }
 
-        let extra = if args.provider_id == Provider::Claude
-            || path.extension().is_some_and(|x| x == "zst")
-        {
-            path.with_extension("")
-        } else {
-            PathBuf::from(format!("{}.zst", path.display()))
-        };
+        let mut extra_candidates = Vec::new();
+        match args.provider_id {
+            Provider::Claude => extra_candidates.push(path.with_extension("")),
+            Provider::Codex => {
+                if path.extension().is_some_and(|x| x == "zst") {
+                    extra_candidates.push(path.with_extension(""));
+                } else {
+                    extra_candidates.push(PathBuf::from(format!("{}.zst", path.display())));
+                }
+            }
+            Provider::Gemini => {
+                if path.extension().is_some_and(|x| x == "jsonl") {
+                    extra_candidates.push(path.with_extension("json"));
+                } else {
+                    extra_candidates.push(PathBuf::from(format!("{}l", path.display())));
+                }
+                // Also collect any differently-timestamped legacy `.json` / `.jsonl` siblings in `chats/` sharing the same `sessionId`
+                if let (Some(ref target_sid), Some(chats_dir)) = (&gemini_header_sid, path.parent())
+                {
+                    if let Ok(entries) = fs::read_dir(chats_dir) {
+                        for entry in entries.flatten() {
+                            let Ok(ft) = entry.file_type() else {
+                                continue;
+                            };
+                            if ft.is_symlink() || !ft.is_file() {
+                                continue;
+                            }
+                            let sibling = entry.path();
+                            if sibling == path || extra_candidates.contains(&sibling) {
+                                continue;
+                            }
+                            let sib_name = entry.file_name();
+                            let sib_name_str = sib_name.to_string_lossy();
+                            if gemini::filename_matches_session_id(&sib_name_str, target_sid)
+                                && gemini::read_header_session_id(&sibling)
+                                    .ok()
+                                    .flatten()
+                                    .as_deref()
+                                    == Some(target_sid.as_str())
+                            {
+                                extra_candidates.push(sibling);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let mut paths = vec![path.clone()];
-        if extra.exists() {
+        let gemini_tmp_canon = (args.provider_id == Provider::Gemini)
+            .then(|| fs::canonicalize(self.roots.gemini.join("tmp")).ok())
+            .flatten();
+        for extra in extra_candidates {
+            if !extra.exists() {
+                continue;
+            }
             let resolved = fs::canonicalize(&extra).map_err(|e| e.to_string())?;
-            if !self
+            let in_allowed_root = self
                 .roots
                 .session_roots(args.provider_id)
                 .iter()
-                .any(|r| fs::canonicalize(r).is_ok_and(|r| resolved.starts_with(r)))
-            {
+                .any(|r| fs::canonicalize(r).is_ok_and(|r| resolved.starts_with(r)));
+            if !in_allowed_root {
                 return Err("关联文件路径超出允许范围".into());
             }
-            paths.push(extra);
+            if args.provider_id == Provider::Gemini
+                && !gemini_tmp_canon
+                    .as_deref()
+                    .is_some_and(|gt| gemini::is_valid_chat_file_layout(gt, &resolved))
+            {
+                return Err("关联文件路径不是受支持的 Gemini 会话文件".into());
+            }
+            if !paths.contains(&resolved) {
+                paths.push(resolved);
+            }
         }
         // Never fall back to permanent deletion if recycle-bin operations fail.
         trash::delete_all(&paths)
             .map_err(|e| format!("移入回收站失败（部分文件可能已移动），请刷新列表：{e}"))?;
         if let Ok(mut c) = self.cache_for(args.provider_id).lock() {
-            c.invalidate_path(&path);
+            for p in &paths {
+                c.invalidate_path(p);
+            }
             c.flush_to_disk();
         }
         Ok(json!({"ok":true,"extraTrashed":paths.len()-1}))
@@ -347,7 +461,8 @@ async fn search_session_contents(
 async fn convert_session(state: State<'_, Shared>, args: ConvertArgs) -> Result<Value> {
     let backend = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = convert::convert(&backend.roots, &args)?;
+        let known_dirs = backend.known_other_project_dirs();
+        let result = convert::convert_with_known_dirs(&backend.roots, &args, &known_dirs)?;
         if let Ok(mut c) = backend.codex_cache.lock() {
             c.invalidate_codex_titles();
         }
@@ -553,12 +668,101 @@ fn open_web_link(app: tauri::AppHandle, url: String) -> Result<()> {
         .map_err(|e| e.to_string())
 }
 
+/// Pure-Rust (< 0.2ms, zero subprocess) binary installation detector across PATH & standard CLI bins.
+fn detect_installed_providers() -> Value {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".claude").join("local"));
+        dirs.push(home.join(".npm-global").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".volta").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".asdf").join("shims"));
+        dirs.push(home.join(".local").join("share").join("mise").join("shims"));
+        dirs.push(home.join(".local").join("share").join("pnpm"));
+        dirs.push(
+            home.join(".local")
+                .join("share")
+                .join("fnm")
+                .join("aliases")
+                .join("default")
+                .join("bin"),
+        );
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                let ad = PathBuf::from(appdata);
+                dirs.push(ad.join("npm"));
+                dirs.push(ad.join("fnm").join("aliases").join("default"));
+            }
+            if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
+                let la = PathBuf::from(local_appdata);
+                dirs.push(la.join("pnpm"));
+                dirs.push(la.join("fnm").join("aliases").join("default"));
+                dirs.push(la.join("Programs").join("claude"));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            dirs.push(PathBuf::from("/opt/homebrew/bin"));
+            dirs.push(PathBuf::from("/usr/local/bin"));
+            dirs.push(home.join("Library").join("pnpm"));
+            dirs.push(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("fnm")
+                    .join("aliases")
+                    .join("default")
+                    .join("bin"),
+            );
+            let nvm_versions = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = fs::read_dir(&nvm_versions) {
+                for entry in entries.flatten() {
+                    let bin = entry.path().join("bin");
+                    if bin.is_dir() {
+                        dirs.push(bin);
+                    }
+                }
+            }
+        }
+    }
+
+    let has_cli = |cmd: &str| -> bool {
+        #[cfg(target_os = "windows")]
+        const EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1"];
+        #[cfg(not(target_os = "windows"))]
+        const EXTS: &[&str] = &[""];
+
+        dirs.iter().any(|dir| {
+            EXTS.iter().any(|ext| {
+                let candidate = if ext.is_empty() {
+                    dir.join(cmd)
+                } else {
+                    dir.join(format!("{cmd}{ext}"))
+                };
+                candidate.is_file()
+            })
+        })
+    };
+
+    json!({
+        "claude": has_cli("claude"),
+        "codex": has_cli("codex"),
+        "gemini": has_cli("gemini"),
+    })
+}
+
 #[tauri::command]
 fn app_info(app: tauri::AppHandle) -> Value {
     json!({
         "version": app.package_info().version.to_string(),
         "os": std::env::consts::OS,
         "homeDir": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
+        "installedProviders": detect_installed_providers(),
     })
 }
 

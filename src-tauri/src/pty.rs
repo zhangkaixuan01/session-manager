@@ -26,6 +26,7 @@ pub enum PtyLaunchKind {
     Claude,
     ClaudeWorktree,
     Codex,
+    Gemini,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +110,20 @@ fn validate_worktree_name(raw: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
+fn validate_gemini_resume_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('-')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("无效的 Gemini 会话恢复 ID".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn build_agent_command(
     kind: PtyLaunchKind,
     resume_id: Option<&str>,
@@ -138,6 +153,14 @@ fn build_agent_command(
                 Ok(Some(format!("codex resume {valid}")))
             } else {
                 Ok(Some("codex".into()))
+            }
+        }
+        PtyLaunchKind::Gemini => {
+            if let Some(id) = resume_id.filter(|s| !s.trim().is_empty()) {
+                let valid = validate_gemini_resume_id(id)?;
+                Ok(Some(format!("gemini --resume {valid}")))
+            } else {
+                Ok(Some("gemini".into()))
             }
         }
     }
@@ -680,16 +703,116 @@ impl PtyManager {
             }
         }
 
-        // 2. Codex match when a codex/node child process is active in this pane's cwd
-        let has_codex_child = descendants.iter().any(|(_, name)| {
+        // Refresh cmdline ONLY for this pane's own descendant PIDs (typically 1-2 processes)
+        let desc_pids: Vec<sysinfo::Pid> = descendants
+            .iter()
+            .map(|(pid, _)| sysinfo::Pid::from_u32(*pid))
+            .collect();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&desc_pids),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+        );
+
+        let mut explicit_gemini = false;
+        let mut explicit_codex = false;
+        let mut generic_node = false;
+        for (child_pid, name) in &descendants {
             let lower = name.to_lowercase();
-            lower.contains("codex") || lower.contains("node")
-        });
-        if !has_codex_child {
-            return None;
+            let cmd_lower = system
+                .process(sysinfo::Pid::from_u32(*child_pid))
+                .map(|p| {
+                    p.cmd()
+                        .iter()
+                        .map(|s| s.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase()
+                })
+                .unwrap_or_default();
+            if (lower.contains("gemini")
+                || cmd_lower.contains("@google/gemini-cli")
+                || cmd_lower.contains("@google\\gemini-cli")
+                || cmd_lower.contains("gemini-cli"))
+                && !cmd_lower.contains("gemini-api")
+            {
+                explicit_gemini = true;
+            } else if lower.contains("codex") || cmd_lower.contains("codex") {
+                explicit_codex = true;
+            } else if lower.contains("node") || lower.contains("bun") {
+                generic_node = true;
+            }
         }
+
         let pane_cwd_key = storage::normalize_dir_key(&pane_cwd);
         let min_time_ms = spawned_at_ms - 3_000;
+
+        // 2. Gemini CLI match when a gemini/node child process created a fresh session in this pane's cwd
+        if explicit_gemini || (!explicit_codex && generic_node) {
+            let mut resolver = crate::gemini::ProjectResolver::load(roots);
+            let mut gemini_cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
+            let mut gemini_recent_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
+            for p in crate::gemini::chat_files(&roots.gemini.join("tmp")) {
+                let Ok(meta) = fs::metadata(&p) else {
+                    continue;
+                };
+                let modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                if modified_ms < min_time_ms {
+                    continue;
+                }
+                let Ok(Some(conv)) = crate::gemini::load_conversation(&p) else {
+                    continue;
+                };
+                if claimed.contains(&conv.session_id.to_lowercase()) {
+                    continue;
+                }
+                let created_ms = conv.start_time.unwrap_or(modified_ms);
+                if created_ms >= min_time_ms {
+                    let resolved_dir = resolver.resolve_for_file(
+                        &p,
+                        conv.cwd.as_deref(),
+                        conv.project_hash.as_deref(),
+                    );
+                    let file_cwd_key =
+                        storage::normalize_dir_key(resolved_dir.as_deref().unwrap_or_default());
+                    if !file_cwd_key.is_empty() && file_cwd_key == pane_cwd_key {
+                        gemini_cwd_candidates.push((created_ms, conv.session_id, p));
+                    } else if explicit_gemini {
+                        gemini_recent_candidates.push((created_ms, conv.session_id, p));
+                    }
+                }
+            }
+            let best_gemini = gemini_cwd_candidates
+                .into_iter()
+                .max_by_key(|(ts, _, _)| *ts)
+                .or_else(|| {
+                    if explicit_gemini && gemini_recent_candidates.len() == 1 {
+                        gemini_recent_candidates.pop()
+                    } else {
+                        None
+                    }
+                });
+            if let Some((_, sid, path)) = best_gemini {
+                let saved_title =
+                    sessions::resolve_saved_title(roots, Provider::Gemini, &sid, &path);
+                return Some(DetectedSession {
+                    provider_id: Provider::Gemini,
+                    session_id: sid,
+                    source_path: path.to_string_lossy().into_owned(),
+                    title: saved_title,
+                });
+            }
+        }
+
+        // 3. Codex match when a codex/node child process is active in this pane's cwd
+        if !explicit_codex && (explicit_gemini || !generic_node) {
+            return None;
+        }
         let mut cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
         let mut any_recent_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
         for p in sessions::recent_codex_files(roots) {
@@ -730,7 +853,7 @@ impl PtyManager {
                         let file_cwd = payload["cwd"].as_str().unwrap_or_default();
                         if storage::normalize_dir_key(file_cwd) == pane_cwd_key {
                             cwd_candidates.push((created_ms, sid.to_owned(), p.clone()));
-                        } else {
+                        } else if explicit_codex {
                             any_recent_candidates.push((created_ms, sid.to_owned(), p.clone()));
                         }
                     }
@@ -742,7 +865,7 @@ impl PtyManager {
             .into_iter()
             .max_by_key(|(ts, _, _)| *ts)
             .or_else(|| {
-                if any_recent_candidates.len() == 1 {
+                if explicit_codex && any_recent_candidates.len() == 1 {
                     any_recent_candidates.pop()
                 } else {
                     None

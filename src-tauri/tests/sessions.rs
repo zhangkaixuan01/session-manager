@@ -26,9 +26,11 @@ impl Fixture {
         let roots = Roots {
             claude: temp.path().join("claude"),
             codex: temp.path().join("codex"),
+            gemini: temp.path().join("gemini"),
             sqlite_home: None,
         };
         fs::create_dir_all(&roots.codex).unwrap();
+        fs::create_dir_all(roots.gemini.join("tmp")).unwrap();
         Self { _temp: temp, roots }
     }
     fn claude(&self, id: &str, lines: &[Value]) -> PathBuf {
@@ -67,6 +69,7 @@ fn item(payload: Value) -> Value {
 fn args(provider: Provider, p: &Path) -> ConvertArgs {
     ConvertArgs {
         provider_id: provider,
+        target_provider: None,
         source_path: p.to_string_lossy().into(),
         session_id: ID.into(),
         title: Some("测试标题".into()),
@@ -503,6 +506,7 @@ fn claude_custom_title_survives_large_trailing_output_and_disk_cache_roundtrip()
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Claude,
+            target_provider: None,
             source_path: p.to_string_lossy().into(),
             session_id: ID.into(),
             title: Some("持久标题 ⟲自Codex".into()),
@@ -664,4 +668,381 @@ fn preview_filters_claude_api_request_blobs_sidechains_dead_branches_and_codex_i
     // Internal / blob strings must never surface in full-text search results
     assert!(sessions::search_contents(&f.roots, "打包请求重复文本").is_empty());
     assert!(sessions::search_contents(&f.roots, "codex_internal_context").is_empty());
+}
+
+#[test]
+fn gemini_jsonl_deltas_rewind_patch_subagent_filter_and_native_rename() {
+    let f = Fixture::new();
+    let bucket_dir = f.roots.gemini.join("tmp").join("my-app");
+    let chats_dir = bucket_dir.join("chats");
+    fs::create_dir_all(&chats_dir).unwrap();
+    fs::write(bucket_dir.join(".project_root"), "D:\\project").unwrap();
+
+    // 1. Subagent session must be filtered out
+    let sub_id = "99999999-1111-4111-8111-999999999999";
+    let sub_path = chats_dir.join("session-2026-12-20T10-00-99999999.jsonl");
+    storage::write_new(
+        &sub_path,
+        &[
+            json!({"sessionId":sub_id,"projectHash":"abc","startTime":"2026-12-20T10:00:00Z","kind":"subagent"}),
+            json!({"id":"m1","timestamp":"2026-12-20T10:00:01Z","type":"user","content":[{"text":"subagent task"}]}),
+        ],
+    )
+    .unwrap();
+
+    // 2. Main JSONL session with `<session_context>`, same-id overwrite, `$patch`, `$rewindTo`, and legacy `.json` sibling dedup
+    let short = &ID[..8];
+    let legacy_json = chats_dir.join(format!("session-2026-12-20T10-05-{short}.json"));
+    fs::write(
+        &legacy_json,
+        serde_json::to_vec(&json!({
+            "sessionId": ID,
+            "projectHash": "abc",
+            "startTime": "2026-12-20T10:05:00Z",
+            "lastUpdated": "2026-12-20T10:05:02Z",
+            "messages": [
+                {"id":"u0","timestamp":"2026-12-20T10:05:01Z","type":"user","content":"旧版单文件提问"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let jsonl_path = chats_dir.join(format!("session-2026-12-20T10-05-{short}.jsonl"));
+    storage::write_new(
+        &jsonl_path,
+        &[
+            json!({"sessionId":ID,"projectHash":"abc","startTime":"2026-12-20T10:05:00Z","kind":"main"}),
+            json!({"id":"ctx","timestamp":"2026-12-20T10:05:00Z","type":"user","content":[{"text":"<session_context>\n- **Workspace Directories:**\n  - D:\\project\n</session_context>"}]}),
+            json!({"id":"u1","timestamp":"2026-12-20T10:05:01Z","type":"user","content":[{"text":"帮我优化 Gemini 扫描器"}]}),
+            json!({"id":"g1","timestamp":"2026-12-20T10:05:02Z","type":"gemini","content":"正在分析...","toolCalls":[{"id":"tc1","name":"read_file","args":{"path":"a.rs"},"status":"executing","timestamp":"2026-12-20T10:05:02Z"}]}),
+            json!({"id":"g1","timestamp":"2026-12-20T10:05:03Z","type":"gemini","content":"初步方案","toolCalls":[{"id":"tc1","name":"read_file","args":{"path":"a.rs"},"status":"executing","timestamp":"2026-12-20T10:05:02Z"}]}),
+            json!({"$patch":{"id":"g1","content":"补丁更新后的正式方案","toolCalls":[{"id":"tc1","result":"fn main() {}"}]}}),
+            json!({"id":"u_rewound","timestamp":"2026-12-20T10:05:04Z","type":"user","content":[{"text":"这条提问随后被 rewind 撤销了"}]}),
+            json!({"$rewindTo":"u_rewound"}),
+            json!({"id":"u2","timestamp":"2026-12-20T10:05:05Z","type":"user","content":[{"text":"请加上落盘缓存测试"}]}),
+            json!({"id":"g2","timestamp":"2026-12-20T10:05:06Z","type":"gemini","content":"落盘缓存测试已补充完毕"}),
+        ],
+    )
+    .unwrap();
+
+    let cache_dir = f._temp.path().join("scan-cache");
+    let b = Backend::with_cache_dir(f.roots.clone(), &cache_dir);
+    let list = b.list(Provider::Gemini);
+    // Subagent skipped & legacy `.json` deduplicated in favor of `.jsonl`
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].session_id, ID);
+    assert_eq!(list[0].project_dir.as_deref(), Some("D:\\project"));
+    assert_eq!(list[0].title.as_deref(), Some("帮我优化 Gemini 扫描器"));
+    assert_eq!(list[0].title_source, "firstMessage");
+    assert_eq!(list[0].resume_command, format!("gemini --resume {ID}"));
+    assert!(cache_dir.join("gemini-scan-cache-v1.json").is_file());
+
+    let prev = sessions::preview(&jsonl_path, Provider::Gemini).unwrap();
+    let texts: Vec<&str> = prev.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "帮我优化 Gemini 扫描器",
+            "补丁更新后的正式方案",
+            "请加上落盘缓存测试",
+            "落盘缓存测试已补充完毕"
+        ]
+    );
+
+    // Rewound & `<session_context>` content must not leak into full-text search
+    assert!(sessions::search_contents(&f.roots, "Workspace Directories").is_empty());
+    assert!(sessions::search_contents(&f.roots, "rewind 撤销").is_empty());
+    let hits = sessions::search_contents(&f.roots, "落盘缓存测试已补充完毕");
+    assert!(hits.contains_key(&ID.to_lowercase()));
+
+    // Native F2 rename appends `$set.summary` without rewriting existing JSONL prefix
+    let original_bytes = fs::read(&jsonl_path).unwrap();
+    b.rename(RenameArgs {
+        provider_id: Provider::Gemini,
+        source_path: jsonl_path.to_string_lossy().into(),
+        session_id: ID.into(),
+        new_title: "Gemini 自定义任务名".into(),
+    })
+    .unwrap();
+    assert!(fs::read(&jsonl_path).unwrap().starts_with(&original_bytes));
+    let updated = b.list(Provider::Gemini);
+    assert_eq!(updated[0].title.as_deref(), Some("Gemini 自定义任务名"));
+    assert_eq!(updated[0].title_source, "custom");
+}
+
+#[test]
+fn three_way_claude_gemini_codex_roundtrip_conversion() {
+    let f = Fixture::new();
+    let db = f.db();
+    let _ = db;
+
+    let claude_src = f.claude(
+        ID,
+        &[
+            json!({"type":"user","uuid":"u1","parentUuid":null,"sessionId":ID,"cwd":"D:\\project","timestamp":"2026-12-20T01:00:00Z","message":{"role":"user","content":"重构存储层支持三引擎"}}),
+            json!({"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":ID,"cwd":"D:\\project","timestamp":"2026-12-20T01:00:02Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"我先读取配置"},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"storage.rs"}}]}}),
+            json!({"type":"user","uuid":"u2","parentUuid":"a1","sessionId":ID,"cwd":"D:\\project","timestamp":"2026-12-20T01:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"pub struct Roots","is_error":false}]}}),
+            json!({"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":ID,"cwd":"D:\\project","timestamp":"2026-12-20T01:00:05Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"已定位 Roots 结构体"}]}}),
+        ],
+    );
+
+    // Hop 1: Claude -> Gemini
+    let to_gemini = convert::convert(
+        &f.roots,
+        &ConvertArgs {
+            provider_id: Provider::Claude,
+            target_provider: Some(Provider::Gemini),
+            source_path: claude_src.to_string_lossy().into(),
+            session_id: ID.into(),
+            title: Some("三引擎改造".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(to_gemini["ok"], true);
+    assert_eq!(to_gemini["targetProvider"], "gemini");
+    assert_eq!(to_gemini["newTitle"], "三引擎改造 ⟲自Claude");
+    let gemini_id = to_gemini["newSessionId"].as_str().unwrap().to_owned();
+    let gemini_path = PathBuf::from(to_gemini["newSourcePath"].as_str().unwrap());
+    assert!(gemini_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .ends_with(&format!("-{}.jsonl", &gemini_id[..8])));
+    assert!(f.roots.gemini.join("projects.json").is_file());
+    f.roots
+        .verify(
+            Provider::Gemini,
+            &gemini_path.to_string_lossy(),
+            Some(&gemini_id),
+        )
+        .unwrap();
+
+    // Hop 2: Gemini -> Codex (verifying stacked suffix cleanup -> `⟲自Gemini` and tool preservation)
+    let to_codex = convert::convert(
+        &f.roots,
+        &ConvertArgs {
+            provider_id: Provider::Gemini,
+            target_provider: Some(Provider::Codex),
+            source_path: gemini_path.to_string_lossy().into(),
+            session_id: gemini_id,
+            title: Some(to_gemini["newTitle"].as_str().unwrap().into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(to_codex["ok"], true);
+    assert_eq!(to_codex["targetProvider"], "codex");
+    assert_eq!(to_codex["newTitle"], "三引擎改造 ⟲自Gemini");
+    let codex_id = to_codex["newSessionId"].as_str().unwrap().to_owned();
+    let codex_path = PathBuf::from(to_codex["newSourcePath"].as_str().unwrap());
+
+    // Hop 3: Codex -> Gemini
+    let back_to_gemini = convert::convert(
+        &f.roots,
+        &ConvertArgs {
+            provider_id: Provider::Codex,
+            target_provider: Some(Provider::Gemini),
+            source_path: codex_path.to_string_lossy().into(),
+            session_id: codex_id,
+            title: Some(to_codex["newTitle"].as_str().unwrap().into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(back_to_gemini["ok"], true);
+    assert_eq!(back_to_gemini["newTitle"], "三引擎改造 ⟲自Codex");
+    let final_gemini_path = PathBuf::from(back_to_gemini["newSourcePath"].as_str().unwrap());
+    let final_preview = sessions::preview(&final_gemini_path, Provider::Gemini).unwrap();
+    let final_texts: Vec<&str> = final_preview
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        final_texts,
+        vec![
+            "重构存储层支持三引擎",
+            "我先读取配置",
+            "已定位 Roots 结构体"
+        ]
+    );
+}
+
+#[test]
+fn gemini_legacy_sha256_self_heal_media_preview_and_part_tool_conversion() {
+    let f = Fixture::new();
+    let project_dir_backslash = r"D:\my_workspace";
+    let project_dir_slash = "D:/my_workspace";
+    // Upstream `gemini-cli` `toAbsolutePath` on Windows may hash forward-slash form
+    let legacy_bucket = session_manager::gemini::sha256_hex(project_dir_slash);
+    let chats_dir = f
+        .roots
+        .gemini
+        .join("tmp")
+        .join(&legacy_bucket)
+        .join("chats");
+    fs::create_dir_all(&chats_dir).unwrap();
+
+    // Also create non-chat sibling & nested subagent files to assert `Roots::verify` rejects them
+    let logs_file = f
+        .roots
+        .gemini
+        .join("tmp")
+        .join(&legacy_bucket)
+        .join("logs.json");
+    fs::write(&logs_file, "{}").unwrap();
+    let nested_sub = chats_dir.join("subagent");
+    fs::create_dir_all(&nested_sub).unwrap();
+    let nested_file = nested_sub.join("session-2026-12-20T01-00-11111111.jsonl");
+    fs::write(&nested_file, "{}").unwrap();
+    assert!(f
+        .roots
+        .verify(Provider::Gemini, &logs_file.to_string_lossy(), None)
+        .is_err());
+    assert!(f
+        .roots
+        .verify(Provider::Gemini, &nested_file.to_string_lossy(), None)
+        .is_err());
+
+    let short = &ID[..8];
+    // Differently-timestamped legacy `.json` + newer `.jsonl` for the same sessionId
+    let older_json = chats_dir.join(format!("session-2026-12-19T08-00-{short}.json"));
+    fs::write(
+        &older_json,
+        serde_json::to_vec(&json!({
+            "sessionId": ID,
+            "projectHash": legacy_bucket,
+            "startTime": "2026-12-19T08:00:00Z",
+            "lastUpdated": "2026-12-19T08:01:00Z",
+            "messages": [
+                {"id":"old_u","timestamp":"2026-12-19T08:00:05Z","type":"user","content":"旧时间前缀消息"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let migrated_jsonl = chats_dir.join(format!("session-2026-12-20T09-30-{short}.jsonl"));
+    storage::write_new(
+        &migrated_jsonl,
+        &[
+            json!({"sessionId":ID,"projectHash":legacy_bucket,"startTime":"2026-12-20T09:30:00Z"}),
+            // Arbitrary non-message object carrying `"id"` without valid message `"type"` must be ignored
+            json!({"id":" spurious_meta ","type":"telemetry","content":"不应出现在对话预览"}),
+            // User message with inline image + text
+            json!({
+                "id":"u_img",
+                "timestamp":"2026-12-20T09:30:01Z",
+                "type":"user",
+                "content":[
+                    {"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}},
+                    {"text":"帮我看下这张报错截图"}
+                ]
+            }),
+            // Assistant message using GenAI SDK `Part.functionCall` + `thought: true`
+            json!({
+                "id":"g_fc",
+                "timestamp":"2026-12-20T09:30:02Z",
+                "type":"gemini",
+                "content":[
+                    {"thought":true,"text":"先查看日志"},
+                    {"text":"我来检查报错位置"},
+                    {"functionCall":{"id":"fc_1","name":"read_file","args":{"path":"main.rs"}}}
+                ]
+            }),
+            // Standalone `Part.functionResponse` on user role + final reply + trailing `/quit`
+            json!({
+                "id":"u_fr",
+                "timestamp":"2026-12-20T09:30:03Z",
+                "type":"user",
+                "content":[
+                    {"functionResponse":{"id":"fc_1","name":"read_file","response":{"error":"ENOENT"}}}
+                ]
+            }),
+            json!({
+                "id":"g_done",
+                "timestamp":"2026-12-20T09:30:04Z",
+                "type":"gemini",
+                "content":"发现 main.rs 不存在"
+            }),
+            json!({
+                "id":"u_quit",
+                "timestamp":"2026-12-20T09:30:05Z",
+                "type":"user",
+                "content":"/quit"
+            }),
+        ],
+    )
+    .unwrap();
+
+    let b = Backend::new(f.roots.clone());
+    // 1. Cold scan before Claude/Codex caches know about `D:\my_workspace`
+    let initial = b.list(Provider::Gemini);
+    assert_eq!(
+        initial.len(),
+        1,
+        "differently-timestamped .json and .jsonl must dedup"
+    );
+    assert_eq!(initial[0].source_path, migrated_jsonl.to_string_lossy());
+    assert!(initial[0].project_dir.is_none());
+
+    // 2. Populate Claude cache with `D:\my_workspace`, then re-list Gemini -> cached `None` self-heals!
+    f.claude(
+        OTHER,
+        &[json!({"type":"user","uuid":"cu1","parentUuid":null,"sessionId":OTHER,"cwd":project_dir_backslash,"timestamp":"2026-12-20T09:00:00Z","message":{"role":"user","content":"seed dir"}})],
+    );
+    let _ = b.list(Provider::Claude);
+    let healed = b.list(Provider::Gemini);
+    assert_eq!(healed.len(), 1);
+    assert_eq!(
+        healed[0].project_dir.as_deref(),
+        Some(project_dir_backslash)
+    );
+
+    // 3. Preview renders `[图片附件]`, ignores telemetry record & `/quit`
+    let prev = sessions::preview(&migrated_jsonl, Provider::Gemini).unwrap();
+    let prev_texts: Vec<&str> = prev.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        prev_texts,
+        vec![
+            "[图片附件]\n帮我看下这张报错截图",
+            "我来检查报错位置",
+            "发现 main.rs 不存在"
+        ]
+    );
+
+    // 4. `convert_with_known_dirs` resolves legacy SHA-256 cwd and preserves `Part.functionCall` + error `functionResponse`
+    let converted = convert::convert_with_known_dirs(
+        &f.roots,
+        &ConvertArgs {
+            provider_id: Provider::Gemini,
+            target_provider: Some(Provider::Claude),
+            source_path: migrated_jsonl.to_string_lossy().into(),
+            session_id: ID.into(),
+            title: Some("截图排障".into()),
+        },
+        &[project_dir_backslash.to_owned()],
+    )
+    .unwrap();
+    assert_eq!(converted["ok"], true);
+    assert_eq!(converted["projectDir"], project_dir_backslash);
+    let warnings = converted["warnings"].as_array().unwrap();
+    assert!(warnings
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("思考记录")));
+    assert!(warnings
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("图片")));
+
+    let claude_out = PathBuf::from(converted["newSourcePath"].as_str().unwrap());
+    let records = storage::history(&claude_out).unwrap();
+    let has_error_tool_result = records.iter().any(|r| {
+        r["message"]["content"].as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|b| b["type"] == "tool_result" && b["is_error"] == true)
+        })
+    });
+    assert!(
+        has_error_tool_result,
+        "standalone functionResponse error must be preserved"
+    );
 }

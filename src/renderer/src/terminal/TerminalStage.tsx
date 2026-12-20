@@ -5,6 +5,8 @@ import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
 import type {
   PaneAgentKind,
   PaneRuntimeStatus,
+  ProviderAvailability,
+  ProviderId,
   PtyLaunchKind,
   SessionMeta,
   SplitDirection,
@@ -98,6 +100,7 @@ export const TerminalStage = memo(function TerminalStage({
   focusPulse,
   selectedDir,
   recentDirs,
+  availability,
   useDarkSurface,
   isMac,
   sessionDrag,
@@ -139,6 +142,7 @@ export const TerminalStage = memo(function TerminalStage({
   focusPulse: { paneId: string; seq: number } | null
   selectedDir: string
   recentDirs: string[]
+  availability: ProviderAvailability
   useDarkSurface: boolean
   isMac: boolean
   sessionDrag: SessionDragState | null
@@ -164,11 +168,15 @@ export const TerminalStage = memo(function TerminalStage({
   onMoveOrSwapPane: (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => void
   onClosePane: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
-  onConvertCrossEngine: (pane: TerminalPaneModel, direction: SplitDirection) => void
+  onConvertCrossEngine: (
+    pane: TerminalPaneModel,
+    direction: SplitDirection,
+    targetProvider: ProviderId
+  ) => void
   onSessionAutoDetected: (
     paneId: string,
     detected: {
-      providerId: 'claude' | 'codex'
+      providerId: ProviderId
       sessionId: string
       sourcePath: string
       title: string | null
@@ -580,6 +588,7 @@ export const TerminalStage = memo(function TerminalStage({
           <LaunchpadView
             selectedDir={selectedDir}
             recentDirs={recentDirs}
+            availability={availability}
             isMac={isMac}
             onPickDirectory={onPickDirectory}
             onSelectRecentDir={onSelectRecentDir}
@@ -640,6 +649,7 @@ export const TerminalStage = memo(function TerminalStage({
                 dropIsSwap={dropIsSwap}
                 isDraggingSelf={paneDragSource?.paneId === pane.id}
                 allClaimedSessionIds={allClaimedSessionIds}
+                availability={availability}
                 onFocus={onFocusPane}
                 onStartHeaderDrag={handleStartPaneHeaderDrag}
                 onFocusDirection={onFocusDirection}

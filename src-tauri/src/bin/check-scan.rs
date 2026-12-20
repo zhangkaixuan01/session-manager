@@ -4,6 +4,7 @@ fn main() {
     for provider in [
         session_manager::model::Provider::Claude,
         session_manager::model::Provider::Codex,
+        session_manager::model::Provider::Gemini,
     ] {
         let list = backend.list(provider);
         println!(

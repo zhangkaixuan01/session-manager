@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   Columns2,
+  Compass,
   Eraser,
   Maximize2,
   Minimize2,
@@ -30,13 +31,21 @@ import {
 import type {
   PaneAgentKind,
   PaneRuntimeStatus,
+  ProviderAvailability,
+  ProviderId,
   PtyLaunchKind,
   SplitDirection,
   SplitDropZone,
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
-import { baseName, escapeShellPath, isImeComposing } from '../utils'
+import {
+  baseName,
+  conversionTargetsFor,
+  escapeShellPath,
+  isImeComposing,
+  providerShortLabel
+} from '../utils'
 import { classifyTerminalTitle, detectNeedsInputPrompt } from './agentStatus'
 
 export interface PaneRect {
@@ -64,6 +73,7 @@ export interface TerminalPaneCardProps {
   dropIsSwap?: boolean
   isDraggingSelf?: boolean
   allClaimedSessionIds: string[]
+  availability: ProviderAvailability
   onFocus: (paneId: string) => void
   onStartHeaderDrag?: (paneId: string, e: React.PointerEvent) => void
   onFocusDirection: (dir: 'left' | 'right' | 'up' | 'down') => void
@@ -81,11 +91,15 @@ export interface TerminalPaneCardProps {
   onGroupByProject: () => void
   onCloseConfirmed: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
-  onConvertCrossEngine: (pane: TerminalPaneModel, direction: SplitDirection) => void
+  onConvertCrossEngine: (
+    pane: TerminalPaneModel,
+    direction: SplitDirection,
+    targetProvider: ProviderId
+  ) => void
   onSessionAutoDetected: (
     paneId: string,
     detected: {
-      providerId: 'claude' | 'codex'
+      providerId: ProviderId
       sessionId: string
       sourcePath: string
       title: string | null
@@ -172,6 +186,12 @@ function accentForAgent(kind: TerminalPaneModel['agentKind']): {
       icon: 'text-[#1d8f6e]'
     }
   }
+  if (kind === 'gemini') {
+    return {
+      bar: 'bg-[#3b82f6]',
+      icon: 'text-[#3b82f6]'
+    }
+  }
   return {
     bar: 'bg-[var(--sm-fg)]/60',
     icon: 'text-[var(--sm-muted)]'
@@ -196,6 +216,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   dropIsSwap = false,
   isDraggingSelf = false,
   allClaimedSessionIds,
+  availability,
   onFocus,
   onStartHeaderDrag,
   onFocusDirection,
@@ -665,14 +686,16 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     const titleSub = term.onTitleChange((oscTitle) => {
       if (disposed) return
-      const { status, detectedAgent } = classifyTerminalTitle(oscTitle)
+      const { status, detectedAgent, forceNeedsInput } = classifyTerminalTitle(oscTitle)
       if (status !== null) {
         oscOwnedStatus = true
         if (outputIdleTimer) {
           clearTimeout(outputIdleTimer)
           outputIdleTimer = null
         }
-        const needsInput = status === 'idle' && detectNeedsInputPrompt(recentOutputTail)
+        const needsInput =
+          Boolean(forceNeedsInput) ||
+          (status === 'idle' && detectNeedsInputPrompt(recentOutputTail))
         latestRef.current.onStatusChange(pane.id, status, detectedAgent, needsInput)
       } else if (detectedAgent) {
         latestRef.current.onStatusChange(pane.id, latestRef.current.pane.status, detectedAgent)
@@ -1070,7 +1093,18 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       if (curr) return null
       const box = anchorEl.getBoundingClientRect()
       const menuW = 212
-      const estH = showInlineSplitActions ? 210 : 300
+      const convertRowCount =
+        canSessionForkOrConvert && pane.boundProviderId
+          ? conversionTargetsFor(pane.boundProviderId, availability).length
+          : 0
+      const estH =
+        104 +
+        (!showInlineSplitActions ? 98 : 0) +
+        (pane.customTitle ? 30 : 0) +
+        (convertRowCount > 0 ? 10 + convertRowCount * 30 : 0) +
+        (canZoom ? 30 + (hasScatteredProjects ? 30 : 0) : 0) +
+        (fontSize !== 13.5 ? 30 : 0) +
+        (!showInlineClose ? 38 : 0)
       const x = Math.max(8, Math.min(box.right - menuW, window.innerWidth - menuW - 8))
       const y =
         box.bottom + 6 + estH > window.innerHeight
@@ -1182,6 +1216,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
             ) : pane.agentKind === 'codex' ? (
               <TerminalIcon className="h-3.5 w-3.5" strokeWidth={1.85} />
+            ) : pane.agentKind === 'gemini' ? (
+              <Compass className="h-3.5 w-3.5" strokeWidth={1.85} />
             ) : (
               <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.85} />
             )}
@@ -1580,19 +1616,28 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                   setSearchOpen(true)
                 }}
               />
-              {canSessionForkOrConvert && (
-                <>
-                  <div className="my-1 border-t border-[var(--sm-border)]" />
-                  <MenuRow
-                    icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
-                    label={`转为 ${pane.boundProviderId === 'claude' ? 'Codex' : 'Claude'} 打开`}
-                    onClick={() => {
-                      setMoreMenuPos(null)
-                      onConvertCrossEngine(pane, 'horizontal')
-                    }}
-                  />
-                </>
-              )}
+              {canSessionForkOrConvert &&
+                pane.boundProviderId &&
+                (() => {
+                  const targets = conversionTargetsFor(pane.boundProviderId, availability)
+                  if (targets.length === 0) return null
+                  return (
+                    <>
+                      <div className="my-1 border-t border-[var(--sm-border)]" />
+                      {targets.map((tp) => (
+                        <MenuRow
+                          key={tp}
+                          icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+                          label={`转为 ${providerShortLabel(tp)} 打开`}
+                          onClick={() => {
+                            setMoreMenuPos(null)
+                            onConvertCrossEngine(pane, 'horizontal', tp)
+                          }}
+                        />
+                      ))}
+                    </>
+                  )
+                })()}
               <div className="my-1 border-t border-[var(--sm-border)]" />
               {canZoom && (
                 <>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  Compass,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -13,7 +14,12 @@ import {
   Sun,
   Terminal
 } from 'lucide-react'
-import type { PtyLaunchKind, SessionMeta, TerminalPaneModel } from '@shared/types'
+import type {
+  ProviderAvailability,
+  PtyLaunchKind,
+  SessionMeta,
+  TerminalPaneModel
+} from '@shared/types'
 import { api } from '../api'
 import { baseName, filterSessions, formatCompactTime, isImeComposing } from '../utils'
 
@@ -48,7 +54,9 @@ function matchOpenPane(pane: TerminalPaneModel, q: string): boolean {
       ? 'claude code'
       : pane.agentKind === 'codex'
         ? 'codex'
-        : 'powershell shell zsh 终端'
+        : pane.agentKind === 'gemini'
+          ? 'gemini cli google'
+          : 'powershell shell zsh 终端'
   const statusText =
     pane.attention === 'needs-input'
       ? '待确认'
@@ -72,6 +80,7 @@ export function QuickPalette({
   openPanes,
   activePaneId,
   boundSessionIds,
+  availability,
   isDark,
   isMac,
   onClose,
@@ -88,6 +97,7 @@ export function QuickPalette({
   openPanes: TerminalPaneModel[]
   activePaneId: string | null
   boundSessionIds: ReadonlyMap<string, string>
+  availability: ProviderAvailability
   isDark: boolean
   isMac: boolean
   onClose: () => void
@@ -137,36 +147,56 @@ export function QuickPalette({
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const commands: PaletteEntry[] = [
-      {
-        kind: 'command',
-        id: 'cmd-new-claude',
-        label: '新建 Claude Code 会话',
-        hint: '在当前目标目录启动',
-        icon: <Sparkles className="h-3.5 w-3.5 text-[#d97757]" />,
-        run: () => onLaunchTerminal('claude')
-      },
-      {
-        kind: 'command',
-        id: 'cmd-new-claude-wt',
-        label: '新建 Claude Code (-w Worktree 隔离)',
-        hint: '使用原生 Worktree 分支隔离',
-        icon: <GitBranch className="h-3.5 w-3.5 text-[#d97757]" />,
-        run: () => onLaunchTerminal('claude-worktree')
-      },
-      {
-        kind: 'command',
-        id: 'cmd-new-codex',
-        label: '新建 Codex 会话',
-        hint: '在当前目标目录启动',
-        icon: <Terminal className="h-3.5 w-3.5 text-[#10a37f]" />,
-        run: () => onLaunchTerminal('codex')
-      },
+      ...(availability.installed.claude
+        ? ([
+            {
+              kind: 'command',
+              id: 'cmd-new-claude',
+              label: '新建 Claude Code 会话',
+              hint: '在当前目标目录启动',
+              icon: <Sparkles className="h-3.5 w-3.5 text-[#d97757]" />,
+              run: () => onLaunchTerminal('claude')
+            },
+            {
+              kind: 'command',
+              id: 'cmd-new-claude-wt',
+              label: '新建 Claude Code (-w Worktree 隔离)',
+              hint: '使用原生 Worktree 分支隔离',
+              icon: <GitBranch className="h-3.5 w-3.5 text-[#d97757]" />,
+              run: () => onLaunchTerminal('claude-worktree')
+            }
+          ] as PaletteEntry[])
+        : []),
+      ...(availability.installed.codex
+        ? ([
+            {
+              kind: 'command',
+              id: 'cmd-new-codex',
+              label: '新建 Codex 会话',
+              hint: '在当前目标目录启动',
+              icon: <Terminal className="h-3.5 w-3.5 text-[#10a37f]" />,
+              run: () => onLaunchTerminal('codex')
+            }
+          ] as PaletteEntry[])
+        : []),
+      ...(availability.installed.gemini
+        ? ([
+            {
+              kind: 'command',
+              id: 'cmd-new-gemini',
+              label: '新建 Gemini CLI 会话',
+              hint: '在当前目标目录启动',
+              icon: <Compass className="h-3.5 w-3.5 text-[#3b82f6]" />,
+              run: () => onLaunchTerminal('gemini')
+            }
+          ] as PaletteEntry[])
+        : []),
       {
         kind: 'command',
         id: 'cmd-new-shell',
         label: isMac ? '打开原生终端 (zsh)' : '打开 PowerShell 终端',
         hint: '纯净交互式命令行',
-        icon: <SquareTerminal className="h-3.5 w-3.5 text-[#3b82f6]" />,
+        icon: <SquareTerminal className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
         run: () => onLaunchTerminal('shell')
       },
       {
@@ -254,11 +284,12 @@ export function QuickPalette({
       }))
 
     if (q === '') {
+      const topCmdCount = Math.min(matchedCommands.length, 5)
       return [
         ...(openPanes.length > 1 ? sortedOpenPanes : []),
-        ...matchedCommands.slice(0, 4),
+        ...matchedCommands.slice(0, topCmdCount),
         ...matchedSessions.slice(0, 12),
-        ...matchedCommands.slice(4)
+        ...matchedCommands.slice(topCmdCount)
       ]
     }
     return [...sortedOpenPanes, ...matchedCommands, ...matchedSessions]
@@ -267,6 +298,7 @@ export function QuickPalette({
     sessions,
     openPanes,
     activePaneId,
+    availability.installed,
     contentSearchQuery.data,
     isMac,
     isDark,
@@ -375,6 +407,8 @@ export function QuickPalette({
                         <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#c66a4b]" />
                       ) : p.agentKind === 'codex' ? (
                         <Terminal className="h-3.5 w-3.5 shrink-0 text-[#1d8f6e]" />
+                      ) : p.agentKind === 'gemini' ? (
+                        <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
                       ) : (
                         <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" />
                       )}
@@ -449,8 +483,10 @@ export function QuickPalette({
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       {s.providerId === 'claude' ? (
                         <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#d97757]" />
-                      ) : (
+                      ) : s.providerId === 'codex' ? (
                         <Terminal className="h-3.5 w-3.5 shrink-0 text-[#10a37f]" />
+                      ) : (
+                        <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
                       )}
                       <span className="truncate font-medium text-[var(--sm-fg)]">
                         {s.title ?? '(无标题)'}

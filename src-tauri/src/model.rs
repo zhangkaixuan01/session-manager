@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Claude,
     Codex,
+    Gemini,
 }
 
 impl Provider {
@@ -12,6 +13,7 @@ impl Provider {
         match self {
             Self::Claude => format!("claude --resume {id}"),
             Self::Codex => format!("codex resume {id}"),
+            Self::Gemini => format!("gemini --resume {id}"),
         }
     }
 }
@@ -63,6 +65,8 @@ pub struct RenameArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ConvertArgs {
     pub provider_id: Provider,
+    #[serde(default)]
+    pub target_provider: Option<Provider>,
     pub source_path: String,
     pub session_id: String,
     pub title: Option<String>,

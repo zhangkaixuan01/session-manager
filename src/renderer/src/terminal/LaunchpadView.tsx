@@ -1,11 +1,20 @@
 import { useState } from 'react'
-import { ArrowUpRight, FolderOpen, GitBranch, Sparkles, SquareTerminal, Terminal } from 'lucide-react'
-import type { PtyLaunchKind } from '@shared/types'
+import {
+  ArrowUpRight,
+  Compass,
+  FolderOpen,
+  GitBranch,
+  Sparkles,
+  SquareTerminal,
+  Terminal
+} from 'lucide-react'
+import type { ProviderAvailability, PtyLaunchKind } from '@shared/types'
 import { baseName, isImeComposing } from '../utils'
 
 export function LaunchpadView({
   selectedDir,
   recentDirs,
+  availability,
   isMac,
   onPickDirectory,
   onSelectRecentDir,
@@ -13,6 +22,7 @@ export function LaunchpadView({
 }: {
   selectedDir: string
   recentDirs: string[]
+  availability: ProviderAvailability
   isMac: boolean
   onPickDirectory: () => void
   onSelectRecentDir: (dir: string) => void
@@ -21,6 +31,8 @@ export function LaunchpadView({
   const [useWorktree, setUseWorktree] = useState(false)
   const [worktreeName, setWorktreeName] = useState('')
   const mod = isMac ? '⌘' : 'Ctrl+'
+  const { installed } = availability
+  const anyCliInstalled = installed.claude || installed.codex || installed.gemini
 
   return (
     <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--sm-surface)] p-8 select-none">
@@ -104,93 +116,130 @@ export function LaunchpadView({
             </div>
           </button>
 
-          {/* Claude Code */}
-          <div className="transition-colors hover:bg-[var(--sm-hover)]">
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <button
-                type="button"
-                onClick={() =>
-                  onLaunch(
-                    useWorktree ? 'claude-worktree' : 'claude',
-                    useWorktree ? worktreeName : undefined
-                  )
-                }
-                className="group flex min-w-0 flex-1 items-center gap-3 text-left"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#c66a4b]">
-                  <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-medium text-[var(--sm-fg)]">Claude Code</span>
-                    <span className="font-mono text-[11px] text-[var(--sm-faint)]">
-                      {useWorktree ? 'claude -w' : 'claude'}
-                    </span>
-                  </div>
-                  <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
-                    {useWorktree
-                      ? '使用原生 Git Worktree 隔离分支启动会话'
-                      : '在当前目录启动 Claude Code 并自动绑定会话记录'}
-                  </div>
-                </div>
-              </button>
-
-              <div className="flex shrink-0 items-center gap-2">
+          {/* Claude Code（按需自适应展示） */}
+          {installed.claude && (
+            <div className="transition-colors hover:bg-[var(--sm-hover)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <button
                   type="button"
-                  onClick={() => setUseWorktree((v) => !v)}
-                  title="切换 Claude Code 原生 -w (--worktree) 隔离启动"
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors ${
-                    useWorktree
-                      ? 'border-[#c66a4b]/40 bg-[#c66a4b]/10 font-medium text-[#c66a4b]'
-                      : 'border-[var(--sm-border)] text-[var(--sm-muted)] hover:border-[var(--sm-border-strong)] hover:text-[var(--sm-fg)]'
-                  }`}
+                  onClick={() =>
+                    onLaunch(
+                      useWorktree ? 'claude-worktree' : 'claude',
+                      useWorktree ? worktreeName : undefined
+                    )
+                  }
+                  className="group flex min-w-0 flex-1 items-center gap-3 text-left"
                 >
-                  <GitBranch className="h-3 w-3" />
-                  <span>Worktree</span>
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#c66a4b]">
+                    <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-medium text-[var(--sm-fg)]">
+                        Claude Code
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--sm-faint)]">
+                        {useWorktree ? 'claude -w' : 'claude'}
+                      </span>
+                    </div>
+                    <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
+                      {useWorktree
+                        ? '使用原生 Git Worktree 隔离分支启动会话'
+                        : '在当前目录启动 Claude Code 并自动绑定会话记录'}
+                    </div>
+                  </div>
                 </button>
-              </div>
-            </div>
 
-            {useWorktree && (
-              <div className="px-4 pb-3 pl-14">
-                <input
-                  value={worktreeName}
-                  onChange={(e) => setWorktreeName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !isImeComposing(e)) {
-                      onLaunch('claude-worktree', worktreeName)
-                    }
-                  }}
-                  placeholder="可选 worktree 分支名称（回车直接启动）"
-                  className="w-full rounded border border-[var(--sm-border-strong)] bg-[var(--sm-sidebar)] px-2.5 py-1 font-mono text-xs text-[var(--sm-fg)] outline-none focus:border-[var(--sm-fg-subtle)]"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Codex */}
-          <button
-            type="button"
-            onClick={() => onLaunch('codex')}
-            className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#1d8f6e]">
-                <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </span>
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium text-[var(--sm-fg)]">Codex</div>
-                <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
-                  在当前目录启动 Codex 会话，支持与 Claude 一键互转接力
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUseWorktree((v) => !v)}
+                    title="切换 Claude Code 原生 -w (--worktree) 隔离启动"
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                      useWorktree
+                        ? 'border-[#c66a4b]/40 bg-[#c66a4b]/10 font-medium text-[#c66a4b]'
+                        : 'border-[var(--sm-border)] text-[var(--sm-muted)] hover:border-[var(--sm-border-strong)] hover:text-[var(--sm-fg)]'
+                    }`}
+                  >
+                    <GitBranch className="h-3 w-3" />
+                    <span>Worktree</span>
+                  </button>
                 </div>
               </div>
+
+              {useWorktree && (
+                <div className="px-4 pb-3 pl-14">
+                  <input
+                    value={worktreeName}
+                    onChange={(e) => setWorktreeName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !isImeComposing(e)) {
+                        onLaunch('claude-worktree', worktreeName)
+                      }
+                    }}
+                    placeholder="可选 worktree 分支名称（回车直接启动）"
+                    className="w-full rounded border border-[var(--sm-border-strong)] bg-[var(--sm-sidebar)] px-2.5 py-1 font-mono text-xs text-[var(--sm-fg)] outline-none focus:border-[var(--sm-fg-subtle)]"
+                  />
+                </div>
+              )}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="font-mono text-[11px] text-[var(--sm-faint)]">codex</span>
-              <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
+          )}
+
+          {/* Codex（按需自适应展示） */}
+          {installed.codex && (
+            <button
+              type="button"
+              onClick={() => onLaunch('codex')}
+              className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#1d8f6e]">
+                  <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[var(--sm-fg)]">Codex</div>
+                  <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
+                    在当前目录启动 Codex 会话，支持跨引擎一键互转接力
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono text-[11px] text-[var(--sm-faint)]">codex</span>
+                <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
+              </div>
+            </button>
+          )}
+
+          {/* Gemini CLI（按需自适应展示） */}
+          {installed.gemini && (
+            <button
+              type="button"
+              onClick={() => onLaunch('gemini')}
+              className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#3b82f6]">
+                  <Compass className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[var(--sm-fg)]">Gemini CLI</div>
+                  <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
+                    在当前目录启动 Google Gemini CLI，支持三引擎双向互转接力
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono text-[11px] text-[var(--sm-faint)]">gemini</span>
+                <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
+              </div>
+            </button>
+          )}
+
+          {!anyCliInstalled && !availability.detecting && (
+            <div className="px-4 py-2.5 text-[11.5px] text-[var(--sm-muted)]">
+              尚未检测到本机安装的 Claude Code / Codex / Gemini CLI；可先打开上方终端安装，随后点击左侧刷新按钮即可自动识别。
             </div>
-          </button>
+          )}
         </div>
 
         {/* 极简快捷键注脚 */}

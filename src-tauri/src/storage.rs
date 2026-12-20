@@ -17,6 +17,7 @@ const TAIL_BYTES: u64 = 256 * 1024;
 pub struct Roots {
     pub claude: PathBuf,
     pub codex: PathBuf,
+    pub gemini: PathBuf,
     pub sqlite_home: Option<PathBuf>,
 }
 
@@ -32,6 +33,10 @@ impl Roots {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".codex")),
+            gemini: env::var_os("GEMINI_CLI_HOME")
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".gemini"))
+                .unwrap_or_else(|| home.join(".gemini")),
             sqlite_home: env::var_os("CODEX_SQLITE_HOME")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
@@ -45,6 +50,7 @@ impl Roots {
                 self.codex.join("sessions"),
                 self.codex.join("archived_sessions"),
             ],
+            Provider::Gemini => vec![self.gemini.join("tmp")],
         }
     }
 
@@ -96,6 +102,30 @@ impl Roots {
             return Err("会话路径不在允许范围内".into());
         }
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if provider == Provider::Gemini {
+            let gemini_tmp = fs::canonicalize(self.gemini.join("tmp"))
+                .map_err(|_| String::from("会话路径不在允许范围内"))?;
+            if !crate::gemini::is_valid_chat_file_layout(&gemini_tmp, &p) {
+                return Err("不是受支持的 Gemini 会话文件".into());
+            }
+            if let Some(id) = session_id {
+                let valid_id = !id.trim().is_empty()
+                    && id.len() <= 128
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                if !valid_id {
+                    return Err("sessionId 无效".into());
+                }
+                let header_id = crate::gemini::read_header_session_id(&p)?;
+                if !crate::gemini::filename_matches_session_id(name, id)
+                    || header_id.as_deref() != Some(id)
+                {
+                    return Err("会话文件与 sessionId 不匹配".into());
+                }
+            }
+            return Ok(p);
+        }
         if !(name.ends_with(".jsonl")
             || (provider == Provider::Codex && name.ends_with(".jsonl.zst")))
         {
@@ -119,6 +149,7 @@ impl Roots {
                     name.ends_with(&format!("-{id}.jsonl"))
                         || name.ends_with(&format!("-{id}.jsonl.zst"))
                 }
+                Provider::Gemini => unreachable!(),
             };
             if !named || header_id.as_deref().is_some_and(|actual| actual != id) {
                 return Err("会话文件与 sessionId 不匹配".into());

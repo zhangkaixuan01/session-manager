@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
+  ProviderAvailability,
   ProviderId,
   PtyLaunchKind,
   SessionMeta,
@@ -11,7 +12,13 @@ import type {
 } from '@shared/types'
 import { api, isTauriRuntime } from './api'
 import { applyTheme, loadTheme, saveTheme, type Theme } from './theme'
-import { baseName, isMacPlatform } from './utils'
+import {
+  baseName,
+  isMacPlatform,
+  providerDotClass,
+  providerLabel,
+  providerToLaunchKind
+} from './utils'
 import { collectLeafIds, dropZoneToSplit, resolveDropZone } from './terminal/splitTree'
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
 import {
@@ -124,7 +131,7 @@ export default function App() {
   const selectedDirRef = useRef(workspace.selectedDir)
   selectedDirRef.current = workspace.selectedDir
 
-  // 并行轮询 Claude 与 Codex 双端会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
+  // 并行轮询三大引擎本地会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
   const claudeQuery = useQuery({
     queryKey: ['sessions', 'claude'],
     queryFn: () => api.listSessions('claude'),
@@ -134,6 +141,12 @@ export default function App() {
   const codexQuery = useQuery({
     queryKey: ['sessions', 'codex'],
     queryFn: () => api.listSessions('codex'),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false
+  })
+  const geminiQuery = useQuery({
+    queryKey: ['sessions', 'gemini'],
+    queryFn: () => api.listSessions('gemini'),
     refetchInterval: 15_000,
     refetchIntervalInBackground: false
   })
@@ -159,9 +172,10 @@ export default function App() {
 
   const claudeSessions = useMemo(() => claudeQuery.data ?? [], [claudeQuery.data])
   const codexSessions = useMemo(() => codexQuery.data ?? [], [codexQuery.data])
+  const geminiSessions = useMemo(() => geminiQuery.data ?? [], [geminiQuery.data])
 
   const allSessions = useMemo(() => {
-    const merged = [...claudeSessions, ...codexSessions]
+    const merged = [...claudeSessions, ...codexSessions, ...geminiSessions]
     const bound = workspace.boundSessionIds
     return merged.sort((a, b) => {
       const aLive = a.running || bound.has(a.sessionId.toLowerCase())
@@ -171,15 +185,16 @@ export default function App() {
       const tb = b.lastActiveAt ?? b.createdAt ?? 0
       return tb - ta
     })
-  }, [claudeSessions, codexSessions, workspace.boundSessionIds])
+  }, [claudeSessions, codexSessions, geminiSessions, workspace.boundSessionIds])
 
   const counts = useMemo(
     () => ({
-      all: claudeSessions.length + codexSessions.length,
+      all: claudeSessions.length + codexSessions.length + geminiSessions.length,
       claude: claudeSessions.length,
-      codex: codexSessions.length
+      codex: codexSessions.length,
+      gemini: geminiSessions.length
     }),
-    [claudeSessions.length, codexSessions.length]
+    [claudeSessions.length, codexSessions.length, geminiSessions.length]
   )
 
   const openPaneList = useMemo(
@@ -189,6 +204,64 @@ export default function App() {
         .filter((p): p is TerminalPaneModel => Boolean(p)),
     [workspace.layout, workspace.panes]
   )
+
+  // 三引擎全对称自适应可见度：已安装可执行文件 OR 本地有历史会话 OR 当前已开窗格绑定
+  const cachedInstalled = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('sm-installed-providers-v1')
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as Partial<ProviderAvailability['installed']>
+      if (
+        typeof parsed.claude === 'boolean' &&
+        typeof parsed.codex === 'boolean' &&
+        typeof parsed.gemini === 'boolean'
+      ) {
+        return { claude: parsed.claude, codex: parsed.codex, gemini: parsed.gemini }
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    return null
+  }, [])
+
+  useEffect(() => {
+    const detected = appInfoQuery.data?.installedProviders
+    if (!detected) return
+    try {
+      localStorage.setItem('sm-installed-providers-v1', JSON.stringify(detected))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [appInfoQuery.data?.installedProviders])
+
+  const providerAvailability = useMemo<ProviderAvailability>(() => {
+    const detected = appInfoQuery.data?.installedProviders ?? cachedInstalled
+    const installed = detected ?? {
+      claude: !isTauriRuntime() || counts.claude > 0,
+      codex: !isTauriRuntime() || counts.codex > 0,
+      gemini: counts.gemini > 0
+    }
+    const openUses = { claude: false, codex: false, gemini: false }
+    for (const p of openPaneList) {
+      if (p.agentKind !== 'shell') openUses[p.agentKind] = true
+      if (p.boundProviderId) openUses[p.boundProviderId] = true
+    }
+    return {
+      installed,
+      visible: {
+        claude: installed.claude || counts.claude > 0 || openUses.claude,
+        codex: installed.codex || counts.codex > 0 || openUses.codex,
+        gemini: installed.gemini || counts.gemini > 0 || openUses.gemini
+      },
+      detecting: isTauriRuntime() && appInfoQuery.isLoading && !detected
+    }
+  }, [appInfoQuery.data?.installedProviders, appInfoQuery.isLoading, cachedInstalled, counts, openPaneList])
+
+  useEffect(() => {
+    if (providerFilter !== 'all' && !providerAvailability.visible[providerFilter]) {
+      setProviderFilter('all')
+    }
+  }, [providerFilter, providerAvailability.visible])
 
   // 全局窗口快捷键（当焦点不在 xterm 内部时也能使用 Ctrl+K / Ctrl+B / Alt+U / Alt+方向键）
   useEffect(() => {
@@ -389,11 +462,13 @@ export default function App() {
         projectDir: string | null
       },
       direction: SplitDirection = 'horizontal',
-      targetPaneId?: string | null
+      targetPaneId?: string | null,
+      targetProvider?: ProviderId
     ) => {
       try {
         const res = await api.convertSession({
           providerId: source.providerId,
+          targetProvider,
           sessionId: source.sessionId,
           sourcePath: source.sourcePath,
           title: source.title ?? undefined
@@ -406,7 +481,7 @@ export default function App() {
         void queryClient.invalidateQueries({ queryKey: ['sessions'] })
         createPane({
           cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
-          launchKind: res.targetProvider === 'claude' ? 'claude' : 'codex',
+          launchKind: providerToLaunchKind(res.targetProvider),
           customTitle: res.newTitle ?? null,
           boundSessionId: res.newSessionId,
           boundProviderId: res.targetProvider,
@@ -415,7 +490,7 @@ export default function App() {
         })
         push(
           'success',
-          `已转换为 ${res.targetProvider === 'codex' ? 'Codex' : 'Claude Code'} 会话并在分屏启动`
+          `已转换为 ${providerLabel(res.targetProvider)} 会话并在分屏启动`
         )
       } catch (err) {
         push('error', `转换失败：${String(err)}`)
@@ -603,7 +678,8 @@ export default function App() {
       },
       onPrefetchPreview: handlePrefetchPreview,
       onOpenTerminal: (s) => handleOpenSessionInTerminal(s),
-      onConvertToSplit: (s) => void handleConvertAndOpenSplit(s, 'horizontal'),
+      onConvertToSplit: (s, targetProvider) =>
+        void handleConvertAndOpenSplit(s, 'horizontal', undefined, targetProvider),
       onRename: (s) => setRenaming(s),
       onDelete: (s) => setDeleting(s),
       onStartPointerDrag: startPointerDrag,
@@ -755,10 +831,10 @@ export default function App() {
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
   const handleOpenQuickPalette = useCallback(() => setQuickOpen(true), [])
-  const handleRefreshSessions = useCallback(
-    () => void queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-    [queryClient]
-  )
+  const handleRefreshSessions = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    void queryClient.invalidateQueries({ queryKey: ['appInfo'] })
+  }, [queryClient])
   const handleCreateTerminalFromDrawer = useCallback(
     (kind: PtyLaunchKind) =>
       createPane({
@@ -809,7 +885,7 @@ export default function App() {
     [createPane]
   )
   const handleConvertPaneCrossEngine = useCallback(
-    (pane: TerminalPaneModel, dir: SplitDirection) => {
+    (pane: TerminalPaneModel, dir: SplitDirection, targetProvider: ProviderId) => {
       if (!pane.boundProviderId || !pane.boundSessionId || !pane.boundSourcePath) return
       void handleConvertAndOpenSplit(
         {
@@ -820,7 +896,8 @@ export default function App() {
           projectDir: pane.cwd
         },
         dir,
-        pane.id
+        pane.id,
+        targetProvider
       )
     },
     [handleConvertAndOpenSplit]
@@ -838,7 +915,7 @@ export default function App() {
       const existingTitle = workspacePanesRef.current[paneId]?.customTitle
       updatePaneMeta(paneId, {
         agentKind: detected.providerId,
-        launchKind: detected.providerId === 'claude' ? 'claude' : 'codex',
+        launchKind: providerToLaunchKind(detected.providerId),
         boundProviderId: detected.providerId,
         boundSessionId: detected.sessionId,
         boundSourcePath: detected.sourcePath,
@@ -882,7 +959,8 @@ export default function App() {
     [previewing]
   )
 
-  const isFetchingAny = claudeQuery.isFetching || codexQuery.isFetching
+  const isFetchingAny =
+    claudeQuery.isFetching || codexQuery.isFetching || geminiQuery.isFetching
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--sm-surface)] text-[var(--sm-fg)]">
@@ -892,7 +970,8 @@ export default function App() {
         onToggleCollapse={handleToggleSidebar}
         allSessions={allSessions}
         counts={counts}
-        loading={claudeQuery.isLoading && codexQuery.isLoading}
+        availability={providerAvailability}
+        loading={claudeQuery.isLoading && codexQuery.isLoading && geminiQuery.isLoading}
         refreshing={isFetchingAny}
         onRefresh={handleRefreshSessions}
         isDark={theme === 'dark'}
@@ -904,7 +983,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.3.2'}
+        version={appInfoQuery.data?.version ?? '0.4.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -927,6 +1006,7 @@ export default function App() {
         <Suspense fallback={null}>
           <PreviewDrawer
             session={previewing}
+            availability={providerAvailability}
             isOpenInTerminal={workspace.boundSessionIds.has(previewing.sessionId.toLowerCase())}
             modalOpen={
               quickOpen ||
@@ -938,7 +1018,9 @@ export default function App() {
             onClose={() => setPreviewing(null)}
             onNavigate={navigatePreview}
             onOpenTerminal={(s) => handleOpenSessionInTerminal(s)}
-            onConvertToSplit={(s) => void handleConvertAndOpenSplit(s, 'horizontal')}
+            onConvertToSplit={(s, targetProvider) =>
+              void handleConvertAndOpenSplit(s, 'horizontal', undefined, targetProvider)
+            }
           />
         </Suspense>
       )}
@@ -953,6 +1035,7 @@ export default function App() {
           focusPulse={workspace.focusPulse}
           selectedDir={workspace.selectedDir}
           recentDirs={workspace.recentDirs}
+          availability={providerAvailability}
           useDarkSurface={theme === 'dark'}
           isMac={isMac}
           sessionDrag={sessionDrag}
@@ -1006,9 +1089,9 @@ export default function App() {
           className="pointer-events-none fixed z-50 flex max-w-64 items-center gap-2 rounded-lg border border-sky-400/50 bg-[#12161f]/95 px-3 py-1.5 text-xs text-zinc-100 shadow-2xl"
         >
           <span
-            className={`h-2 w-2 shrink-0 rounded-full ${
-              sessionDrag.session.providerId === 'claude' ? 'bg-[#d97757]' : 'bg-[#10a37f]'
-            }`}
+            className={`h-2 w-2 shrink-0 rounded-full ${providerDotClass(
+              sessionDrag.session.providerId
+            )}`}
           />
           <span className="truncate font-medium">
             {sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 10)}
@@ -1025,6 +1108,7 @@ export default function App() {
             openPanes={openPaneList}
             activePaneId={workspace.activePaneId}
             boundSessionIds={workspace.boundSessionIds}
+            availability={providerAvailability}
             isDark={theme === 'dark'}
             isMac={isMac}
             onClose={() => setQuickOpen(false)}
