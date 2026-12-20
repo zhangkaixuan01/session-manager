@@ -221,6 +221,93 @@ pub fn head(p: &Path, count: usize) -> Result<Vec<Value>> {
     read_lines(p, count, MAX_HISTORY)
 }
 
+fn read_small_text(p: &Path, max: u64) -> Option<String> {
+    let mut s = String::new();
+    File::open(p).ok()?.take(max).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Current Git branch for `dir` by reading `.git/HEAD` directly (no `git` subprocess).
+/// Handles worktrees / submodules where `.git` is a `gitdir: <path>` file, and returns
+/// `@<sha7>` for a detached HEAD.
+pub fn resolve_git_branch(dir: &Path) -> Option<String> {
+    for d in dir.ancestors().take(32) {
+        let dot_git = d.join(".git");
+        let Ok(meta) = fs::metadata(&dot_git) else {
+            continue;
+        };
+        let git_dir = if meta.is_dir() {
+            dot_git
+        } else if meta.is_file() {
+            let text = read_small_text(&dot_git, 4096)?;
+            let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+            let p = PathBuf::from(target);
+            if p.is_absolute() {
+                p
+            } else {
+                d.join(p)
+            }
+        } else {
+            return None;
+        };
+        let head = read_small_text(&git_dir.join("HEAD"), 512)?;
+        let head = head.trim();
+        if let Some(r) = head.strip_prefix("ref:") {
+            let r = r.trim();
+            let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+            return (!name.is_empty()).then(|| name.to_owned());
+        }
+        if head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(format!("@{}", &head[..7]));
+        }
+        return None;
+    }
+    None
+}
+
+/// Like [`head`], but lines starting with `skip_prefix` neither count toward `count` nor get
+/// parsed (Claude forks can open with dozens of large `file-history-snapshot` records before
+/// the first `cwd`). Only skipped bytes are capped by `max_skipped_bytes`, so ordinary
+/// sessions read exactly like [`head`].
+pub fn head_skipping(
+    p: &Path,
+    count: usize,
+    skip_prefix: &str,
+    max_skipped_bytes: u64,
+) -> Result<Vec<Value>> {
+    let mut input = reader(p)?;
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    let mut skipped = 0u64;
+    let mut line = String::new();
+    while out.len() < count {
+        line.clear();
+        let n = input
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if n as u64 > MAX_LINE || total > MAX_HISTORY {
+            return Err("会话超过安全读取上限".into());
+        }
+        if line.starts_with(skip_prefix) {
+            skipped += n as u64;
+            if skipped > max_skipped_bytes {
+                break;
+            }
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str(&line) {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
 pub fn history(p: &Path) -> Result<Vec<Value>> {
     read_lines(p, usize::MAX, MAX_HISTORY)
 }

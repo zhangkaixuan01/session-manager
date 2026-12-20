@@ -13,12 +13,81 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        LazyLock,
+        LazyLock, Mutex,
     },
-    time::UNIX_EPOCH,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 static SEARCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// One OS process table shared by the Claude / Codex / Gemini live scans. The three list
+/// queries poll on their own timers and coincide at startup and every 30 s; without sharing,
+/// each walks the whole process table separately.
+static PROC_SNAPSHOT: LazyLock<Mutex<(Option<Instant>, sysinfo::System)>> =
+    LazyLock::new(|| Mutex::new((None, sysinfo::System::new())));
+const PROC_SNAPSHOT_TTL: Duration = Duration::from_secs(2);
+
+/// Force the next live scan to re-read the process table (used before destructive actions).
+pub fn invalidate_process_snapshot() {
+    if let Ok(mut guard) = PROC_SNAPSHOT.lock() {
+        guard.0 = None;
+    }
+}
+
+fn with_process_snapshot<T>(f: impl FnOnce(&mut sysinfo::System) -> T) -> T {
+    let mut guard = PROC_SNAPSHOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (refreshed_at, system) = &mut *guard;
+    if refreshed_at.is_none_or(|t| t.elapsed() >= PROC_SNAPSHOT_TTL) {
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        *refreshed_at = Some(Instant::now());
+    }
+    f(system)
+}
+
+/// Candidate PIDs whose lowercased name contains any of `needles`, with argv (fetched once per
+/// process) and a fresh cwd. Returns `(name_lower, argv_joined, cwd)` per process.
+fn scan_candidate_processes(needles: &[&str]) -> Vec<(String, String, Option<String>)> {
+    with_process_snapshot(|system| {
+        let pids: Vec<sysinfo::Pid> = system
+            .processes()
+            .iter()
+            .filter_map(|(pid, p)| {
+                let name = p.name().to_string_lossy().to_ascii_lowercase();
+                needles.iter().any(|n| name.contains(n)).then_some(*pid)
+            })
+            .collect();
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&pids),
+            false,
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+                .with_cwd(sysinfo::UpdateKind::Always),
+        );
+        pids.iter()
+            .filter_map(|pid| system.process(*pid))
+            .map(|p| {
+                let name = p.name().to_string_lossy().to_ascii_lowercase();
+                let cmd = p
+                    .cmd()
+                    .iter()
+                    .map(|s| s.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let cwd = p.cwd().map(|c| c.to_string_lossy().into_owned());
+                (name, cmd, cwd)
+            })
+            .collect()
+    })
+}
 
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -187,10 +256,7 @@ pub fn live_by_pid_with_system(roots: &Roots, system: &sysinfo::System) -> HashM
 }
 
 pub fn live_by_pid(roots: &Roots) -> HashMap<u32, String> {
-    let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-    );
-    live_by_pid_with_system(roots, &system)
+    with_process_snapshot(|system| live_by_pid_with_system(roots, system))
 }
 
 pub fn live(roots: &Roots) -> HashSet<String> {
@@ -230,56 +296,25 @@ pub fn recent_codex_files(roots: &Roots) -> Vec<PathBuf> {
 
 pub fn live_codex(roots: &Roots) -> HashSet<String> {
     let mut result = HashSet::new();
-    // Phase 1: lightweight process-name snapshot without opening Win32 PEB handles across all OS processes
-    let mut system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-    );
-    let candidate_pids: Vec<sysinfo::Pid> = system
-        .processes()
-        .iter()
-        .filter_map(|(pid, proc_info)| {
-            let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
-            (name.contains("codex") || name.contains("node") || name.contains("bun"))
-                .then_some(*pid)
-        })
-        .collect();
-    if candidate_pids.is_empty() {
+    let candidates = scan_candidate_processes(&["codex", "node", "bun"]);
+    if candidates.is_empty() {
         return result;
     }
-
-    // Phase 2: fetch cmdline & cwd ONLY for the few candidate PIDs (cuts syscalls by ~50x on Windows)
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&candidate_pids),
-        false,
-        sysinfo::ProcessRefreshKind::nothing()
-            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-            .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
-    );
 
     let mut unflagged_codex_cwds: HashSet<String> = HashSet::new();
     let mut has_any_unflagged_codex = false;
 
-    for pid in &candidate_pids {
-        let Some(process) = system.process(*pid) else {
-            continue;
-        };
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        let cmd_joined = process
-            .cmd()
-            .iter()
-            .map(|s| s.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
+    for (name, cmd_joined, cwd) in &candidates {
         if name.contains("codex") || cmd_joined.to_ascii_lowercase().contains("codex") {
             let mut found_uuid = false;
-            for m in UUID_RE.find_iter(&cmd_joined) {
+            for m in UUID_RE.find_iter(cmd_joined) {
                 result.insert(m.as_str().to_lowercase());
                 found_uuid = true;
             }
             if !found_uuid {
                 has_any_unflagged_codex = true;
-                if let Some(cwd) = process.cwd() {
-                    let key = storage::normalize_dir_key(&cwd.to_string_lossy());
+                if let Some(cwd) = cwd {
+                    let key = storage::normalize_dir_key(cwd);
                     if !key.is_empty() {
                         unflagged_codex_cwds.insert(key);
                     }
@@ -368,55 +403,26 @@ fn is_gemini_cli_process(name_lower: &str, cmd_lower: &str) -> bool {
 
 pub fn live_gemini(roots: &Roots) -> HashSet<String> {
     let mut result = HashSet::new();
-    let mut system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-    );
-    let candidate_pids: Vec<sysinfo::Pid> = system
-        .processes()
-        .iter()
-        .filter_map(|(pid, proc_info)| {
-            let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
-            (name.contains("gemini") || name.contains("node") || name.contains("bun"))
-                .then_some(*pid)
-        })
-        .collect();
-    if candidate_pids.is_empty() {
+    let candidates = scan_candidate_processes(&["gemini", "node", "bun"]);
+    if candidates.is_empty() {
         return result;
     }
-
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&candidate_pids),
-        false,
-        sysinfo::ProcessRefreshKind::nothing()
-            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-            .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
-    );
 
     let mut unflagged_cwds: HashSet<String> = HashSet::new();
     let mut has_unflagged = false;
 
-    for pid in &candidate_pids {
-        let Some(process) = system.process(*pid) else {
-            continue;
-        };
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        let cmd_joined = process
-            .cmd()
-            .iter()
-            .map(|s| s.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
+    for (name, cmd_joined, cwd) in &candidates {
         let cmd_lower = cmd_joined.to_ascii_lowercase();
-        if is_gemini_cli_process(&name, &cmd_lower) {
+        if is_gemini_cli_process(name, &cmd_lower) {
             let mut found_uuid = false;
-            for m in UUID_RE.find_iter(&cmd_joined) {
+            for m in UUID_RE.find_iter(cmd_joined) {
                 result.insert(m.as_str().to_lowercase());
                 found_uuid = true;
             }
             if !found_uuid {
                 has_unflagged = true;
-                if let Some(cwd) = process.cwd() {
-                    let key = storage::normalize_dir_key(&cwd.to_string_lossy());
+                if let Some(cwd) = cwd {
+                    let key = storage::normalize_dir_key(cwd);
                     if !key.is_empty() {
                         unflagged_cwds.insert(key);
                     }
@@ -438,7 +444,7 @@ pub fn live_gemini(roots: &Roots) -> HashSet<String> {
             if now_ms.saturating_sub(mod_ms) > 5 * 60 * 1000 {
                 continue;
             }
-            let Ok(Some(conv)) = crate::gemini::load_conversation(&p) else {
+            let Ok(Some(conv)) = crate::gemini::read_header_meta(&p) else {
                 continue;
             };
             let sid_lower = conv.session_id.to_lowercase();
@@ -783,7 +789,16 @@ fn apply_claude_marker(
 }
 
 fn scan_file(path: &Path, provider: Provider) -> Result<Option<Session>> {
-    let head = storage::head(path, 40)?;
+    let head = if provider == Provider::Claude {
+        storage::head_skipping(
+            path,
+            40,
+            "{\"type\":\"file-history-snapshot\"",
+            2 * 1024 * 1024,
+        )?
+    } else {
+        storage::head(path, 40)?
+    };
     let compressed = path.extension().is_some_and(|e| e == "zst");
     let tail = if compressed {
         Vec::new()
@@ -1145,9 +1160,19 @@ fn extract_match_snippet(text: &str, query_lower: &str) -> Option<String> {
     Some(snippet)
 }
 
-/// Fast streaming full-text search across local Claude & Codex conversation histories.
+/// Fast streaming full-text search across local Claude, Codex & Gemini conversation histories.
 /// Returns `sessionId -> matched context snippet` for up to 120 matching sessions.
 pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
+    search_contents_impl(roots, query, false)
+}
+
+/// Same as [`search_contents`], but abandons the scan as soon as a newer call starts. Used by
+/// the UI search box so stale keystrokes never keep the disk busy.
+pub fn search_contents_latest(roots: &Roots, query: &str) -> HashMap<String, String> {
+    search_contents_impl(roots, query, true)
+}
+
+fn search_contents_impl(roots: &Roots, query: &str, cancellable: bool) -> HashMap<String, String> {
     use std::io::{BufRead, Read};
     const MAX_MATCHED_SESSIONS: usize = 120;
     const MAX_SEARCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -1156,7 +1181,12 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
     if trimmed.chars().count() < 2 {
         return HashMap::new();
     }
-    let my_gen = SEARCH_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    let my_gen = if cancellable {
+        SEARCH_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+    } else {
+        0
+    };
+    let superseded = || cancellable && SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen;
     let q_lower = trimmed.to_lowercase();
     let mut hits = HashMap::new();
 
@@ -1180,9 +1210,7 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
         paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
 
         for path in paths {
-            if hits.len() >= MAX_MATCHED_SESSIONS
-                || SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen
-            {
+            if hits.len() >= MAX_MATCHED_SESSIONS || superseded() {
                 return hits;
             }
             let Ok(meta) = fs::metadata(&path) else {
@@ -1279,8 +1307,7 @@ pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
     let mut gemini_paths = crate::gemini::chat_files(&roots.gemini.join("tmp"));
     gemini_paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
     for path in gemini_paths {
-        if hits.len() >= MAX_MATCHED_SESSIONS || SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen
-        {
+        if hits.len() >= MAX_MATCHED_SESSIONS || superseded() {
             return hits;
         }
         let Ok(meta) = fs::metadata(&path) else {

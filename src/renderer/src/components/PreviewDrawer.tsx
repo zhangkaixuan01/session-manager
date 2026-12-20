@@ -82,6 +82,42 @@ export function PreviewDrawer({
     [q.data?.messages]
   )
 
+  const [copiedAll, setCopiedAll] = useState(false)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    }
+  }, [])
+  useEffect(() => {
+    setCopiedAll(false)
+  }, [session?.sessionId])
+
+  const copyConversationMarkdown = useCallback(async () => {
+    if (!session || turnGroups.length === 0) return
+    const assistantLabel = providerShortLabel(session.providerId)
+    const meta = [
+      providerShortLabel(session.providerId),
+      session.projectDir ?? null,
+      formatTime(session.lastActiveAt ?? session.createdAt)
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    const parts = [`# ${session.title ?? session.sessionId}`, `> ${meta}`]
+    for (const group of turnGroups) {
+      parts.push(`### ${group.role === 'user' ? '我' : assistantLabel}`)
+      parts.push(group.steps.map((s) => s.text.trim()).join('\n\n'))
+    }
+    try {
+      await api.copyText(`${parts.join('\n\n')}\n`)
+      setCopiedAll(true)
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = setTimeout(() => setCopiedAll(false), 1500)
+    } catch {
+      // 剪贴板不可用时保持静默
+    }
+  }, [session, turnGroups])
+
   const syncScrollEdgeState = useCallback(() => {
     if (scrollRafRef.current !== null) return
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -213,14 +249,29 @@ export function PreviewDrawer({
               <span className="shrink-0">{formatTime(session.lastActiveAt ?? session.createdAt)}</span>
             </div>
           </div>
-          <button
-            type="button"
-            title="关闭预览 (Esc)"
-            onClick={onClose}
-            className="rounded-md p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title={copiedAll ? '已复制' : '复制对话为 Markdown'}
+              disabled={!hasMessages}
+              onClick={() => void copyConversationMarkdown()}
+              className="rounded-md p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {copiedAll ? (
+                <Check className="h-4 w-4 text-emerald-500" />
+              ) : (
+                <Copy className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              title="关闭预览 (Esc)"
+              onClick={onClose}
+              className="rounded-md p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* 1-Click 直达终端动作条 */}

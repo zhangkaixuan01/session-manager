@@ -86,6 +86,8 @@ export interface AppInfo {
   homeDir?: string | null
   /** 本机已探测到的 CLI 可执行文件状态 */
   installedProviders?: InstalledProviders
+  /** Windows 系统 Build 号（用于 xterm ConPTY 重绘对齐） */
+  windowsBuildNumber?: number | null
 }
 
 export type UpdateInstallKind =
@@ -136,6 +138,8 @@ export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex' | '
 export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
 export type PaneAttentionKind = 'needs-input' | 'done' | null
+/** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入 */
+export type PaneStatusSignal = 'done' | 'ack'
 
 export interface BoundSessionLiveState {
   paneId: string

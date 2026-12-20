@@ -78,7 +78,10 @@ pub struct DetectedSession {
 
 struct PtyEntry {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Non-blocking handoff to this pane's dedicated writer thread. Writing directly while
+    /// holding `entries` would freeze every pane (and the IPC thread) whenever a busy CLI
+    /// stops draining stdin and the ConPTY / tty input buffer fills up.
+    input_tx: mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     cwd: String,
@@ -385,6 +388,17 @@ impl PtyManager {
             let _ = writer.flush();
         }
 
+        // Dedicated per-pane writer: preserves input order, and blocking writes only ever
+        // stall this thread. Dropping the entry drops the sender, which ends the thread.
+        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            while let Ok(chunk) = input_rx.recv() {
+                if writer.write_all(&chunk).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        });
+
         let spawned_at_ms = Utc::now().timestamp_millis();
 
         // Zero-echo-lag reader + burst coalescer: small interactive outputs send immediately;
@@ -464,7 +478,7 @@ impl PtyManager {
             args.pane_id.clone(),
             PtyEntry {
                 master: pair.master,
-                writer,
+                input_tx,
                 killer,
                 pid,
                 cwd: effective_cwd.clone(),
@@ -483,18 +497,17 @@ impl PtyManager {
     }
 
     pub fn write(&self, pane_id: &str, data: &str) -> Result<()> {
-        let mut map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
-        let Some(entry) = map.get_mut(pane_id) else {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        let Some(entry) = map.get(pane_id) else {
             return Err("终端会话不存在或已关闭".into());
         };
         entry
-            .writer
-            .write_all(data.as_bytes())
-            .map_err(|e| format!("终端写入失败：{e}"))?;
-        entry
-            .writer
-            .flush()
-            .map_err(|e| format!("终端刷新失败：{e}"))
+            .input_tx
+            .send(data.as_bytes().to_vec())
+            .map_err(|_| "终端输入通道已关闭".into())
     }
 
     pub fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
@@ -765,7 +778,7 @@ impl PtyManager {
                 if modified_ms < min_time_ms {
                     continue;
                 }
-                let Ok(Some(conv)) = crate::gemini::load_conversation(&p) else {
+                let Ok(Some(conv)) = crate::gemini::read_header_meta(&p) else {
                     continue;
                 };
                 if claimed.contains(&conv.session_id.to_lowercase()) {

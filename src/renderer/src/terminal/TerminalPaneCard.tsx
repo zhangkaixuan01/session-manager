@@ -16,6 +16,7 @@ import {
   Columns2,
   Compass,
   Eraser,
+  GitBranch,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -31,6 +32,7 @@ import {
 import type {
   PaneAgentKind,
   PaneRuntimeStatus,
+  PaneStatusSignal,
   ProviderAvailability,
   ProviderId,
   PtyLaunchKind,
@@ -42,11 +44,20 @@ import { api } from '../api'
 import {
   baseName,
   conversionTargetsFor,
-  escapeShellPath,
+  formatPastedPath,
   isImeComposing,
   providerShortLabel
 } from '../utils'
-import { classifyTerminalTitle, detectNeedsInputPrompt } from './agentStatus'
+import {
+  classifyOsc9,
+  classifyTerminalTitle,
+  detectNeedsInputPrompt,
+  isAutomaticTerminalReply,
+  notificationNeedsInput,
+  parseOsc777Notify,
+  parseProgramStatus
+} from './agentStatus'
+import { getWindowsPty, registerPanePaster, subscribeWindowsPty } from './terminalRuntime'
 
 export interface PaneRect {
   left: number
@@ -110,7 +121,8 @@ export interface TerminalPaneCardProps {
     paneId: string,
     status: PaneRuntimeStatus,
     detectedAgent?: PaneAgentKind | null,
-    needsInputHint?: boolean
+    needsInputHint?: boolean,
+    signal?: PaneStatusSignal
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void
@@ -250,6 +262,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   }>({ lastFitAt: 0, timer: null })
 
   const [renaming, setRenaming] = useState(false)
+  const [gitBranch, setGitBranch] = useState<string | null>(null)
+  const gitRefreshRef = useRef<() => void>(() => {})
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   const skipBlurSubmitRef = useRef(false)
@@ -371,6 +385,35 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     }
   }, [searchOpen])
 
+  // 当前 Git 分支：纯读 .git/HEAD，目录变化时立即刷新，每次 Shell 提示符出现时去抖刷新（覆盖 git checkout）
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cwd = pane.cwd
+    const fetchBranch = () => {
+      if (!cwd) {
+        setGitBranch(null)
+        return
+      }
+      void api
+        .resolveGitBranch(cwd)
+        .then((branch) => {
+          if (!cancelled) setGitBranch((prev) => (prev === branch ? prev : branch))
+        })
+        .catch(() => {})
+    }
+    fetchBranch()
+    gitRefreshRef.current = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(fetchBranch, 600)
+    }
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      gitRefreshRef.current = () => {}
+    }
+  }, [pane.cwd])
+
   const handleSmartPaste = useCallback(async () => {
     const text = await api.readClipboardText()
     if (text) {
@@ -380,8 +423,14 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     try {
       const savedImg = await api.saveClipboardImage()
       if (savedImg) {
-        const escaped = escapeShellPath(savedImg, latestRef.current.isMac)
-        await api.ptyWrite(latestRef.current.pane.id, `${escaped} `)
+        const formatted = formatPastedPath(savedImg, latestRef.current.isMac)
+        // 走 xterm 括号粘贴：Claude Code / Codex 会把括号内的图片路径识别为 [Image #N] 附件
+        if (termRef.current) {
+          termRef.current.paste(formatted)
+          termRef.current.paste(' ')
+        } else {
+          await api.ptyWrite(latestRef.current.pane.id, `${formatted} `)
+        }
         latestRef.current.onToast('info', '已将剪贴板截图保存并粘贴路径到终端')
       }
     } catch (err) {
@@ -422,6 +471,21 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let writeFlushRaf: number | null = null
     let pendingWriteBuf = ''
     let lastActivityAt = Date.now()
+    let lastUserInputAt = 0
+    let bootedAt = 0
+    /**
+     * CLI 通过 OSC 7501 直接报告状态时，标题动画与输出静默推断全部让位。
+     * working / blocked 期间始终接管（CLI 会报告下一次转换）；空闲或结束后 90s 自动释放，
+     * 避免 CLI 静默退出且 Shell 不发目录信号时（如 macOS zsh），后续启动的 Claude 等失去状态识别。
+     */
+    let programStatusAt = 0
+    let programStatusLive = false
+    const programStatusOwns = () =>
+      programStatusAt > 0 && (programStatusLive || Date.now() - programStatusAt < 90_000)
+    const releaseProgramStatus = () => {
+      programStatusAt = 0
+      programStatusLive = false
+    }
     let recentOutputTail = ''
     lastPtySizeRef.current = { cols: 0, rows: 0 }
 
@@ -454,7 +518,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       lineHeight: 1.32,
       scrollback: 3500,
       macOptionIsMeta: true,
-      theme: useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME
+      theme: useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME,
+      windowsPty: getWindowsPty()
+    })
+    const unsubscribeWindowsPty = subscribeWindowsPty((next) => {
+      term.options.windowsPty = next ?? {}
     })
 
     const fitAddon = new FitAddon()
@@ -493,6 +561,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     termRef.current = term
     fitRef.current = fitAddon
     searchRef.current = searchAddon
+    const unregisterPaster = registerPanePaster(pane.id, (text) => term.paste(text))
 
     const syncLiveCwd = (rawDir: string) => {
       const cleaned = rawDir.trim().replace(/[\\/]+$/, '')
@@ -501,12 +570,86 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       latestRef.current.onCwdChanged(pane.id, cleaned)
     }
 
-    // Windows Terminal OSC 9;9;<cwd> 实时目录跟踪（PowerShell cd 后 0 延迟同步窗格目录与项目分组外框）
+    /** CLI 原生通知信号（OSC 9 / OSC 777 / BEL）→ 注意力雷达；纯 Shell 窗格与 OSC 7501 接管时忽略 */
+    const handleNativeNotification = (message: string) => {
+      const curr = latestRef.current.pane
+      if (disposed || programStatusOwns()) return
+      if (curr.agentKind === 'shell' && !curr.boundSessionId) return
+      if (outputIdleTimer) {
+        clearTimeout(outputIdleTimer)
+        outputIdleTimer = null
+      }
+      const needsInput = notificationNeedsInput(message, recentOutputTail)
+      latestRef.current.onStatusChange(
+        pane.id,
+        'idle',
+        null,
+        needsInput,
+        needsInput ? undefined : 'done'
+      )
+    }
+
+    // Windows Terminal OSC 9;9;<cwd> 实时目录跟踪；其余 OSC 9;<文本> 是 CLI 发出的桌面通知
     const osc9Sub = term.parser.registerOscHandler(9, (data) => {
-      if (!data.startsWith('9;')) return false
-      const dir = data.slice(2).replace(/^"(.*)"$/, '$1').trim()
-      if (dir) syncLiveCwd(dir)
+      const parsed = classifyOsc9(data)
+      if (!parsed) return false
+      if (parsed.kind === 'cwd') {
+        // Shell 提示符重新出现 → CLI 已退出，释放 OSC 7501 状态接管
+        releaseProgramStatus()
+        gitRefreshRef.current()
+        syncLiveCwd(parsed.dir)
+      } else if (parsed.kind === 'notify') {
+        handleNativeNotification(parsed.message)
+      }
       return true
+    })
+
+    // OSC 777;notify;<title>;<body>（rxvt / Ghostty 系桌面通知）
+    const osc777Sub = term.parser.registerOscHandler(777, (data) => {
+      const message = parseOsc777Notify(data)
+      if (message === null) return false
+      handleNativeNotification(message)
+      return true
+    })
+
+    // OSC 7501 Program Status Protocol：Codex 0.163+ 等 CLI 直接报告自身状态。
+    // 只被动解析，不回应 `?` 探针：回应后 Claude 会停止在标题里输出状态符号。
+    const osc7501Sub = term.parser.registerOscHandler(7501, (data) => {
+      const report = parseProgramStatus(data)
+      if (!report) return true
+      if (report.state === 'clear') {
+        releaseProgramStatus()
+        return true
+      }
+      programStatusAt = Date.now()
+      programStatusLive = report.state === 'working' || report.state === 'blocked'
+      if (outputIdleTimer) {
+        clearTimeout(outputIdleTimer)
+        outputIdleTimer = null
+      }
+      if (promptCheckTimer) {
+        clearTimeout(promptCheckTimer)
+        promptCheckTimer = null
+      }
+      const agent = report.agent ?? null
+      if (report.state === 'working') {
+        latestRef.current.onStatusChange(pane.id, 'working', agent, false)
+      } else if (report.state === 'blocked') {
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, true)
+      } else if (report.state === 'done' || report.state === 'error') {
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, 'done')
+      } else {
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, false)
+      }
+      return true
+    })
+
+    // BEL：CLI 等待审批或结束一轮时的响铃。启动 800ms 内、用户按键后 250ms 内的响铃
+    // （退格到头、Tab 补全失败等本地 Shell 响铃）一律忽略。
+    const bellSub = term.onBell(() => {
+      const now = Date.now()
+      if (!spawned || now - bootedAt < 800 || now - lastUserInputAt < 250) return
+      handleNativeNotification('')
     })
 
     // Unix / macOS OSC 7;file://host/path 实时目录跟踪
@@ -518,7 +661,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           if (!latestRef.current.isMac && /^\/[a-zA-Z]:/.test(p)) {
             p = p.slice(1).replace(/\//g, '\\')
           }
-          if (p) syncLiveCwd(p)
+          if (p) {
+            releaseProgramStatus()
+            gitRefreshRef.current()
+            syncLiveCwd(p)
+          }
           return true
         }
       } catch {
@@ -559,6 +706,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       if (cmdOrCtrl && !ev.shiftKey && !ev.altKey && ev.code === 'KeyF') {
         ev.preventDefault()
         setSearchOpen(true)
+        return false
+      }
+      // 恢复刚关闭的窗格：交给窗口级快捷键处理，不写入 PTY
+      if (cmdOrCtrl && ev.shiftKey && !ev.altKey && ev.code === 'KeyT') {
         return false
       }
       // 关闭当前窗格：Windows Ctrl+Shift+W / macOS Cmd+W
@@ -660,9 +811,19 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     const dataSub = term.onData((input) => {
       if (!spawned || disposed) return
-      lastActivityAt = Date.now()
-      if (latestRef.current.pane.attention || latestRef.current.pane.unreadDone) {
-        latestRef.current.onFocus(pane.id)
+      const userTyped = !isAutomaticTerminalReply(input)
+      if (userTyped) {
+        lastActivityAt = Date.now()
+        lastUserInputAt = lastActivityAt
+        if (latestRef.current.pane.attention || latestRef.current.pane.unreadDone) {
+          latestRef.current.onStatusChange(
+            pane.id,
+            latestRef.current.pane.status,
+            null,
+            false,
+            'ack'
+          )
+        }
       }
       void api.ptyWrite(pane.id, input).catch(() => {})
       if (
@@ -687,7 +848,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     const titleSub = term.onTitleChange((oscTitle) => {
       if (disposed) return
       const { status, detectedAgent, forceNeedsInput } = classifyTerminalTitle(oscTitle)
-      if (status !== null) {
+      if (status !== null && !programStatusOwns()) {
         oscOwnedStatus = true
         if (outputIdleTimer) {
           clearTimeout(outputIdleTimer)
@@ -721,6 +882,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       const rows = Math.max(6, term.rows || 26)
       lastPtySizeRef.current = { cols, rows }
       spawned = true
+      bootedAt = Date.now()
       const currentPane = latestRef.current.pane
       void api
         .ptySpawn(
@@ -752,7 +914,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
               // 交互式权限询问雷达：即便 CLI 的 OSC 标题动画仍在转，若输出静默 1.1s 且尾部停在 (y/n) 等审批提示，也精准触发「待确认」
               if (promptCheckTimer) clearTimeout(promptCheckTimer)
-              if (latestRef.current.pane.agentKind !== 'shell') {
+              if (latestRef.current.pane.agentKind !== 'shell' && !programStatusOwns()) {
                 promptCheckTimer = setTimeout(() => {
                   if (!disposed && detectNeedsInputPrompt(recentOutputTail)) {
                     latestRef.current.onStatusChange(
@@ -766,7 +928,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               }
 
               // Output-burst fallback activity tracker when CLI does not emit OSC spinner titles
-              if (!oscOwnedStatus && latestRef.current.pane.agentKind !== 'shell') {
+              if (
+                !oscOwnedStatus &&
+                !programStatusOwns() &&
+                latestRef.current.pane.agentKind !== 'shell'
+              ) {
                 if (chunkStr.length > 20) {
                   latestRef.current.onStatusChange(pane.id, 'working', null, false)
                 }
@@ -783,6 +949,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 }, 2200)
               }
             } else if (ev.type === 'exit') {
+              releaseProgramStatus()
               if (writeFlushRaf !== null) {
                 cancelAnimationFrame(writeFlushRaf)
                 writeFlushRaf = null
@@ -873,10 +1040,15 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         resizeThrottleRef.current.timer = null
       }
       clearInterval(detectTimer)
+      unsubscribeWindowsPty()
+      unregisterPaster()
       if (outputIdleTimer) clearTimeout(outputIdleTimer)
       if (promptCheckTimer) clearTimeout(promptCheckTimer)
       osc9Sub.dispose()
       osc7Sub.dispose()
+      osc777Sub.dispose()
+      osc7501Sub.dispose()
+      bellSub.dispose()
       dataSub.dispose()
       titleSub.dispose()
       termRef.current = null
@@ -1294,6 +1466,16 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 </span>
               )}
             </button>
+          )}
+
+          {gitBranch && !renaming && paneWidth >= (pane.customTitle ? 390 : 280) && (
+            <span
+              title={`Git 分支：${gitBranch}`}
+              className="inline-flex max-w-[120px] shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-[var(--sm-muted)]"
+            >
+              <GitBranch className="h-2.5 w-2.5 shrink-0 opacity-75" />
+              <span className="truncate">{gitBranch}</span>
+            </span>
           )}
 
           {/* 多开并发注意力雷达徽章：区分「待确认」(amber 呼吸) 与「已完成」(emerald) */}

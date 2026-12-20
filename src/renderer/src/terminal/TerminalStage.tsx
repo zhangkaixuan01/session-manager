@@ -5,6 +5,7 @@ import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
 import type {
   PaneAgentKind,
   PaneRuntimeStatus,
+  PaneStatusSignal,
   ProviderAvailability,
   ProviderId,
   PtyLaunchKind,
@@ -15,7 +16,8 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api, isTauriRuntime } from '../api'
-import { baseName, escapeShellPath, normalizeProjectKey, projectRootFromCwd } from '../utils'
+import { baseName, formatPastedPath, normalizeProjectKey, projectRootFromCwd } from '../utils'
+import { pasteIntoPane } from './terminalRuntime'
 import {
   analyzeProjectSubtrees,
   collectLeafIds,
@@ -187,7 +189,8 @@ export const TerminalStage = memo(function TerminalStage({
     paneId: string,
     status: PaneRuntimeStatus,
     detectedAgent?: PaneAgentKind | null,
-    needsInputHint?: boolean
+    needsInputHint?: boolean,
+    signal?: PaneStatusSignal
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void
@@ -555,13 +558,20 @@ export const TerminalStage = memo(function TerminalStage({
           const targetId = hitTestPane(payload.position.x, payload.position.y)
           setExternalDropPaneId(null)
           if (targetId && payload.paths.length > 0) {
-            const escaped = payload.paths
-              .map((p) => escapeShellPath(p, latestDropState.current.isMac))
-              .join(' ')
+            const isMacNow = latestDropState.current.isMac
             latestDropState.current.onFocusPane(targetId)
-            void api.ptyWrite(targetId, `${escaped} `).catch((err) => {
-              latestDropState.current.onToast('error', `写入文件路径失败：${String(err)}`)
-            })
+            // 逐个路径走括号粘贴，使拖入的图片在 Claude Code / Codex 中成为附件而非普通文字
+            let pasted = true
+            for (const p of payload.paths) {
+              pasted = pasteIntoPane(targetId, formatPastedPath(p, isMacNow)) && pasted
+              pasteIntoPane(targetId, ' ')
+            }
+            if (!pasted) {
+              const escaped = payload.paths.map((p) => formatPastedPath(p, isMacNow)).join(' ')
+              void api.ptyWrite(targetId, `${escaped} `).catch((err) => {
+                latestDropState.current.onToast('error', `写入文件路径失败：${String(err)}`)
+              })
+            }
           }
         }
       })

@@ -82,6 +82,8 @@ export const api = {
   ptyDetectSession: (paneId: string, claimedIds: string[]) =>
     invoke<DetectedSession | null>('pty_detect_session', { paneId, claimedIds }),
 
+  resolveGitBranch: (cwd: string) => invoke<string | null>('resolve_git_branch', { cwd }),
+
   setTheme: (theme: 'light' | 'dark') =>
     invoke<void>('set_theme', { theme }),
 

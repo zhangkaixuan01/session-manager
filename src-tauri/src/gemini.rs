@@ -998,6 +998,34 @@ impl Accumulator {
     }
 }
 
+/// Session identity read from the first records only, for hot paths (live detection, pane
+/// auto-binding) that poll active sessions which may grow to tens of MB.
+#[derive(Debug, Clone)]
+pub struct GeminiHeaderMeta {
+    pub session_id: String,
+    pub project_hash: Option<String>,
+    pub cwd: Option<String>,
+    pub start_time: Option<i64>,
+}
+
+pub fn read_header_meta(path: &Path) -> Result<Option<GeminiHeaderMeta>> {
+    let conv = if path.extension().is_some_and(|e| e == "json") {
+        load_conversation(path)?
+    } else {
+        let mut acc = Accumulator::new();
+        for v in &storage::head(path, 16)? {
+            acc.process_record(v);
+        }
+        acc.finalize()
+    };
+    Ok(conv.map(|c| GeminiHeaderMeta {
+        session_id: c.session_id,
+        project_hash: c.project_hash,
+        cwd: c.cwd,
+        start_time: c.start_time,
+    }))
+}
+
 pub fn load_conversation(path: &Path) -> Result<Option<LoadedGeminiConversation>> {
     if path.extension().is_some_and(|e| e == "json") {
         let doc = read_legacy_json(path)?;
@@ -1090,6 +1118,7 @@ pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<S
                 && !is_internal_gemini_context(&m.text)
                 && !m.text.trim().is_empty()
                 && !m.text.trim_start().starts_with('/')
+                && !m.text.trim_start().starts_with('?')
         })
         .or_else(|| {
             conv.messages.iter().find(|m| {

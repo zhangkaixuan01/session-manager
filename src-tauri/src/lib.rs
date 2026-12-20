@@ -177,6 +177,8 @@ impl Backend {
     }
 
     pub fn delete(&self, args: FileArgs) -> Result<Value> {
+        // Deletion must see processes started within the shared snapshot's TTL.
+        sessions::invalidate_process_snapshot();
         let path = self
             .roots
             .verify(args.provider_id, &args.source_path, None)?;
@@ -452,9 +454,11 @@ async fn search_session_contents(
     query: String,
 ) -> Result<HashMap<String, String>> {
     let roots = state.roots.clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(sessions::search_contents(&roots, &query)))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(sessions::search_contents_latest(&roots, &query))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -515,6 +519,19 @@ async fn pty_spawn(
 #[tauri::command]
 fn pty_write(pty_state: State<'_, SharedPty>, pane_id: String, data: String) -> Result<()> {
     pty_state.write(&pane_id, &data)
+}
+
+#[tauri::command]
+async fn resolve_git_branch(cwd: String) -> Result<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Ok(storage::resolve_git_branch(Path::new(trimmed)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -763,6 +780,20 @@ fn app_info(app: tauri::AppHandle) -> Value {
         "os": std::env::consts::OS,
         "homeDir": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
         "installedProviders": detect_installed_providers(),
+        "windowsBuildNumber": windows_build_number(),
+    })
+}
+
+/// Windows build number (e.g. 26100) read by sysinfo from the registry, no subprocess.
+fn windows_build_number() -> Option<u32> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    sysinfo::System::kernel_version().and_then(|v| {
+        v.split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u32>().ok())
+            .find(|n| *n >= 10_000)
     })
 }
 
@@ -1007,6 +1038,7 @@ pub fn run() {
             pty_inspect,
             pty_has_any_busy,
             pty_detect_session,
+            resolve_git_branch,
             set_theme,
             set_window_attention,
             open_external,

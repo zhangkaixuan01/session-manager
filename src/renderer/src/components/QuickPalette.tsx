@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Loader2,
   Moon,
+  RotateCcw,
   Search,
   Sparkles,
   SquareTerminal,
@@ -88,6 +89,7 @@ export function QuickPalette({
   onLaunchTerminal,
   onPickDirectory,
   onEqualize,
+  onReopenClosedPane,
   onGroupByProject,
   onToggleTheme,
   onOpenSession
@@ -105,6 +107,7 @@ export function QuickPalette({
   onLaunchTerminal: (kind: PtyLaunchKind) => void
   onPickDirectory: () => void
   onEqualize: () => void
+  onReopenClosedPane: () => void
   onGroupByProject: () => void
   onToggleTheme: () => void
   onOpenSession: (s: SessionMeta) => void
@@ -223,6 +226,14 @@ export function QuickPalette({
       },
       {
         kind: 'command',
+        id: 'cmd-reopen-closed',
+        label: '恢复刚关闭的终端窗格',
+        hint: isMac ? '⌘⇧T' : 'Ctrl+Shift+T',
+        icon: <RotateCcw className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
+        run: onReopenClosedPane
+      },
+      {
+        kind: 'command',
         id: 'cmd-theme',
         label: isDark ? '切换到亮色主题' : '切换到暗色主题',
         icon: isDark ? (
@@ -305,6 +316,7 @@ export function QuickPalette({
     onLaunchTerminal,
     onPickDirectory,
     onEqualize,
+    onReopenClosedPane,
     onGroupByProject,
     onToggleTheme
   ])

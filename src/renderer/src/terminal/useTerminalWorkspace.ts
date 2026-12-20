@@ -4,6 +4,7 @@ import type {
   PaneAgentKind,
   PaneAttentionKind,
   PaneRuntimeStatus,
+  PaneStatusSignal,
   ProviderId,
   PtyLaunchKind,
   SessionMeta,
@@ -35,6 +36,19 @@ import {
 const STORAGE_LAYOUT_KEY = 'sm-terminal-workspace-v1'
 const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
 export const DEFAULT_TERMINAL_FONT_SIZE = 13.5
+const MAX_CLOSED_PANES = 10
+
+/** 最近关闭的窗格快照（仅内存），供 Ctrl+Shift+T / ⌘⇧T 原位恢复 */
+interface ClosedPaneSnapshot {
+  cwd: string
+  launchKind: PtyLaunchKind
+  customTitle: string | null
+  boundSessionId: string | null
+  boundProviderId: ProviderId | null
+  boundSourcePath: string | null
+  fontSize?: number
+  anchorPaneId: string | null
+}
 
 interface PersistedPaneSnapshot {
   id: string
@@ -223,6 +237,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const paneRectsRef = useRef<
     Record<string, { left: number; top: number; width: number; height: number }>
   >({})
+  const closedPanesRef = useRef<ClosedPaneSnapshot[]>([])
 
   const reportPaneRects = useCallback(
     (rects: Record<string, { left: number; top: number; width: number; height: number }>) => {
@@ -288,6 +303,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     setPanes((prev) => {
       const target = prev[paneId]
       if (!target || (!target.unreadDone && !target.attention)) return prev
+      // 「待确认」是持续阻塞态：只看一眼不算处理，等用户真正输入或 Agent 恢复运行才消警
+      if (target.attention === 'needs-input') return prev
       return {
         ...prev,
         [paneId]: { ...target, unreadDone: false, attention: null }
@@ -443,7 +460,65 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     [focusPane, createPane]
   )
 
+  /** 恢复最近一次关闭的窗格；已绑定的会话会自动 resume。没有可恢复的窗格时返回 false */
+  const reopenClosedPane = useCallback((): boolean => {
+    while (closedPanesRef.current.length > 0) {
+      const [snap, ...rest] = closedPanesRef.current
+      closedPanesRef.current = rest
+      if (!snap) break
+      // 同一会话已在别的窗格打开（比如用户已双击重开）时只跳转，不重复开
+      if (snap.boundSessionId) {
+        const existing = Object.values(panesRef.current).find(
+          (p) =>
+            p.boundSessionId?.toLowerCase() === snap.boundSessionId?.toLowerCase() &&
+            p.status !== 'exited'
+        )
+        if (existing) {
+          focusPane(existing.id, true)
+          return true
+        }
+      }
+      const anchorAlive = snap.anchorPaneId && panesRef.current[snap.anchorPaneId]
+      const id = createPane({
+        cwd: snap.cwd,
+        launchKind: snap.launchKind,
+        customTitle: snap.customTitle,
+        boundSessionId: snap.boundSessionId,
+        boundProviderId: snap.boundProviderId,
+        boundSourcePath: snap.boundSourcePath,
+        split: anchorAlive ? { targetPaneId: snap.anchorPaneId, direction: 'horizontal' } : undefined
+      })
+      if (snap.fontSize && snap.fontSize !== DEFAULT_TERMINAL_FONT_SIZE) {
+        const size = snap.fontSize
+        setPanes((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], fontSize: size } } : prev))
+      }
+      return true
+    }
+    return false
+  }, [createPane, focusPane])
+
   const removePaneState = useCallback((paneId: string) => {
+    const closing = panesRef.current[paneId]
+    const anchorPaneId = pickReplacementFocus(layoutRef.current, paneId)
+    if (closing) {
+      closedPanesRef.current = [
+        {
+          cwd: closing.cwd,
+          launchKind: closing.boundProviderId
+            ? providerToLaunchKind(closing.boundProviderId)
+            : closing.launchKind === 'claude-worktree'
+              ? 'claude'
+              : closing.launchKind,
+          customTitle: closing.customTitle,
+          boundSessionId: closing.boundSessionId,
+          boundProviderId: closing.boundProviderId,
+          boundSourcePath: closing.boundSourcePath,
+          fontSize: closing.fontSize,
+          anchorPaneId
+        },
+        ...closedPanesRef.current
+      ].slice(0, MAX_CLOSED_PANES)
+    }
     setLayout((prevLayout) => {
       const nextFocus = pickReplacementFocus(prevLayout, paneId)
       const nextLayout = removeLeaf(prevLayout, paneId)
@@ -512,7 +587,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       paneId: string,
       nextStatus: PaneRuntimeStatus,
       detectedAgent?: PaneAgentKind | null,
-      needsInputHint = false
+      needsInputHint = false,
+      signal?: PaneStatusSignal
     ) => {
       setPanes((prev) => {
         const target = prev[paneId]
@@ -523,7 +599,10 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
 
         let nextAttention: PaneAttentionKind = target.attention ?? null
-        if (nextStatus === 'working') {
+        if (signal === 'ack') {
+          // 用户已在该终端输入：视为已处理所有提醒
+          nextAttention = null
+        } else if (nextStatus === 'working') {
           if (needsInputHint && isPaneBackground) {
             nextAttention = 'needs-input'
           } else if (!needsInputHint) {
@@ -533,6 +612,9 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
           nextAttention = null
         } else if (needsInputHint && isPaneBackground) {
           nextAttention = 'needs-input'
+        } else if (signal === 'done') {
+          // CLI 明确报告本轮结束（OSC 7501 done / 原生通知），之前的待确认自然已解除
+          nextAttention = isPaneBackground ? 'done' : null
         } else if (becameIdleAfterWork && isPaneBackground) {
           nextAttention = nextAttention === 'needs-input' ? 'needs-input' : 'done'
         }
@@ -730,6 +812,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     createPane,
     restartPane,
     openSessionInTerminal,
+    reopenClosedPane,
     removePaneState,
     updatePaneMeta,
     reportPaneStatus,

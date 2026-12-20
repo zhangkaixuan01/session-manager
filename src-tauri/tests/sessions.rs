@@ -1046,3 +1046,105 @@ fn gemini_legacy_sha256_self_heal_media_preview_and_part_tool_conversion() {
         "standalone functionResponse error must be preserved"
     );
 }
+
+#[test]
+fn claude_fork_with_long_file_history_snapshot_prefix_keeps_cwd_and_title() {
+    let f = Fixture::new();
+    let dir = f.roots.claude.join("projects").join("D--forked");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{ID}.jsonl"));
+    // Claude writes `type` first; serde_json would sort keys, so build these lines by hand.
+    let mut text = String::new();
+    for i in 0..60 {
+        text.push_str(&format!(
+            "{{\"type\":\"file-history-snapshot\",\"messageId\":\"m{i}\",\"snapshot\":{{\"trackedFileBackups\":{{}}}}}}\n"
+        ));
+    }
+    let user = json!({"type":"user","uuid":"u1","parentUuid":null,"sessionId":ID,"cwd":"D:\\forked","timestamp":"2026-12-20T01:00:00Z","message":{"role":"user","content":"分叉后继续重构存储层"}});
+    text.push_str(&format!("{user}\n"));
+    fs::write(&path, text).unwrap();
+
+    let list = Backend::new(f.roots.clone()).list(Provider::Claude);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].project_dir.as_deref(), Some("D:\\forked"));
+    assert_eq!(list[0].title.as_deref(), Some("分叉后继续重构存储层"));
+}
+
+#[test]
+fn gemini_header_meta_reads_identity_from_first_records_and_skips_help_titles() {
+    let f = Fixture::new();
+    let chats = f.roots.gemini.join("tmp").join("proj").join("chats");
+    fs::create_dir_all(&chats).unwrap();
+    let path = chats.join(format!("session-2026-12-20T10-00-{}.jsonl", &ID[..8]));
+    let mut records = vec![
+        json!({"sessionId":ID,"projectHash":"abc","startTime":"2026-12-20T10:00:00Z","kind":"main"}),
+        json!({"id":"ctx","timestamp":"2026-12-20T10:00:00Z","type":"user","content":[{"text":"<session_context>\n- **Workspace Directories:**\n  - D:\\gem\n</session_context>"}]}),
+        json!({"id":"help","timestamp":"2026-12-20T10:00:01Z","type":"user","content":[{"text":"?"}]}),
+        json!({"id":"u1","timestamp":"2026-12-20T10:00:02Z","type":"user","content":[{"text":"真正的问题"}]}),
+    ];
+    for i in 0..200 {
+        records.push(json!({"id":format!("g{i}"),"timestamp":"2026-12-20T10:01:00Z","type":"gemini","content":format!("回复 {i}")}));
+    }
+    storage::write_new(&path, &records).unwrap();
+
+    let meta = session_manager::gemini::read_header_meta(&path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.session_id, ID);
+    assert_eq!(meta.cwd.as_deref(), Some("D:\\gem"));
+    assert_eq!(meta.project_hash.as_deref(), Some("abc"));
+    assert!(meta.start_time.is_some());
+
+    let list = Backend::new(f.roots.clone()).list(Provider::Gemini);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].title.as_deref(), Some("真正的问题"));
+}
+
+#[test]
+fn git_branch_is_read_from_head_files_without_git_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let nested = repo.join("src").join("deep");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git").join("HEAD"),
+        "ref: refs/heads/feat/login\n",
+    )
+    .unwrap();
+    assert_eq!(
+        storage::resolve_git_branch(&nested).as_deref(),
+        Some("feat/login")
+    );
+
+    // Detached HEAD
+    fs::write(
+        repo.join(".git").join("HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    assert_eq!(
+        storage::resolve_git_branch(&repo).as_deref(),
+        Some("@0123456")
+    );
+
+    // Worktree: `.git` is a file pointing at a relative gitdir
+    let wt = temp.path().join("wt");
+    let wt_git = repo.join(".git").join("worktrees").join("wt");
+    fs::create_dir_all(&wt).unwrap();
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("HEAD"), "ref: refs/heads/claude-wt\n").unwrap();
+    fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    assert_eq!(
+        storage::resolve_git_branch(&wt).as_deref(),
+        Some("claude-wt")
+    );
+
+    // Outside any repository
+    let plain = temp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    assert!(
+        storage::resolve_git_branch(&plain).is_none()
+            || temp.path().ancestors().any(|a| a.join(".git").exists())
+    );
+}

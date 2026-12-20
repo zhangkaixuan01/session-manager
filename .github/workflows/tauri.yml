@@ -6,6 +6,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
   desktop:
     strategy:
@@ -43,5 +45,6 @@ jobs:
           name: session-manager-${{ matrix.os }}
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/session-manager.exe
             src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error

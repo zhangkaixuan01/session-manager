@@ -137,6 +137,23 @@ export function escapeShellPath(filePath: string, isMac: boolean): string {
   return `'${filePath.replace(/'/g, "''")}'`
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_BYTE_RE = /[\u0000-\u001f\u007f]/
+const POSIX_PASTE_UNSAFE_RE = /[ "'`$;&|<>(){}[\]*?!#\\]/
+const WINDOWS_PASTE_UNSAFE_RE = /[ "'`$;&|<>(){}[\]*?!#^%]/
+
+/**
+ * 粘贴 / 拖入文件路径的格式：安全路径原样输出，让 Claude Code / Codex 通过括号粘贴识别为图片附件；
+ * 含空格或元字符时 macOS 用反斜杠转义（Claude 只剥一层引号，`'\''` 会残留），Windows 用单引号。
+ */
+export function formatPastedPath(filePath: string, isMac: boolean): string {
+  if (CONTROL_BYTE_RE.test(filePath)) return escapeShellPath(filePath, isMac)
+  const unsafe = isMac ? POSIX_PASTE_UNSAFE_RE : WINDOWS_PASTE_UNSAFE_RE
+  if (!unsafe.test(filePath)) return filePath
+  if (isMac) return filePath.replace(/[^a-zA-Z0-9_./@:\-\u0080-\uffff]/g, '\\$&')
+  return `'${filePath.replace(/'/g, "''")}'`
+}
+
 /** 统一保护中文输入法（IME）组合输入态，防止拼音回车选英文词误提交 */
 export function isImeComposing(
   e: { nativeEvent?: KeyboardEvent; isComposing?: boolean; keyCode?: number }

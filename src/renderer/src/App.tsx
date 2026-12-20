@@ -21,6 +21,7 @@ import {
 } from './utils'
 import { collectLeafIds, dropZoneToSplit, resolveDropZone } from './terminal/splitTree'
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
+import { setWindowsPlatform } from './terminal/terminalRuntime'
 import {
   TerminalStage,
   type HoveredPaneDropTarget,
@@ -57,6 +58,23 @@ const AUTO_UPDATE_LAST_CHECK_KEY = 'sm-auto-update-last-check-v1'
 const AUTO_UPDATE_CACHED_KEY = 'sm-auto-update-cached-v1'
 const AUTO_UPDATE_SKIPPED_VER_KEY = 'sm-auto-update-skipped-ver-v1'
 const AUTO_UPDATE_COOLDOWN_MS = 12 * 60 * 60 * 1000
+const PINNED_SESSIONS_KEY = 'sm-pinned-sessions-v1'
+
+function pinKeyOf(s: { providerId: ProviderId; sessionId: string }): string {
+  return `${s.providerId}:${s.sessionId.toLowerCase()}`
+}
+
+function loadPinnedKeys(): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(PINNED_SESSIONS_KEY) ?? '[]')
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string'))
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return new Set()
+}
 
 function isStrictlyNewerSemver(candidateRaw: string | null | undefined, currentRaw: string | null | undefined): boolean {
   if (!candidateRaw || !currentRaw) return false
@@ -84,6 +102,7 @@ export default function App() {
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [quickOpen, setQuickOpen] = useState(false)
+  const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => loadPinnedKeys())
 
   const [previewing, setPreviewing] = useState<SessionMeta | null>(null)
   const [renaming, setRenaming] = useState<SessionMeta | null>(null)
@@ -111,6 +130,12 @@ export default function App() {
   })
   const isMac = useMemo(() => isMacPlatform(appInfoQuery.data?.os), [appInfoQuery.data?.os])
 
+  useEffect(() => {
+    if (appInfoQuery.data?.os) {
+      setWindowsPlatform(appInfoQuery.data.os, appInfoQuery.data.windowsBuildNumber)
+    }
+  }, [appInfoQuery.data?.os, appInfoQuery.data?.windowsBuildNumber])
+
   const workspace = useTerminalWorkspace(appInfoQuery.data?.homeDir, isMac)
   const {
     activePaneId,
@@ -122,10 +147,14 @@ export default function App() {
     jumpToNextAttentionPane,
     openSessionInTerminal,
     rememberDir,
+    reopenClosedPane,
     updatePaneMeta
   } = workspace
   const flushSnapshotRef = useRef(flushSnapshot)
   flushSnapshotRef.current = flushSnapshot
+  const handleReopenClosedPane = useCallback(() => {
+    if (!reopenClosedPane()) push('info', '没有可恢复的已关闭窗格')
+  }, [reopenClosedPane, push])
   const workspacePanesRef = useRef(workspace.panes)
   workspacePanesRef.current = workspace.panes
   const selectedDirRef = useRef(workspace.selectedDir)
@@ -181,11 +210,29 @@ export default function App() {
       const aLive = a.running || bound.has(a.sessionId.toLowerCase())
       const bLive = b.running || bound.has(b.sessionId.toLowerCase())
       if (aLive !== bLive) return bLive ? 1 : -1
+      const aPinned = pinnedKeys.has(pinKeyOf(a))
+      const bPinned = pinnedKeys.has(pinKeyOf(b))
+      if (aPinned !== bPinned) return bPinned ? 1 : -1
       const ta = a.lastActiveAt ?? a.createdAt ?? 0
       const tb = b.lastActiveAt ?? b.createdAt ?? 0
       return tb - ta
     })
-  }, [claudeSessions, codexSessions, geminiSessions, workspace.boundSessionIds])
+  }, [claudeSessions, codexSessions, geminiSessions, workspace.boundSessionIds, pinnedKeys])
+
+  const togglePinned = useCallback((s: SessionMeta) => {
+    setPinnedKeys((prev) => {
+      const next = new Set(prev)
+      const key = pinKeyOf(s)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        localStorage.setItem(PINNED_SESSIONS_KEY, JSON.stringify([...next]))
+      } catch {
+        // ignore storage quota errors
+      }
+      return next
+    })
+  }, [])
 
   const counts = useMemo(
     () => ({
@@ -271,6 +318,9 @@ export default function App() {
       if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyK') {
         e.preventDefault()
         setQuickOpen((v) => !v)
+      } else if (cmdOrCtrl && e.shiftKey && !e.altKey && e.code === 'KeyT') {
+        e.preventDefault()
+        handleReopenClosedPane()
       } else if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault()
         setSidebarCollapsed((v) => !v)
@@ -313,7 +363,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('wheel', onGlobalWheel)
     }
-  }, [isMac, jumpToNextAttentionPane, focusNeighborPane])
+  }, [isMac, jumpToNextAttentionPane, focusNeighborPane, handleReopenClosedPane])
 
   // 注意力雷达窗口级同步：应用处于后台时若有 Agent 待确认或已完成，同步任务栏计数标题与轻量图标高亮；回到前台自动消警
   const needsInputCount = workspace.attentionQueues.needsInputIds.length
@@ -686,7 +736,9 @@ export default function App() {
       onNewTerminalInDir: (dir) => {
         createPane({ cwd: dir, launchKind: 'shell', customTitle: null })
       },
-      onPickDirectory: () => void handlePickDirectory('shell')
+      onPickDirectory: () => void handlePickDirectory('shell'),
+      isPinned: (s) => pinnedKeys.has(pinKeyOf(s)),
+      onTogglePin: togglePinned
     }),
     [
       createPane,
@@ -694,7 +746,9 @@ export default function App() {
       handleOpenSessionInTerminal,
       handleConvertAndOpenSplit,
       handlePickDirectory,
-      startPointerDrag
+      startPointerDrag,
+      pinnedKeys,
+      togglePinned
     ]
   )
 
@@ -983,7 +1037,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.4.0'}
+        version={appInfoQuery.data?.version ?? '0.5.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -1116,6 +1170,7 @@ export default function App() {
             onLaunchTerminal={handleCreateTerminalFromDrawer}
             onPickDirectory={handlePickDirAndLaunch}
             onEqualize={workspace.equalizeAllPanes}
+            onReopenClosedPane={handleReopenClosedPane}
             onGroupByProject={workspace.groupPanesByProject}
             onToggleTheme={toggleTheme}
             onOpenSession={(s) => handleOpenSessionInTerminal(s)}

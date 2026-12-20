@@ -20,29 +20,29 @@
 
 直接读取本机 **Claude Code**、**Codex** 与 **Google Gemini CLI** 的会话存档，并在内置分屏终端中一站式运行、续接与跨引擎接力多任务对话；自动识别本机已安装的 CLI 与现有历史记录，单修、双修或三修用户均自动呈现零冗余界面。
 
-- 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组
+- 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组，窗格顶栏同步显示当前 Git 分支
 - 🧩 **三引擎全对称按需自适应**：亚毫秒级无感探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
-- 🔔 **多开并发注意力雷达**：智能识别后台终端（含 Claude / Codex / Gemini CLI 原生状态信号）是停在交互审批（`待确认`）还是执行完毕（`已完成`），侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
-- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启
+- 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`）；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
+- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启，误关的窗格按 `Ctrl + Shift + T` / `⌘⇧T` 原位恢复并续接会话
 - ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 Claude / Codex / Gemini 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
 - 🔁 **Claude Code ⇄ Codex ⇄ Gemini CLI 三端会话互转**：一键将历史会话或当前终端会话转换为任意另一已安装引擎的原生格式，并直接在旁侧分屏启动接力
-- 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并填入安全转义路径；支持从系统文件管理器直接拖入文件插入路径
-- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` / `.json` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底与鲜明人机气泡区分
+- 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并以括号粘贴方式填入路径，Claude Code / Codex 会直接识别为图片附件；支持从系统文件管理器直接拖入文件
+- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` / `.json` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底、一键复制整段对话为 Markdown 与鲜明人机气泡区分；常用会话可右键置顶
 - 🛡 **智能防误关、安全清理与一键校验升级**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删；启动静默检测新版本并支持 SHA-256 强制校验的一键应用内升级
 
-支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动置顶，列表定期刷新最新状态。
+支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动排在最前，其次是你手动置顶的会话，列表定期刷新最新状态。
 
 ## 下载安装
 
-当前版本 **v0.4.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.5.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.4.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/session-manager-0.4.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.4.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/session-manager-portable-0.4.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.4.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/Session.Manager_0.4.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.5.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/session-manager-0.5.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.5.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/session-manager-portable-0.5.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.5.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/Session.Manager_0.5.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.4.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -68,9 +68,10 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 | 单窗格临时最大化 / 还原 | `Alt + Shift + Z` | `⌘ + Shift + Enter` |
 | 单窗格独立缩放终端字号 | `Ctrl + 鼠标滚轮` | `⌘ + 鼠标滚轮` / `Ctrl + 鼠标滚轮` |
 | 关闭当前终端窗格 | `Ctrl + Shift + W` | `⌘ + W` |
+| 恢复刚关闭的终端窗格 | `Ctrl + Shift + T` | `⌘ + Shift + T` |
 | 重命名当前终端窗格任务 | `F2` | `F2` / `⌘ + Shift + R` |
 | 终端内查找输出 | `Ctrl + F` | `⌘ + F` |
-| 粘贴文本或剪贴板截图路径 | `Ctrl + V` | `⌘ + V` |
+| 粘贴文本或剪贴板截图（截图在 Claude / Codex 中作为图片附件） | `Ctrl + V` | `⌘ + V` |
 
 ### 会话互转
 

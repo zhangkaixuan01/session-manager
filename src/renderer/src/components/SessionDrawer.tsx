@@ -16,6 +16,8 @@ import {
   MoreHorizontal,
   PanelLeft,
   Pencil,
+  Pin,
+  PinOff,
   Play,
   Plus,
   RefreshCw,
@@ -77,6 +79,8 @@ export interface DrawerSessionActions {
   onStartPointerDrag: (s: SessionMeta, e: React.PointerEvent) => void
   onNewTerminalInDir: (dir: string) => void
   onPickDirectory: () => void
+  isPinned: (s: SessionMeta) => boolean
+  onTogglePin: (s: SessionMeta) => void
 }
 
 export const SessionDrawer = memo(function SessionDrawer({
@@ -429,6 +433,21 @@ export const SessionDrawer = memo(function SessionDrawer({
           />
         ))}
         <DrawerMenuRow
+          icon={
+            actions.isPinned(rowMenu.session) ? (
+              <PinOff className="h-3.5 w-3.5" />
+            ) : (
+              <Pin className="h-3.5 w-3.5" />
+            )
+          }
+          label={actions.isPinned(rowMenu.session) ? '取消置顶' : '置顶会话'}
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onTogglePin(target)
+          }}
+        />
+        <DrawerMenuRow
           icon={<Pencil className="h-3.5 w-3.5" />}
           label="重命名"
           onClick={() => {
@@ -464,7 +483,7 @@ export const SessionDrawer = memo(function SessionDrawer({
       setRowMenu((curr) => {
         if (curr?.key === rowKey) return null
         const targetCount = conversionTargetsFor(session.providerId, availability).length
-        const pos = clampMenuCoords(anchorRect, 176, 96 + targetCount * 30, false)
+        const pos = clampMenuCoords(anchorRect, 176, 126 + targetCount * 30, false)
         return { key: rowKey, session, x: pos.x, y: pos.y }
       })
     },
@@ -1048,6 +1067,13 @@ const SessionCardRow = memo(function SessionCardRow({
             session.providerId
           )} ${isWorking ? 'animate-pulse opacity-100' : live ? 'opacity-100' : 'opacity-65'}`}
         />
+        {actions.isPinned(session) && (
+          <Pin
+            aria-label="已置顶"
+            className="h-3 w-3 shrink-0 -rotate-45 text-[var(--sm-fg-subtle)]"
+            strokeWidth={2}
+          />
+        )}
         <span
           className="min-w-0 flex-1 truncate text-[12.5px] leading-[20px] font-medium tracking-[-0.01em] text-[var(--sm-fg)]"
           title={`${session.title ?? session.sessionId}\n单击预览 · 双击在终端打开`}

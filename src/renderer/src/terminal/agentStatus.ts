@@ -73,6 +73,84 @@ export function classifyTerminalTitle(rawTitle: string): {
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
 
+export type ProgramStatusState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'clear'
+
+export interface ProgramStatusReport {
+  state: ProgramStatusState
+  kind?: 'permission' | 'question' | 'auth'
+  agent?: PaneAgentKind
+}
+
+const PROGRAM_STATUS_STATES = new Set(['idle', 'working', 'done', 'blocked', 'error', 'clear'])
+const PROGRAM_STATUS_KINDS = new Set(['permission', 'question', 'auth'])
+
+/**
+ * 解析 OSC 7501（Program Status Protocol）报文体：`state=working:app=codex:...`。
+ * 只关心根记录（无 `id=`）；子代理记录、探针 `?` 与畸形报文一律忽略。
+ */
+export function parseProgramStatus(body: string): ProgramStatusReport | null {
+  if (body.length > 4096) return null
+  const trimmed = body.trim()
+  if (!trimmed || trimmed === '?') return null
+  const pairs = new Map<string, string>()
+  for (const pair of trimmed.split(':')) {
+    const eq = pair.indexOf('=')
+    if (eq <= 0) continue
+    pairs.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim())
+  }
+  if (pairs.has('id')) return null
+  const state = pairs.get('state')
+  if (!state || !PROGRAM_STATUS_STATES.has(state)) return null
+  const report: ProgramStatusReport = { state: state as ProgramStatusState }
+  const kind = pairs.get('kind')
+  if (state === 'blocked' && kind && PROGRAM_STATUS_KINDS.has(kind)) {
+    report.kind = kind as ProgramStatusReport['kind']
+  }
+  const app = (pairs.get('app') ?? '').toLowerCase()
+  if (app.includes('claude')) report.agent = 'claude'
+  else if (app.includes('codex')) report.agent = 'codex'
+  else if (app.includes('gemini')) report.agent = 'gemini'
+  return report
+}
+
+const NEEDS_INPUT_NOTIFICATION_RE =
+  /permission|approv|confirm|action required|waiting for (?:your )?input|needs? (?:your )?input|allow|授权|确认|审批/i
+
+/** 原生终端通知（OSC 9 / OSC 777 / BEL）是在等用户拍板，还是本轮已结束 */
+export function notificationNeedsInput(message: string, recentOutputTail: string): boolean {
+  return NEEDS_INPUT_NOTIFICATION_RE.test(message) || detectNeedsInputPrompt(recentOutputTail)
+}
+
+/** OSC 9 的参数：`9;<cwd>` 是目录同步；其它纯数字子命令（ConEmu 的 `4;` 进度条、`12` 提示符标记等）忽略；其余是桌面通知文本 */
+export function classifyOsc9(data: string): { kind: 'cwd'; dir: string } | { kind: 'ignored' } | { kind: 'notify'; message: string } | null {
+  if (data.startsWith('9;')) {
+    const dir = data.slice(2).replace(/^"(.*)"$/, '$1').trim()
+    return dir ? { kind: 'cwd', dir } : null
+  }
+  if (/^\d+(?:;|$)/.test(data)) return { kind: 'ignored' }
+  const message = data.trim()
+  return message ? { kind: 'notify', message } : null
+}
+
+/** OSC 777：`notify;<title>;<body>` */
+export function parseOsc777Notify(data: string): string | null {
+  if (!data.startsWith('notify;')) return null
+  return data.slice('notify;'.length).replace(/;/g, ' ').trim()
+}
+
+/**
+ * xterm 自动应答终端查询时也会触发 onData（DA 设备属性、光标位置、焦点事件、OSC/DCS 回复），
+ * 这些不是用户按键，不能拿来消警或抑制响铃。
+ */
+export function isAutomaticTerminalReply(input: string): boolean {
+  return (
+    input.startsWith('\x1b]') ||
+    input.startsWith('\x1bP') ||
+    // eslint-disable-next-line no-control-regex
+    /^\x1b\[(?:\?[\d;]*c|>[\d;]*c|\d+;\d+R|[IO]|\?[\d;]*\$y|\?\d*u)$/.test(input)
+  )
+}
+
 /**
  * 识别 Claude Code / Codex 是否正停在交互式审批或确认提示（如工具权限询问 y/n、选项菜单）等待用户拍板
  */
