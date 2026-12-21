@@ -138,8 +138,8 @@ export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex' | '
 export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
 export type PaneAttentionKind = 'needs-input' | 'done' | null
-/** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入 */
-export type PaneStatusSignal = 'done' | 'ack'
+/** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入；shell = 已退回外层交互式 Shell 提示符 */
+export type PaneStatusSignal = 'done' | 'ack' | 'shell'
 
 export interface BoundSessionLiveState {
   paneId: string
@@ -221,6 +221,12 @@ export interface TerminalPaneModel {
   attention?: PaneAttentionKind
   /** 非焦点窗格完成本轮输出后的未读提示 */
   unreadDone: boolean
+  /** 当前窗格的用户交互轮次序号（每次提交命令或响应待确认时递增；冷启动/重启为 0，确保每轮最多提醒一次） */
+  turnSeq?: number
+  /** 已结算过「已完成」提醒的轮次序号 */
+  settledDoneTurnSeq?: number
+  /** 已结算过「待确认」提醒的轮次序号 */
+  settledNeedsInputTurnSeq?: number
   /** 递增序号，用于原地重启终端实例 */
   incarnation: number
   createdAt: number

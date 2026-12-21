@@ -1,6 +1,6 @@
 [package]
 name = "session-manager"
-version = "0.5.1"
+version = "0.5.2"
 description = "Local-first Claude Code, Codex, and Gemini CLI session workspace"
 authors = ["LAS"]
 license = "MIT"
@@ -39,7 +39,7 @@ png = "0.18"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 windows-registry = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]

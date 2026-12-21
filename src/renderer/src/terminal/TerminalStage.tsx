@@ -190,7 +190,8 @@ export const TerminalStage = memo(function TerminalStage({
     status: PaneRuntimeStatus,
     detectedAgent?: PaneAgentKind | null,
     needsInputHint?: boolean,
-    signal?: PaneStatusSignal
+    signal?: PaneStatusSignal,
+    turnSeq?: number
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void

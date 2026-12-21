@@ -4,7 +4,16 @@ const CLAUDE_IDLE = '\u2733' // ✳
 const GEMINI_READY = '\u25c7' // ◇  Ready (folder)
 const GEMINI_WORKING = '\u2726' // ✦  Thinking... (folder)
 const GEMINI_HOURGLASS = '\u23f3' // ⏳ Working... (folder)
+const GEMINI_SILENT_WORKING = '\u23f2' // ⏲ Silent working (Gemini CLI)
 const GEMINI_ACTION = '\u270b' // ✋ Action Required (folder)
+
+// 路径边界安全的整词匹配，避免 `D:\codes\claude-demo` / `v0_4_0_gemini_cli` 等目录名把普通 Shell 误标为 Agent 窗格
+const CLAUDE_TOKEN_RE = /(?:^|[^\w./\\-])claude(?:\.(?:exe|cmd|bat|ps1))?(?![\w./\\-])/i
+const CODEX_TOKEN_RE = /(?:^|[^\w./\\-])codex(?:\.(?:exe|cmd|bat|ps1))?(?![\w./\\-])/i
+const GEMINI_TOKEN_RE = /(?:^|[^\w./\\-])gemini(?:\.(?:exe|cmd|bat|ps1))?(?![\w./\\-])/i
+const TITLE_ACTION_REQUIRED_RE = /\baction required\b/i
+const TITLE_WORKING_WORD_RE = /\b(?:working|thinking|running)\b/i
+const TITLE_IDLE_WORD_RE = /\b(?:ready|idle|done)\b/i
 
 function hasSpinnerGlyph(title: string): boolean {
   for (const ch of title) {
@@ -26,13 +35,14 @@ export function classifyTerminalTitle(rawTitle: string): {
   const title = rawTitle.trim()
   if (!title) return { status: null, detectedAgent: null }
 
-  const lower = title.toLowerCase()
-  const mentionsClaude = lower.includes('claude') || title.startsWith(CLAUDE_IDLE)
-  const mentionsCodex = lower.includes('codex')
+  const mentionsClaude = CLAUDE_TOKEN_RE.test(title) || title.startsWith(CLAUDE_IDLE)
+  const mentionsCodex = CODEX_TOKEN_RE.test(title)
   const mentionsGemini =
-    lower.includes('gemini') ||
+    GEMINI_TOKEN_RE.test(title) ||
     title.startsWith(GEMINI_READY) ||
     title.startsWith(GEMINI_WORKING) ||
+    title.startsWith(GEMINI_HOURGLASS) ||
+    title.startsWith(GEMINI_SILENT_WORKING) ||
     title.startsWith(GEMINI_ACTION)
   const detectedAgent: PaneAgentKind | null = mentionsClaude
     ? 'claude'
@@ -42,7 +52,10 @@ export function classifyTerminalTitle(rawTitle: string): {
         ? 'gemini'
         : null
 
-  if (title.startsWith(GEMINI_ACTION) || lower.includes('action required')) {
+  if (
+    title.startsWith(GEMINI_ACTION) ||
+    (detectedAgent !== null && TITLE_ACTION_REQUIRED_RE.test(title))
+  ) {
     return {
       status: 'idle',
       detectedAgent: detectedAgent ?? 'gemini',
@@ -52,26 +65,41 @@ export function classifyTerminalTitle(rawTitle: string): {
   if (title === CLAUDE_IDLE || title.startsWith(`${CLAUDE_IDLE} `) || title.startsWith('* ')) {
     return { status: 'idle', detectedAgent: detectedAgent ?? 'claude' }
   }
-  if (
-    title.startsWith(GEMINI_READY) ||
-    lower === 'gemini' ||
-    lower.startsWith('gemini - ')
-  ) {
+  if (title.startsWith(GEMINI_READY)) {
     return { status: 'idle', detectedAgent: 'gemini' }
   }
   if (
     title.startsWith(GEMINI_WORKING) ||
     title.startsWith(GEMINI_HOURGLASS) ||
+    title.startsWith(GEMINI_SILENT_WORKING) ||
     hasSpinnerGlyph(title) ||
-    title.startsWith('. ')
+    title.startsWith('. ') ||
+    (detectedAgent !== null && TITLE_WORKING_WORD_RE.test(title))
   ) {
     return { status: 'working', detectedAgent }
+  }
+  if (detectedAgent !== null && TITLE_IDLE_WORD_RE.test(title)) {
+    return { status: 'idle', detectedAgent }
   }
   return { status: null, detectedAgent }
 }
 
 // eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+const CSI_CURSOR_JUMP_RE = /\x1b\[\d*(?:;\d*)?[Hf]/g
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE =
+  /\x1b(?:\[[0-9;:?<>=!]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|[@-Z\\-_])/g
+
+/**
+ * 将输出块剥离 ANSI 转义后追加到可见文本尾缓冲（CSI 光标行跳转先折算为换行），
+ * 避免 24-bit 彩色状态栏（单行可达 500+ 转义字符）把审批提示挤出检测窗口。
+ */
+export function appendVisibleOutputTail(prevTail: string, chunk: string, maxChars = 600): string {
+  if (!chunk) return prevTail
+  const visible = chunk.replace(CSI_CURSOR_JUMP_RE, '\n').replace(ANSI_ESCAPE_RE, '')
+  if (!visible) return prevTail
+  return (prevTail + visible).slice(-maxChars)
+}
 
 export type ProgramStatusState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'clear'
 
@@ -113,8 +141,10 @@ export function parseProgramStatus(body: string): ProgramStatusReport | null {
   return report
 }
 
+// 注意：排除 `waiting for your input`（Claude Code 空闲 60s 的常规提示符提醒）以及宽泛的 `allow`/`confirm`
+// （会误命中 `Allowed by auto mode` / `task confirmed` 等正常输出）。
 const NEEDS_INPUT_NOTIFICATION_RE =
-  /permission|approv|confirm|action required|waiting for (?:your )?input|needs? (?:your )?input|allow|授权|确认|审批/i
+  /permission|approv(?:e|al)|action required|授权|审批|待确认/i
 
 /** 原生终端通知（OSC 9 / OSC 777 / BEL）是在等用户拍板，还是本轮已结束 */
 export function notificationNeedsInput(message: string, recentOutputTail: string): boolean {
@@ -154,18 +184,60 @@ export function isAutomaticTerminalReply(input: string): boolean {
 /** 鼠标按键编码去掉修饰键（Shift 4 / Alt 8 / Ctrl 16）与拖动位（32）后，2 表示右键 */
 const isRightButtonCode = (code: number) => (code & ~(4 | 8 | 16 | 32)) === 2
 
+function parseMouseReportCode(input: string): number | null {
+  // eslint-disable-next-line no-control-regex
+  const sgr = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(input)
+  if (sgr) return Number(sgr[1])
+  if (input.length === 6 && input.startsWith('\x1b[M')) {
+    return input.charCodeAt(3) - 32
+  }
+  return null
+}
+
 /**
  * 右键鼠标上报（SGR `ESC[<b;x;yM/m` 或传统 `ESC[M` + 3 字节）。右键在本应用只用于打开菜单，
  * 不能写入 PTY——ConPTY 下 conhost 会把它当作「快速编辑右键粘贴」。
  */
 export function isRightButtonMouseReport(input: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  const sgr = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(input)
-  if (sgr) return isRightButtonCode(Number(sgr[1]))
-  if (input.length === 6 && input.startsWith('\x1b[M')) {
-    return isRightButtonCode(input.charCodeAt(3) - 32)
+  const code = parseMouseReportCode(input)
+  return code !== null && isRightButtonCode(code)
+}
+
+/** 被动鼠标上报（滚轮滚动或无按键悬停移动）：既不算用户消警，也不开启新一轮任务 */
+export function isPassiveMouseReport(input: string): boolean {
+  const code = parseMouseReportCode(input)
+  if (code === null) return false
+  if ((code & 64) !== 0) return true
+  return (code & 32) !== 0 && (code & 3) === 3
+}
+
+// eslint-disable-next-line no-control-regex
+const BRACKETED_PASTE_BLOCK_RE = /\x1b\[200~[\s\S]*?\x1b\[201~/g
+// eslint-disable-next-line no-control-regex
+const CSI_PLAIN_ENTER_RE = /\x1b\[(?:13(?:;1)?u|27;1;13~)/
+// eslint-disable-next-line no-control-regex
+const ALT_ENTER_RE = /\x1b[\r\n]/g
+
+/**
+ * 判断终端输入是否开启了新一轮交互：
+ * - 若当前轮次正在「待确认」（权限询问 y/n、单键菜单等），任意真实按键或左键点击均视为已回应并推进轮次；
+ * - 常规状态下，仅当括号粘贴之外包含实际回车提交（排除 Alt+Enter / Shift+Enter 换行与仅打字草稿）才推进轮次。
+ */
+export function isUserTurnSubmit(input: string, wasNeedsInput: boolean): boolean {
+  if (
+    !input ||
+    isAutomaticTerminalReply(input) ||
+    isRightButtonMouseReport(input) ||
+    isPassiveMouseReport(input)
+  ) {
+    return false
   }
-  return false
+  if (wasNeedsInput) return true
+  const outsidePaste = input.replace(BRACKETED_PASTE_BLOCK_RE, '')
+  if (!outsidePaste) return false
+  if (CSI_PLAIN_ENTER_RE.test(outsidePaste)) return true
+  const plainKeys = outsidePaste.replace(ALT_ENTER_RE, '').replace(ANSI_ESCAPE_RE, '')
+  return plainKeys.includes('\r') || plainKeys.includes('\n')
 }
 
 /**

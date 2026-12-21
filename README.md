@@ -34,15 +34,15 @@
 
 ## 下载安装
 
-当前版本 **v0.5.1**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.5.2**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.5.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/session-manager-0.5.1-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.5.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/session-manager-portable-0.5.1.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.5.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/Session.Manager_0.5.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.5.2-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.2/session-manager-0.5.2-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.5.2.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.2/session-manager-portable-0.5.2.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.5.2_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.2/Session.Manager_0.5.2_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.2/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 

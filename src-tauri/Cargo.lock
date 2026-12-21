@@ -3772,7 +3772,7 @@ dependencies = [
 
 [[package]]
 name = "session-manager"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3793,11 +3793,11 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "tauri-winrt-notification",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "trash",
  "uuid",
+ "windows 0.62.2",
  "windows-registry",
  "zstd",
 ]
@@ -4424,17 +4424,6 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml 1.2.1+spec-1.1.0",
-]
-
-[[package]]
-name = "tauri-winrt-notification"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
-dependencies = [
- "thiserror 2.0.21",
- "windows 0.62.2",
- "windows-version",
 ]
 
 [[package]]

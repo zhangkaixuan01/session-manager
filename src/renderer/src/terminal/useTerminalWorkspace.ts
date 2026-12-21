@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BoundSessionLiveState,
   PaneAgentKind,
-  PaneAttentionKind,
   PaneRuntimeStatus,
   PaneStatusSignal,
   ProviderId,
@@ -32,6 +31,7 @@ import {
   projectRootFromCwd,
   providerToLaunchKind
 } from '../utils'
+import { reducePaneStatus } from './desktopNotice'
 
 const STORAGE_LAYOUT_KEY = 'sm-terminal-workspace-v1'
 const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
@@ -164,6 +164,9 @@ function loadInitialWorkspace(): {
         status: 'idle',
         attention: null,
         unreadDone: false,
+        turnSeq: 0,
+        settledDoneTurnSeq: 0,
+        settledNeedsInputTurnSeq: 0,
         incarnation: 1,
         createdAt: now
       }
@@ -388,6 +391,9 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         status: 'idle',
         attention: null,
         unreadDone: false,
+        turnSeq: 0,
+        settledDoneTurnSeq: 0,
+        settledNeedsInputTurnSeq: 0,
         incarnation: 1,
         createdAt: Date.now()
       }
@@ -574,6 +580,9 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
           status: 'idle',
           attention: null,
           unreadDone: false,
+          turnSeq: 0,
+          settledDoneTurnSeq: 0,
+          settledNeedsInputTurnSeq: 0,
           incarnation: target.incarnation + 1
         }
       }
@@ -588,7 +597,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       nextStatus: PaneRuntimeStatus,
       detectedAgent?: PaneAgentKind | null,
       needsInputHint = false,
-      signal?: PaneStatusSignal
+      signal?: PaneStatusSignal,
+      turnSeq?: number
     ) => {
       setPanes((prev) => {
         const target = prev[paneId]
@@ -596,49 +606,18 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         const isWindowBlurred =
           typeof document !== 'undefined' ? !document.hasFocus() : false
         const isPaneBackground = activePaneIdRef.current !== paneId || isWindowBlurred
-        const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
-
-        let nextAttention: PaneAttentionKind = target.attention ?? null
-        if (signal === 'ack') {
-          // 用户已在该终端输入：视为已处理所有提醒
-          nextAttention = null
-        } else if (nextStatus === 'working') {
-          if (needsInputHint && isPaneBackground) {
-            nextAttention = 'needs-input'
-          } else if (!needsInputHint) {
-            nextAttention = null
-          }
-        } else if (nextStatus === 'exited') {
-          nextAttention = null
-        } else if (needsInputHint && isPaneBackground) {
-          nextAttention = 'needs-input'
-        } else if (signal === 'done') {
-          // CLI 明确报告本轮结束（OSC 7501 done / 原生通知），之前的待确认自然已解除
-          nextAttention = isPaneBackground ? 'done' : null
-        } else if (becameIdleAfterWork && isPaneBackground) {
-          nextAttention = nextAttention === 'needs-input' ? 'needs-input' : 'done'
-        }
-
-        const nextUnread = nextAttention !== null
-        const nextAgent =
-          detectedAgent && target.agentKind === 'shell' ? detectedAgent : target.agentKind
-        if (
-          target.status === nextStatus &&
-          target.unreadDone === nextUnread &&
-          (target.attention ?? null) === nextAttention &&
-          target.agentKind === nextAgent
-        ) {
-          return prev
-        }
+        const updated = reducePaneStatus(target, {
+          nextStatus,
+          detectedAgent,
+          needsInputHint,
+          signal,
+          turnSeq,
+          isPaneBackground
+        })
+        if (updated === target) return prev
         return {
           ...prev,
-          [paneId]: {
-            ...target,
-            status: nextStatus,
-            attention: nextAttention,
-            unreadDone: nextUnread,
-            agentKind: nextAgent
-          }
+          [paneId]: updated
         }
       })
     },

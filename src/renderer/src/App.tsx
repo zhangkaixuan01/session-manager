@@ -743,6 +743,12 @@ export default function App() {
       onOpenTerminal: (s) => handleOpenSessionInTerminal(s),
       onConvertToSplit: (s, targetProvider) =>
         void handleConvertAndOpenSplit(s, 'horizontal', undefined, targetProvider),
+      onCopyResumeCommand: (s) => {
+        void api
+          .copyText(s.resumeCommand)
+          .then(() => push('success', `已复制：${s.resumeCommand}`))
+          .catch(() => push('error', '复制失败'))
+      },
       onRename: (s) => setRenaming(s),
       onDelete: (s) => setDeleting(s),
       onStartPointerDrag: startPointerDrag,
@@ -761,6 +767,7 @@ export default function App() {
       handlePickDirectory,
       startPointerDrag,
       pinnedKeys,
+      push,
       togglePinned
     ]
   )
@@ -1050,7 +1057,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.5.1'}
+        version={appInfoQuery.data?.version ?? '0.5.2'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}

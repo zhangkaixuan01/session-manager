@@ -49,11 +49,14 @@ import {
   providerShortLabel
 } from '../utils'
 import {
+  appendVisibleOutputTail,
   classifyOsc9,
   classifyTerminalTitle,
   detectNeedsInputPrompt,
   isAutomaticTerminalReply,
+  isPassiveMouseReport,
   isRightButtonMouseReport,
+  isUserTurnSubmit,
   notificationNeedsInput,
   parseOsc777Notify,
   parseProgramStatus
@@ -124,7 +127,8 @@ export interface TerminalPaneCardProps {
     status: PaneRuntimeStatus,
     detectedAgent?: PaneAgentKind | null,
     needsInputHint?: boolean,
-    signal?: PaneStatusSignal
+    signal?: PaneStatusSignal,
+    turnSeq?: number
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void
@@ -467,6 +471,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let oscOwnedStatus = false
     let outputIdleTimer: ReturnType<typeof setTimeout> | null = null
     let promptCheckTimer: ReturnType<typeof setTimeout> | null = null
+    let titleRestTimer: ReturnType<typeof setTimeout> | null = null
     let macCwdTimer: ReturnType<typeof setTimeout> | null = null
     let bootTimer: ReturnType<typeof setTimeout> | null = null
     let raf = 0
@@ -474,21 +479,53 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     let pendingWriteBuf = ''
     let lastActivityAt = Date.now()
     let lastUserInputAt = 0
+    let lastUserKeyAt = 0
+    let lastTurnArmedAt = 0
+    let doneSettledAt = 0
+    let turnSeq = 0
+    let fallbackTurnArmed = false
+    let atShellPrompt =
+      latestRef.current.pane.agentKind === 'shell' && !latestRef.current.pane.boundSessionId
     let bootedAt = 0
     /**
-     * CLI 通过 OSC 7501 直接报告状态时，标题动画与输出静默推断全部让位。
-     * working / blocked 期间始终接管（CLI 会报告下一次转换）；空闲或结束后 90s 自动释放，
-     * 避免 CLI 静默退出且 Shell 不发目录信号时（如 macOS zsh），后续启动的 Claude 等失去状态识别。
+     * CLI 通过 OSC 7501 直接报告状态时，标题动画与输出静默推断全部让位（不再设 90s 过期，
+     * 防止 Codex 空闲 90s 后退回输出推断导致失焦/缩放重绘误报重复完成通知）。
+     * 仅在 `clear`、外层 Shell 提示符（OSC 9;9 / OSC 7）、进程退出或其他引擎 OSC 标题接管时释放。
      */
-    let programStatusAt = 0
-    let programStatusLive = false
-    const programStatusOwns = () =>
-      programStatusAt > 0 && (programStatusLive || Date.now() - programStatusAt < 90_000)
+    let programStatusOwned = false
+    let programStatusAgent: PaneAgentKind | null = null
+    const programStatusOwns = () => programStatusOwned
     const releaseProgramStatus = () => {
-      programStatusAt = 0
-      programStatusLive = false
+      programStatusOwned = false
+      programStatusAgent = null
     }
     let recentOutputTail = ''
+    const advanceTurn = (now = Date.now(), armFallback = false) => {
+      turnSeq += 1
+      lastTurnArmedAt = now
+      doneSettledAt = 0
+      recentOutputTail = ''
+      if (promptCheckTimer) {
+        clearTimeout(promptCheckTimer)
+        promptCheckTimer = null
+      }
+      if (titleRestTimer) {
+        clearTimeout(titleRestTimer)
+        titleRestTimer = null
+      }
+      if (armFallback) fallbackTurnArmed = true
+    }
+    const maybeArmTurnOnProtocolWork = () => {
+      const curr = latestRef.current.pane
+      const settledAll =
+        turnSeq === 0 ||
+        (curr.settledDoneTurnSeq ?? 0) >= turnSeq ||
+        (curr.settledNeedsInputTurnSeq ?? 0) >= turnSeq
+      const now = Date.now()
+      if (settledAll && lastUserKeyAt > lastTurnArmedAt && now - lastUserKeyAt < 4_000) {
+        advanceTurn(now, false)
+      }
+    }
     lastPtySizeRef.current = { cols: 0, rows: 0 }
 
     const MAX_FRAME_WRITE_CHARS = 131_072 // 128K chars per 16ms frame keeps UI 60/120fps responsive under multi-MB floods
@@ -586,20 +623,49 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     /** CLI 原生通知信号（OSC 9 / OSC 777 / BEL）→ 注意力雷达；纯 Shell 窗格与 OSC 7501 接管时忽略 */
     const handleNativeNotification = (message: string) => {
       const curr = latestRef.current.pane
-      if (disposed || programStatusOwns()) return
+      if (disposed || programStatusOwns() || atShellPrompt) return
       if (curr.agentKind === 'shell' && !curr.boundSessionId) return
       if (outputIdleTimer) {
         clearTimeout(outputIdleTimer)
         outputIdleTimer = null
       }
       const needsInput = notificationNeedsInput(message, recentOutputTail)
+      if (!needsInput && turnSeq > 0 && doneSettledAt === 0) {
+        doneSettledAt = Date.now()
+      }
       latestRef.current.onStatusChange(
         pane.id,
         'idle',
         null,
         needsInput,
-        needsInput ? undefined : 'done'
+        needsInput ? undefined : 'done',
+        turnSeq
       )
+    }
+
+    const handleOuterShellPrompt = (dir: string) => {
+      releaseProgramStatus()
+      oscOwnedStatus = false
+      atShellPrompt = true
+      fallbackTurnArmed = false
+      if (outputIdleTimer) {
+        clearTimeout(outputIdleTimer)
+        outputIdleTimer = null
+      }
+      if (promptCheckTimer) {
+        clearTimeout(promptCheckTimer)
+        promptCheckTimer = null
+      }
+      if (titleRestTimer) {
+        clearTimeout(titleRestTimer)
+        titleRestTimer = null
+      }
+      const curr = latestRef.current.pane
+      if (curr.status === 'working' || curr.attention === 'needs-input') {
+        latestRef.current.onStatusChange(pane.id, 'idle', null, false, 'shell', turnSeq)
+      }
+      gitRefreshRef.current()
+      syncLiveCwd(dir)
     }
 
     // Windows Terminal OSC 9;9;<cwd> 实时目录跟踪；其余 OSC 9;<文本> 是 CLI 发出的桌面通知
@@ -607,10 +673,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       const parsed = classifyOsc9(data)
       if (!parsed) return false
       if (parsed.kind === 'cwd') {
-        // Shell 提示符重新出现 → CLI 已退出，释放 OSC 7501 状态接管
-        releaseProgramStatus()
-        gitRefreshRef.current()
-        syncLiveCwd(parsed.dir)
+        // 外层 Shell 提示符出现 → 前台 CLI 已退出，释放所有协议接管并复位运行态
+        handleOuterShellPrompt(parsed.dir)
       } else if (parsed.kind === 'notify') {
         handleNativeNotification(parsed.message)
       }
@@ -634,8 +698,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         releaseProgramStatus()
         return true
       }
-      programStatusAt = Date.now()
-      programStatusLive = report.state === 'working' || report.state === 'blocked'
+      programStatusOwned = true
+      atShellPrompt = false
+      if (report.agent) programStatusAgent = report.agent
+      fallbackTurnArmed = false
       if (outputIdleTimer) {
         clearTimeout(outputIdleTimer)
         outputIdleTimer = null
@@ -644,15 +710,24 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         clearTimeout(promptCheckTimer)
         promptCheckTimer = null
       }
+      if (titleRestTimer) {
+        clearTimeout(titleRestTimer)
+        titleRestTimer = null
+      }
       const agent = report.agent ?? null
       if (report.state === 'working') {
-        latestRef.current.onStatusChange(pane.id, 'working', agent, false)
+        maybeArmTurnOnProtocolWork()
+        latestRef.current.onStatusChange(pane.id, 'working', agent, false, undefined, turnSeq)
       } else if (report.state === 'blocked') {
-        latestRef.current.onStatusChange(pane.id, 'idle', agent, true)
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, true, undefined, turnSeq)
       } else if (report.state === 'done' || report.state === 'error') {
-        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, 'done')
+        if (turnSeq > 0 && doneSettledAt === 0) doneSettledAt = Date.now()
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, 'done', turnSeq)
       } else {
-        latestRef.current.onStatusChange(pane.id, 'idle', agent, false)
+        if (turnSeq > 0 && doneSettledAt === 0 && latestRef.current.pane.status === 'working') {
+          doneSettledAt = Date.now()
+        }
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, undefined, turnSeq)
       }
       return true
     })
@@ -675,9 +750,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             p = p.slice(1).replace(/\//g, '\\')
           }
           if (p) {
-            releaseProgramStatus()
-            gitRefreshRef.current()
-            syncLiveCwd(p)
+            handleOuterShellPrompt(p)
           }
           return true
         }
@@ -826,17 +899,35 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       if (!spawned || disposed) return
       // 兜底：丢弃仍可能漏过来的右键鼠标上报（右键只用于菜单，不写入 PTY）
       if (isRightButtonMouseReport(input)) return
-      const userTyped = !isAutomaticTerminalReply(input)
-      if (userTyped) {
-        lastActivityAt = Date.now()
-        lastUserInputAt = lastActivityAt
-        if (latestRef.current.pane.attention || latestRef.current.pane.unreadDone) {
+      const activeUserAction =
+        !isAutomaticTerminalReply(input) && !isPassiveMouseReport(input)
+      if (activeUserAction) {
+        const now = Date.now()
+        lastActivityAt = now
+        lastUserInputAt = now
+        lastUserKeyAt = now
+        const curr = latestRef.current.pane
+        const wasNeedsInput =
+          curr.attention === 'needs-input' ||
+          (turnSeq > 0 && (curr.settledNeedsInputTurnSeq ?? 0) >= turnSeq)
+        let submitted = false
+        if (isUserTurnSubmit(input, wasNeedsInput)) {
+          if (atShellPrompt) {
+            // 外层 Shell 提示符下的首条回车（无论是普通 Shell 命令还是启动 claude/codex 交互界面）不记作一轮 Agent 任务
+            atShellPrompt = false
+          } else {
+            advanceTurn(now, true)
+            submitted = true
+          }
+        }
+        if (curr.attention || curr.unreadDone || submitted) {
           latestRef.current.onStatusChange(
             pane.id,
-            latestRef.current.pane.status,
+            curr.status,
             null,
             false,
-            'ack'
+            curr.attention || curr.unreadDone ? 'ack' : undefined,
+            turnSeq
           )
         }
       }
@@ -863,18 +954,101 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     const titleSub = term.onTitleChange((oscTitle) => {
       if (disposed) return
       const { status, detectedAgent, forceNeedsInput } = classifyTerminalTitle(oscTitle)
+      if (
+        programStatusOwned &&
+        status !== null &&
+        detectedAgent &&
+        programStatusAgent &&
+        detectedAgent !== programStatusAgent
+      ) {
+        releaseProgramStatus()
+      }
       if (status !== null && !programStatusOwns()) {
         oscOwnedStatus = true
+        atShellPrompt = false
+        fallbackTurnArmed = false
         if (outputIdleTimer) {
           clearTimeout(outputIdleTimer)
           outputIdleTimer = null
         }
-        const needsInput =
-          Boolean(forceNeedsInput) ||
-          (status === 'idle' && detectNeedsInputPrompt(recentOutputTail))
-        latestRef.current.onStatusChange(pane.id, status, detectedAgent, needsInput)
-      } else if (detectedAgent) {
-        latestRef.current.onStatusChange(pane.id, latestRef.current.pane.status, detectedAgent)
+        if (titleRestTimer) {
+          clearTimeout(titleRestTimer)
+          titleRestTimer = null
+        }
+        if (status === 'working') {
+          maybeArmTurnOnProtocolWork()
+          latestRef.current.onStatusChange(
+            pane.id,
+            'working',
+            detectedAgent,
+            false,
+            undefined,
+            turnSeq
+          )
+        } else {
+          const needsInput =
+            Boolean(forceNeedsInput) || detectNeedsInputPrompt(recentOutputTail)
+          if (
+            !needsInput &&
+            turnSeq > 0 &&
+            doneSettledAt === 0 &&
+            latestRef.current.pane.status === 'working'
+          ) {
+            doneSettledAt = Date.now()
+          }
+          latestRef.current.onStatusChange(
+            pane.id,
+            'idle',
+            detectedAgent,
+            needsInput,
+            undefined,
+            turnSeq
+          )
+        }
+      } else {
+        if (detectedAgent) {
+          latestRef.current.onStatusChange(
+            pane.id,
+            latestRef.current.pane.status,
+            detectedAgent,
+            false,
+            undefined,
+            turnSeq
+          )
+        }
+        // Codex 等在转圈结束后会把标题恢复成纯目录名或 `Codex`（无 ✳/◇ 空闲符号）：
+        // 若 1.5s 内未收到下一帧 80ms 转圈标题，则确认本轮已结束并结算为空闲。
+        if (
+          oscOwnedStatus &&
+          !programStatusOwns() &&
+          !atShellPrompt &&
+          latestRef.current.pane.status === 'working'
+        ) {
+          if (titleRestTimer) clearTimeout(titleRestTimer)
+          titleRestTimer = setTimeout(() => {
+            titleRestTimer = null
+            if (
+              disposed ||
+              programStatusOwns() ||
+              atShellPrompt ||
+              latestRef.current.pane.status !== 'working'
+            ) {
+              return
+            }
+            const needsInput = detectNeedsInputPrompt(recentOutputTail)
+            if (!needsInput && turnSeq > 0 && doneSettledAt === 0) {
+              doneSettledAt = Date.now()
+            }
+            latestRef.current.onStatusChange(
+              pane.id,
+              'idle',
+              null,
+              needsInput,
+              undefined,
+              turnSeq
+            )
+          }, 1500)
+        }
       }
     })
 
@@ -929,46 +1103,76 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                   writeFlushRaf = requestAnimationFrame(flushPendingWrites)
                 }
               }
-              recentOutputTail = (recentOutputTail + chunkStr).slice(-480)
+              recentOutputTail = appendVisibleOutputTail(recentOutputTail, chunkStr)
 
-              // 交互式权限询问雷达：即便 CLI 的 OSC 标题动画仍在转，若输出静默 1.1s 且尾部停在 (y/n) 等审批提示，也精准触发「待确认」
+              const currPane = latestRef.current.pane
+              // 交互式权限询问雷达：仅在当前轮次仍在进行（或刚结束 2s 内）且尚未触发过待确认时检测，避免空闲重绘反复运行
               if (promptCheckTimer) clearTimeout(promptCheckTimer)
-              if (latestRef.current.pane.agentKind !== 'shell' && !programStatusOwns()) {
+              const withinTurnWindow =
+                turnSeq > 0 &&
+                (currPane.settledNeedsInputTurnSeq ?? 0) < turnSeq &&
+                ((currPane.settledDoneTurnSeq ?? 0) < turnSeq ||
+                  (doneSettledAt > 0 && Date.now() - doneSettledAt <= 2_000))
+              if (
+                currPane.agentKind !== 'shell' &&
+                !programStatusOwns() &&
+                !atShellPrompt &&
+                withinTurnWindow
+              ) {
                 promptCheckTimer = setTimeout(() => {
-                  if (!disposed && detectNeedsInputPrompt(recentOutputTail)) {
+                  if (!disposed && !atShellPrompt && detectNeedsInputPrompt(recentOutputTail)) {
                     latestRef.current.onStatusChange(
                       pane.id,
                       latestRef.current.pane.status,
                       null,
-                      true
+                      true,
+                      undefined,
+                      turnSeq
                     )
                   }
-                }, 1100)
+                }, 900)
               }
 
-              // Output-burst fallback activity tracker when CLI does not emit OSC spinner titles
+              // 输出突增回退追踪（仅当 CLI 无 OSC 7501 / 标题动画，且用户确已回车提交新一轮任务时生效；失焦/缩放 TUI 重绘不误触发）
               if (
                 !oscOwnedStatus &&
                 !programStatusOwns() &&
-                latestRef.current.pane.agentKind !== 'shell'
+                !atShellPrompt &&
+                currPane.agentKind !== 'shell' &&
+                fallbackTurnArmed
               ) {
                 if (chunkStr.length > 20) {
-                  latestRef.current.onStatusChange(pane.id, 'working', null, false)
+                  latestRef.current.onStatusChange(
+                    pane.id,
+                    'working',
+                    null,
+                    false,
+                    undefined,
+                    turnSeq
+                  )
                 }
                 if (outputIdleTimer) clearTimeout(outputIdleTimer)
                 outputIdleTimer = setTimeout(() => {
-                  if (!disposed && !oscOwnedStatus) {
+                  if (!disposed && !oscOwnedStatus && !programStatusOwns()) {
+                    fallbackTurnArmed = false
+                    const needsInput = detectNeedsInputPrompt(recentOutputTail)
+                    if (!needsInput && turnSeq > 0 && doneSettledAt === 0) {
+                      doneSettledAt = Date.now()
+                    }
                     latestRef.current.onStatusChange(
                       pane.id,
                       'idle',
                       null,
-                      detectNeedsInputPrompt(recentOutputTail)
+                      needsInput,
+                      undefined,
+                      turnSeq
                     )
                   }
                 }, 2200)
               }
             } else if (ev.type === 'exit') {
               releaseProgramStatus()
+              fallbackTurnArmed = false
               if (writeFlushRaf !== null) {
                 cancelAnimationFrame(writeFlushRaf)
                 writeFlushRaf = null
@@ -977,7 +1181,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 term.write(pendingWriteBuf)
                 pendingWriteBuf = ''
               }
-              latestRef.current.onStatusChange(pane.id, 'exited', null, false)
+              latestRef.current.onStatusChange(pane.id, 'exited', null, false, undefined, turnSeq)
               term.writeln('\r\n\x1b[90m[终端进程已结束 — 按 Enter 键可原地重新启动]\x1b[0m')
             }
           }
@@ -1066,6 +1270,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       unregisterPaster()
       if (outputIdleTimer) clearTimeout(outputIdleTimer)
       if (promptCheckTimer) clearTimeout(promptCheckTimer)
+      if (titleRestTimer) clearTimeout(titleRestTimer)
       osc9Sub.dispose()
       osc7Sub.dispose()
       osc777Sub.dispose()

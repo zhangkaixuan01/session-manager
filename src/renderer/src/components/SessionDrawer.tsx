@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Copy,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -76,6 +77,7 @@ export interface DrawerSessionActions {
   onPrefetchPreview?: (s: SessionMeta) => void
   onOpenTerminal: (s: SessionMeta) => void
   onConvertToSplit: (s: SessionMeta, targetProvider: ProviderId) => void
+  onCopyResumeCommand: (s: SessionMeta) => void
   onRename: (s: SessionMeta) => void
   onDelete: (s: SessionMeta) => void
   onStartPointerDrag: (s: SessionMeta, e: React.PointerEvent) => void
@@ -476,6 +478,15 @@ export const SessionDrawer = memo(function SessionDrawer({
             actions.onRename(target)
           }}
         />
+        <DrawerMenuRow
+          icon={<Copy className="h-3.5 w-3.5" />}
+          label="复制恢复命令"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onCopyResumeCommand(target)
+          }}
+        />
         <div className="my-1 border-t border-[var(--sm-border)]" />
         <DrawerMenuRow
           danger
@@ -503,7 +514,7 @@ export const SessionDrawer = memo(function SessionDrawer({
       setRowMenu((curr) => {
         if (curr?.key === rowKey) return null
         const targetCount = conversionTargetsFor(session.providerId, availability).length
-        const pos = clampMenuCoords(anchorRect, 176, 126 + targetCount * 30, false)
+        const pos = clampMenuCoords(anchorRect, 176, 156 + targetCount * 30, false)
         return { key: rowKey, session, x: pos.x, y: pos.y }
       })
     },
