@@ -2,6 +2,7 @@ pub mod convert;
 pub mod db;
 pub mod gemini;
 pub mod model;
+pub mod notify;
 pub mod pty;
 pub mod sessions;
 pub mod storage;
@@ -649,6 +650,13 @@ fn set_window_attention(
     Ok(())
 }
 
+/// 系统通知（异步命令：WinRT / AppKit 调用不占用主线程）
+#[tauri::command]
+async fn notify_desktop(app: tauri::AppHandle, args: notify::DesktopNotifyArgs) -> Result<()> {
+    notify::show(&app, args);
+    Ok(())
+}
+
 pub fn release_url(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| {
         u.scheme() == "https"
@@ -1013,7 +1021,9 @@ pub fn run() {
                 });
             }
 
-            tauri::async_runtime::spawn_blocking(|| {
+            let app_for_notify = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                notify::prepare(&app_for_notify);
                 pty::cleanup_old_pastes();
                 updater::cleanup_old_updates();
             });
@@ -1041,6 +1051,7 @@ pub fn run() {
             resolve_git_branch,
             set_theme,
             set_window_attention,
+            notify_desktop,
             open_external,
             open_web_link,
             app_info,

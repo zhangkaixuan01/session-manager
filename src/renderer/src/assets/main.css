@@ -64,6 +64,14 @@ body {
   height: 100%;
 }
 
+/* 输入法组合串：跟随终端配色并加下划线，替代 xterm 默认的黑底白字方块 */
+.sm-xterm-host .xterm .composition-view {
+  background: var(--sm-term-bg, #0d0e11);
+  color: var(--sm-term-fg, #dfe3ec);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .sm-xterm-host .xterm-viewport {
   background-color: transparent !important;
   overflow: hidden !important;

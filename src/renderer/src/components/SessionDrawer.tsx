@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import {
   ArrowRightLeft,
   ArrowUpCircle,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   ChevronRight,
@@ -105,6 +107,8 @@ export const SessionDrawer = memo(function SessionDrawer({
   availableUpdateVersion,
   checkingUpdate,
   onCheckUpdates,
+  desktopNotifyEnabled,
+  onToggleDesktopNotify,
   onOpenAvailableUpdate,
   providerFilter,
   onProviderFilterChange,
@@ -140,6 +144,8 @@ export const SessionDrawer = memo(function SessionDrawer({
   availableUpdateVersion?: string | null
   checkingUpdate: boolean
   onCheckUpdates: () => void
+  desktopNotifyEnabled: boolean
+  onToggleDesktopNotify: () => void
   onOpenAvailableUpdate?: () => void
   providerFilter: ProviderFilter
   onProviderFilterChange: (next: ProviderFilter) => void
@@ -175,7 +181,7 @@ export const SessionDrawer = memo(function SessionDrawer({
 
   const mod = isMac ? '⌘' : 'Ctrl+'
   const newMenuEstHeight =
-    118 +
+    148 +
     ((availability.installed.claude ? 2 : 0) +
       (availability.installed.codex ? 1 : 0) +
       (availability.installed.gemini ? 1 : 0)) *
@@ -342,6 +348,20 @@ export const SessionDrawer = memo(function SessionDrawer({
               }}
             />
             <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={
+                desktopNotifyEnabled ? (
+                  <Bell className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5 text-[var(--sm-faint)]" />
+                )
+              }
+              label={desktopNotifyEnabled ? '系统通知：已开启' : '系统通知：已关闭'}
+              onClick={() => {
+                setNewMenuPos(null)
+                onToggleDesktopNotify()
+              }}
+            />
             <DrawerMenuRow
               icon={
                 availableUpdateVersion ? (

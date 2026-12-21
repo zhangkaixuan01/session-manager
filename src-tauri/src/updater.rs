@@ -344,6 +344,11 @@ impl UpdateManager {
 
         match pkg.install_kind {
             UpdateInstallKind::MacosDmg => {
+                // 优先「退出 → 挂载 DMG → 覆盖 .app → 重启」全自动；开发态或无写权限时退回打开 DMG 手动拖拽
+                if let Some(app_bundle) = current_app_bundle().filter(|b| bundle_replaceable(b)) {
+                    spawn_macos_post_exit_replace(&pkg.file_path, &app_bundle)?;
+                    return Ok(true);
+                }
                 Command::new("open")
                     .arg(&pkg.file_path)
                     .spawn()
@@ -386,7 +391,8 @@ fn spawn_windows_post_exit_installer(installer_path: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let pid = std::process::id().to_string();
-    let script = "try { Wait-Process -Id ([int]$env:SM_OLD_PID) -Timeout 15 -ErrorAction SilentlyContinue } catch {}; Start-Process -FilePath $env:SM_INSTALLER";
+    // Tauri NSIS：/P 被动模式（仅进度条、无需点击）、/UPDATE 更新模式（不重建快捷方式）、/R 安装完成后自动重启应用
+    let script = "try { Wait-Process -Id ([int]$env:SM_OLD_PID) -Timeout 15 -ErrorAction SilentlyContinue } catch {}; Start-Process -FilePath $env:SM_INSTALLER -ArgumentList '/P','/UPDATE','/R'";
     Command::new("powershell.exe")
         .creation_flags(CREATE_NO_WINDOW)
         .args([
@@ -439,6 +445,90 @@ fn spawn_windows_post_exit_portable_replace(_new_exe: &Path, _dst_exe: &Path) ->
     Err("仅支持 Windows 平台".into())
 }
 
+/// 当前运行的 `.app` 包路径（`X.app/Contents/MacOS/<bin>`）；开发态裸二进制返回 None
+pub fn app_bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    let contents = macos_dir.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos_dir.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    is_bundle.then(|| bundle.to_path_buf())
+}
+
+fn current_app_bundle() -> Option<PathBuf> {
+    app_bundle_of(&env::current_exe().ok()?)
+}
+
+/// 覆盖安装需要对 .app 所在目录有写权限（重命名旧包、写入新包）
+fn bundle_replaceable(bundle: &Path) -> bool {
+    let Some(parent) = bundle.parent() else {
+        return false;
+    };
+    let probe = parent.join(format!(".sm-write-probe-{}", std::process::id()));
+    match File::create(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_post_exit_replace(dmg: &Path, app_bundle: &Path) -> Result<()> {
+    use std::process::Stdio;
+    // 等旧进程退出 → 静默挂载 DMG → 旧包改名备份 → ditto 拷入新包（失败则还原）→ 卸载 → 重启。
+    // 任何一步失败都退回打开 DMG，让用户手动拖拽，绝不留下半截安装。
+    let script = r#"
+i=0
+while kill -0 "$SM_OLD_PID" 2>/dev/null && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i+1)); done
+MNT=$(mktemp -d /tmp/sm-update.XXXXXX) || { open "$SM_DMG"; exit 1; }
+if ! hdiutil attach -nobrowse -noautoopen -quiet -mountpoint "$MNT" "$SM_DMG"; then
+  rmdir "$MNT"; open "$SM_DMG"; exit 1
+fi
+SRC=$(find "$MNT" -maxdepth 1 -name '*.app' -print | head -n 1)
+OK=0
+if [ -n "$SRC" ]; then
+  rm -rf "$SM_APP.sm-old"
+  if mv "$SM_APP" "$SM_APP.sm-old"; then
+    if ditto "$SRC" "$SM_APP"; then
+      OK=1
+      rm -rf "$SM_APP.sm-old"
+    else
+      rm -rf "$SM_APP"
+      mv "$SM_APP.sm-old" "$SM_APP"
+    fi
+  fi
+fi
+hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
+rmdir "$MNT" 2>/dev/null
+if [ "$OK" = 1 ]; then
+  xattr -dr com.apple.quarantine "$SM_APP" 2>/dev/null
+  open "$SM_APP"
+else
+  open "$SM_DMG"
+fi
+"#;
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .env("SM_OLD_PID", std::process::id().to_string())
+        .env("SM_DMG", dmg.as_os_str())
+        .env("SM_APP", app_bundle.as_os_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动 macOS 更新脚本失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spawn_macos_post_exit_replace(_dmg: &Path, _app_bundle: &Path) -> Result<()> {
+    Err("仅支持 macOS 平台".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{expected_asset_name, parse_sha256_for_asset, sanitize_semver, UpdateInstallKind};
@@ -470,5 +560,25 @@ mod tests {
             Some("0128fd26827c409b3d278dbeb3880d6403d7fef627942406ce66544e7384c603")
         );
         assert!(parse_sha256_for_asset(sums, "missing.exe").is_none());
+    }
+
+    #[test]
+    fn app_bundle_of_only_accepts_real_mac_bundle_layout() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            super::app_bundle_of(Path::new(
+                "/Applications/Session Manager.app/Contents/MacOS/session-manager"
+            )),
+            Some(PathBuf::from("/Applications/Session Manager.app"))
+        );
+        // 开发态裸二进制 / 非标准目录不做自动覆盖
+        assert_eq!(
+            super::app_bundle_of(Path::new("/repo/src-tauri/target/debug/session-manager")),
+            None
+        );
+        assert_eq!(
+            super::app_bundle_of(Path::new("/Applications/Foo/Contents/MacOS/bin")),
+            None
+        );
     }
 }

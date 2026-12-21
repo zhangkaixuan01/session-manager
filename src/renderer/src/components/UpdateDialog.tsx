@@ -25,11 +25,11 @@ function formatBytesMb(bytes: number): string {
 function installModeBadge(kind?: UpdateInstallKind): string {
   switch (kind) {
     case 'windows-portable':
-      return '便携版 · 原地无感替换重启'
+      return '便携版 · 原地替换并重启'
     case 'windows-installer':
-      return '安装版 · 自动校验并拉起安装'
+      return '安装版 · 自动安装并重启'
     case 'macos-dmg':
-      return 'macOS · 自动校验并打开 DMG'
+      return 'macOS · 自动替换并重启'
     default:
       return '浏览器下载安装包'
   }
@@ -65,11 +65,10 @@ export function UpdateDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const executeApply = useCallback(
-    async (ver: string, kind: UpdateInstallKind) => {
+    async (ver: string) => {
       setPhase('applying')
-      if (kind !== 'macos-dmg') {
-        onSetForceExit(true)
-      }
+      // 三种安装类型都会退出当前进程完成替换并自动重启；macOS 无写权限时后端退回打开 DMG
+      onSetForceExit(true)
       try {
         const res = await api.applyUpdate(ver)
         if (!res.exiting) {
@@ -109,20 +108,17 @@ export function UpdateDialog({
       })
       setPrepared(info)
 
-      // Windows 升级需要退出当前进程：若检测到仍有运行中的终端子进程，先在弹窗内提示确认，绝不突然强杀
-      if (info.installKind !== 'macos-dmg') {
-        try {
-          const busy = await api.ptyHasAnyBusy()
-          if (busy) {
-            setPhase('confirm-busy')
-            return
-          }
-        } catch {
-          // proceed if inspection fails
+      // 升级需要退出当前进程：若检测到仍有运行中的终端子进程，先在弹窗内提示确认，绝不突然强杀
+      try {
+        if (await api.ptyHasAnyBusy()) {
+          setPhase('confirm-busy')
+          return
         }
+      } catch {
+        // proceed if inspection fails
       }
 
-      await executeApply(info.version, info.installKind)
+      await executeApply(info.version)
     } catch (err) {
       setPhase('error')
       setErrorMsg(err instanceof Error ? err.message : String(err))
@@ -168,7 +164,7 @@ export function UpdateDialog({
                 {phase === 'verifying'
                   ? '正在校验 SHA-256 完整性指纹…'
                   : phase === 'applying'
-                    ? '校验通过，正在保存工作区并启动更新…'
+                    ? '校验通过，正在保存工作区，即将退出安装并自动重启…'
                     : '正在下载新版本安装包…'}
               </span>
               <span className="font-mono text-[11px] tabular-nums text-[var(--sm-muted)]">
@@ -209,7 +205,7 @@ export function UpdateDialog({
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="leading-relaxed">
-              <div className="font-semibold">已通过 SHA-256 校验并在 Finder 中打开新版本 DMG</div>
+              <div className="font-semibold">当前安装位置无法自动覆盖，已在 Finder 中打开新版本 DMG</div>
               <div className="mt-0.5 opacity-90">
                 请将新版 Session Manager 拖入「应用程序 (Applications)」覆盖后重新打开即可。
               </div>
@@ -229,7 +225,7 @@ export function UpdateDialog({
           <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--sm-muted)]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
             <span>
-              自动匹配当前安装类型并校验官方 <code className="font-mono">SHA256SUMS.txt</code>，当前分屏与会话重启后自动恢复
+              下载并校验官方 <code className="font-mono">SHA256SUMS.txt</code> 后自动安装、重启，当前分屏与会话重启后自动恢复
             </span>
           </div>
         )}
@@ -272,7 +268,7 @@ export function UpdateDialog({
             <button
               type="button"
               data-primary="true"
-              onClick={() => void executeApply(prepared.version, prepared.installKind)}
+              onClick={() => void executeApply(prepared.version)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-500"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -297,7 +293,7 @@ export function UpdateDialog({
                   : isBusyWorking
                     ? '正在更新…'
                     : supportsInAppUpdate
-                      ? '立即下载并更新'
+                      ? '更新并重启'
                       : '前往下载'}
               </span>
             </button>

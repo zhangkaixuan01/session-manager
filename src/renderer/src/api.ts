@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import type {
   AppInfo,
@@ -89,6 +90,13 @@ export const api = {
 
   setWindowAttention: (title: string, requestAttention: boolean) =>
     invoke<void>('set_window_attention', { title, requestAttention }),
+
+  notifyDesktop: (args: { paneId: string; title: string; body: string }) =>
+    invoke<void>('notify_desktop', { args }),
+
+  /** 系统通知被点击（主窗口已由后端恢复并聚焦）；返回取消监听函数 */
+  onNotificationActivated: (handler: (paneId: string) => void): Promise<() => void> =>
+    listen<{ paneId: string }>('notification-activated', (ev) => handler(ev.payload.paneId)),
 
   checkUpdates: () =>
     invoke<UpdateCheckResult>('check_updates'),

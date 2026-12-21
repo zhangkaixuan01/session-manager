@@ -23,6 +23,11 @@ import { collectLeafIds, dropZoneToSplit, resolveDropZone } from './terminal/spl
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
 import { setWindowsPlatform } from './terminal/terminalRuntime'
 import {
+  loadDesktopNotifyEnabled,
+  saveDesktopNotifyEnabled,
+  useDesktopNotifications
+} from './terminal/useDesktopNotifications'
+import {
   TerminalStage,
   type HoveredPaneDropTarget,
   type SessionDragState
@@ -152,6 +157,14 @@ export default function App() {
   } = workspace
   const flushSnapshotRef = useRef(flushSnapshot)
   flushSnapshotRef.current = flushSnapshot
+  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(loadDesktopNotifyEnabled)
+  useDesktopNotifications(workspace.panes, desktopNotifyEnabled, focusPane)
+  const handleToggleDesktopNotify = useCallback(() => {
+    const next = !desktopNotifyEnabled
+    setDesktopNotifyEnabled(next)
+    saveDesktopNotifyEnabled(next)
+    push('info', next ? '已开启系统通知' : '已关闭系统通知（任务栏与窗格提醒仍保留）')
+  }, [desktopNotifyEnabled, push])
   const handleReopenClosedPane = useCallback(() => {
     if (!reopenClosedPane()) push('info', '没有可恢复的已关闭窗格')
   }, [reopenClosedPane, push])
@@ -1037,10 +1050,12 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.5.0'}
+        version={appInfoQuery.data?.version ?? '0.5.1'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
+        desktopNotifyEnabled={desktopNotifyEnabled}
+        onToggleDesktopNotify={handleToggleDesktopNotify}
         onOpenAvailableUpdate={handleOpenAvailableUpdate}
         providerFilter={providerFilter}
         onProviderFilterChange={setProviderFilter}

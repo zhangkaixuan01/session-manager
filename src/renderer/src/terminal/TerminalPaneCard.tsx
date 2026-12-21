@@ -53,11 +53,13 @@ import {
   classifyTerminalTitle,
   detectNeedsInputPrompt,
   isAutomaticTerminalReply,
+  isRightButtonMouseReport,
   notificationNeedsInput,
   parseOsc777Notify,
   parseProgramStatus
 } from './agentStatus'
 import { getWindowsPty, registerPanePaster, subscribeWindowsPty } from './terminalRuntime'
+import { installImeAnchor } from './terminalImeAnchor'
 
 export interface PaneRect {
   left: number
@@ -490,6 +492,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     lastPtySizeRef.current = { cols: 0, rows: 0 }
 
     const MAX_FRAME_WRITE_CHARS = 131_072 // 128K chars per 16ms frame keeps UI 60/120fps responsive under multi-MB floods
+    // TUI（Claude / Gemini 等）每次按键会重绘整块输入区，回显常达数 KB；无排队时直接写入，省掉一帧等待。
+    // xterm 自身的 WriteBuffer 会按时间片解析大块数据，只有排队时才走动画帧合并。
+    const DIRECT_WRITE_MAX_CHARS = 32_768
     const flushPendingWrites = () => {
       writeFlushRaf = null
       if (disposed || !pendingWriteBuf) return
@@ -541,6 +546,14 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     term.unicode.activeVersion = '11'
 
     term.open(container)
+    const disposeImeAnchor = installImeAnchor(term)
+    // 右键只用于打开菜单：不把右键按下 / 抬起交给 xterm 的鼠标上报。
+    // 否则 ConPTY 开启鼠标模式时，右键事件会被 conhost 当作「快速编辑右键粘贴」处理。
+    const blockRightButton = (ev: MouseEvent) => {
+      if (ev.button === 2) ev.stopPropagation()
+    }
+    container.addEventListener('mousedown', blockRightButton, true)
+    container.addEventListener('mouseup', blockRightButton, true)
 
     let webglAddon: WebglAddon | null = null
     let webglLossSub: { dispose: () => void } | null = null
@@ -811,6 +824,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     const dataSub = term.onData((input) => {
       if (!spawned || disposed) return
+      // 兜底：丢弃仍可能漏过来的右键鼠标上报（右键只用于菜单，不写入 PTY）
+      if (isRightButtonMouseReport(input)) return
       const userTyped = !isAutomaticTerminalReply(input)
       if (userTyped) {
         lastActivityAt = Date.now()
@@ -901,8 +916,12 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               lastActivityAt = Date.now()
               const chunkStr = ev.text
               if (!chunkStr) return
-              // 极低延迟快慢分流：小体积按键回显 (<256 字符且无排队) 0ms 直写；海量日志流按动画帧合并节流防主线程卡顿
-              if (writeFlushRaf === null && pendingWriteBuf.length === 0 && chunkStr.length <= 256) {
+              // 快慢分流：按键回显 / TUI 局部重绘（无排队且 ≤32K）0ms 直写；海量日志流按动画帧合并节流防主线程卡顿
+              if (
+                writeFlushRaf === null &&
+                pendingWriteBuf.length === 0 &&
+                chunkStr.length <= DIRECT_WRITE_MAX_CHARS
+              ) {
                 term.write(chunkStr)
               } else {
                 pendingWriteBuf += chunkStr
@@ -1040,6 +1059,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         resizeThrottleRef.current.timer = null
       }
       clearInterval(detectTimer)
+      disposeImeAnchor()
+      container.removeEventListener('mousedown', blockRightButton, true)
+      container.removeEventListener('mouseup', blockRightButton, true)
       unsubscribeWindowsPty()
       unregisterPaster()
       if (outputIdleTimer) clearTimeout(outputIdleTimer)
@@ -1664,7 +1686,16 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             }
           }}
         >
-          <div ref={hostRef} className="sm-xterm-host h-full w-full" />
+          <div
+            ref={hostRef}
+            className="sm-xterm-host h-full w-full"
+            style={
+              {
+                '--sm-term-bg': (useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME).background,
+                '--sm-term-fg': (useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME).foreground
+              } as React.CSSProperties
+            }
+          />
         </div>
 
         {/* 迷你终端搜索框 (Ctrl+F / ⌘F) */}

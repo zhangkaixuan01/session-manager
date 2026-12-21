@@ -265,6 +265,18 @@ fn is_ignored_helper_process(name_lower: &str) -> bool {
     )
 }
 
+/// Claude 会话文件固定位于 `projects/<编码后的目录>/<sid>.jsonl`：只逐个探测项目目录，
+/// 避免每 3 秒递归遍历整个 projects 树（含子代理 / 工具结果等大量文件）。
+fn find_claude_session_file(projects: &Path, sid: &str) -> Option<PathBuf> {
+    let target_name = format!("{sid}.jsonl");
+    fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path().join(&target_name))
+        .find(|candidate| candidate.is_file())
+}
+
 fn collect_descendants(root_pid: u32, system: &sysinfo::System) -> Vec<(u32, String)> {
     let mut children_by_parent: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
     for (pid, proc_info) in system.processes() {
@@ -696,13 +708,7 @@ impl PtyManager {
                 if claimed.contains(&sid.to_lowercase()) {
                     continue;
                 }
-                let target_name = format!("{sid}.jsonl");
-                let found_file = storage::files(&roots.claude.join("projects"))
-                    .into_iter()
-                    .find(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy() == target_name)
-                    });
+                let found_file = find_claude_session_file(&roots.claude.join("projects"), sid);
                 if let Some(path) = found_file {
                     let saved_title =
                         sessions::resolve_saved_title(roots, Provider::Claude, sid, &path);
@@ -998,5 +1004,31 @@ mod tests {
         let part2 = decode_utf8_streaming(chunk2, &mut carry);
         assert_eq!(part2, "轻");
         assert!(carry.is_empty());
+    }
+
+    #[test]
+    fn find_claude_session_file_checks_project_dirs_only() {
+        let root = std::env::temp_dir().join(format!("sm-claude-find-{}", uuid::Uuid::new_v4()));
+        let projects = root.join("projects");
+        let project = projects.join("D--codes-demo");
+        std::fs::create_dir_all(project.join("abc").join("subagents")).unwrap();
+        std::fs::write(project.join("abc.jsonl"), "{}").unwrap();
+        // 子代理目录里同名文件不应被误认为主会话
+        std::fs::write(
+            project.join("abc").join("subagents").join("deep.jsonl"),
+            "{}",
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::find_claude_session_file(&projects, "abc"),
+            Some(project.join("abc.jsonl"))
+        );
+        assert_eq!(super::find_claude_session_file(&projects, "deep"), None);
+        assert_eq!(
+            super::find_claude_session_file(&root.join("missing"), "abc"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

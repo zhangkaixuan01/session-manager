@@ -22,7 +22,7 @@
 
 - 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组，窗格顶栏同步显示当前 Git 分支
 - 🧩 **三引擎全对称按需自适应**：亚毫秒级无感探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
-- 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`）；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动，平时无待办 0 像素打扰
+- 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`）；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动；任务完成或等待确认时弹出**系统通知**，点击即恢复窗口并定位、闪烁对应窗格（可在「新建」下拉菜单中开关）
 - 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启，误关的窗格按 `Ctrl + Shift + T` / `⌘⇧T` 原位恢复并续接会话
 - ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 Claude / Codex / Gemini 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
 - 🔁 **Claude Code ⇄ Codex ⇄ Gemini CLI 三端会话互转**：一键将历史会话或当前终端会话转换为任意另一已安装引擎的原生格式，并直接在旁侧分屏启动接力
@@ -34,15 +34,15 @@
 
 ## 下载安装
 
-当前版本 **v0.5.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.5.1**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.5.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/session-manager-0.5.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.5.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/session-manager-portable-0.5.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.5.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/Session.Manager_0.5.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.5.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/session-manager-0.5.1-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.5.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/session-manager-portable-0.5.1.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.5.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/Session.Manager_0.5.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.5.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -88,7 +88,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 应用启动后会延迟静默检测是否有新版本（12 小时冷却、离线完全静默，绝不弹出抢焦点的启动弹窗，也不会在后台静默偷装）；发现新版本时仅在侧栏顶栏点亮醒目微胶囊 `↑ vX.Y.Z`（也可随时通过 `+ 新建 ▾` → **检查版本更新** 手动刷新）。
 
-点击更新提示可查看更新日志并**一键下载升级**：应用会自动匹配当前安装形态、流式下载并强制核对官方 `SHA256SUMS.txt` 指纹——Windows 安装版校验通过后自动保存分屏快照并拉起安装向导，Windows 便携版支持退出后原地无缝替换并自动重启，macOS 自动校验并在 Finder 中挂载打开 DMG。
+点击更新提示可查看更新日志并**一键下载升级**：应用会自动匹配当前安装形态、流式下载并强制核对官方 `SHA256SUMS.txt` 指纹——Windows 安装版校验通过后自动保存分屏快照、免交互安装（仅显示进度条）并自动重启，Windows 便携版退出后原地替换并自动重启，macOS 自动挂载 DMG 覆盖原应用并重启（安装位置无写权限时退回在 Finder 中打开 DMG 手动拖拽）。
 
 ## 数据与隐私
 

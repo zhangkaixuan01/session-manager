@@ -151,6 +151,23 @@ export function isAutomaticTerminalReply(input: string): boolean {
   )
 }
 
+/** 鼠标按键编码去掉修饰键（Shift 4 / Alt 8 / Ctrl 16）与拖动位（32）后，2 表示右键 */
+const isRightButtonCode = (code: number) => (code & ~(4 | 8 | 16 | 32)) === 2
+
+/**
+ * 右键鼠标上报（SGR `ESC[<b;x;yM/m` 或传统 `ESC[M` + 3 字节）。右键在本应用只用于打开菜单，
+ * 不能写入 PTY——ConPTY 下 conhost 会把它当作「快速编辑右键粘贴」。
+ */
+export function isRightButtonMouseReport(input: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  const sgr = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(input)
+  if (sgr) return isRightButtonCode(Number(sgr[1]))
+  if (input.length === 6 && input.startsWith('\x1b[M')) {
+    return isRightButtonCode(input.charCodeAt(3) - 32)
+  }
+  return false
+}
+
 /**
  * 识别 Claude Code / Codex 是否正停在交互式审批或确认提示（如工具权限询问 y/n、选项菜单）等待用户拍板
  */
