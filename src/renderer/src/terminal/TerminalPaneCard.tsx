@@ -63,6 +63,7 @@ import {
 } from './agentStatus'
 import { getWindowsPty, registerPanePaster, subscribeWindowsPty } from './terminalRuntime'
 import { installImeAnchor } from './terminalImeAnchor'
+import { registerTerminalFileLinks } from './terminalFileLinks'
 
 export interface PaneRect {
   left: number
@@ -132,6 +133,7 @@ export interface TerminalPaneCardProps {
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void
+  onOpenDocPath?: (filePath: string, line?: number) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
 }
 
@@ -254,6 +256,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   onStatusChange,
   onOpenQuickPalette,
   onToggleSidebar,
+  onOpenDocPath,
   onToast
 }: TerminalPaneCardProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -328,6 +331,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     onToggleZoom,
     onOpenQuickPalette,
     onToggleSidebar,
+    onOpenDocPath,
     onStatusChange,
     onSpawnMeta,
     onSessionAutoDetected,
@@ -352,6 +356,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     onToggleZoom,
     onOpenQuickPalette,
     onToggleSidebar,
+    onOpenDocPath,
     onStatusChange,
     onSpawnMeta,
     onSessionAutoDetected,
@@ -584,6 +589,13 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     term.open(container)
     const disposeImeAnchor = installImeAnchor(term)
+    const fileLinksSub = registerTerminalFileLinks(term, {
+      getCwd: () => latestRef.current.pane.cwd,
+      isMac: () => latestRef.current.isMac,
+      onOpenDoc: (filePath, line) => {
+        latestRef.current.onOpenDocPath?.(filePath, line)
+      }
+    })
     // 右键只用于打开菜单：不把右键按下 / 抬起交给 xterm 的鼠标上报。
     // 否则 ConPTY 开启鼠标模式时，右键事件会被 conhost 当作「快速编辑右键粘贴」处理。
     const blockRightButton = (ev: MouseEvent) => {
@@ -794,8 +806,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         setSearchOpen(true)
         return false
       }
-      // 恢复刚关闭的窗格：交给窗口级快捷键处理，不写入 PTY
-      if (cmdOrCtrl && ev.shiftKey && !ev.altKey && ev.code === 'KeyT') {
+      // 恢复刚关闭的窗格 / 开关左侧离线文档栏：交给窗口级快捷键处理，不写入 PTY
+      if (cmdOrCtrl && ev.shiftKey && !ev.altKey && (ev.code === 'KeyT' || ev.code === 'KeyB')) {
         return false
       }
       // 关闭当前窗格：Windows Ctrl+Shift+W / macOS Cmd+W
@@ -1264,6 +1276,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       }
       clearInterval(detectTimer)
       disposeImeAnchor()
+      fileLinksSub.dispose()
       container.removeEventListener('mousedown', blockRightButton, true)
       container.removeEventListener('mouseup', blockRightButton, true)
       unsubscribeWindowsPty()

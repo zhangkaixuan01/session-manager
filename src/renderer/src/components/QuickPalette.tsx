@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Compass,
+  FileText,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -84,6 +85,7 @@ export function QuickPalette({
   availability,
   isDark,
   isMac,
+  docDrawerOpen,
   onClose,
   onFocusPane,
   onLaunchTerminal,
@@ -91,6 +93,7 @@ export function QuickPalette({
   onEqualize,
   onReopenClosedPane,
   onGroupByProject,
+  onToggleDocDrawer,
   onToggleTheme,
   onOpenSession
 }: {
@@ -102,6 +105,7 @@ export function QuickPalette({
   availability: ProviderAvailability
   isDark: boolean
   isMac: boolean
+  docDrawerOpen: boolean
   onClose: () => void
   onFocusPane: (paneId: string) => void
   onLaunchTerminal: (kind: PtyLaunchKind) => void
@@ -109,6 +113,7 @@ export function QuickPalette({
   onEqualize: () => void
   onReopenClosedPane: () => void
   onGroupByProject: () => void
+  onToggleDocDrawer: () => void
   onToggleTheme: () => void
   onOpenSession: (s: SessionMeta) => void
 }) {
@@ -226,6 +231,14 @@ export function QuickPalette({
       },
       {
         kind: 'command',
+        id: 'cmd-toggle-docs',
+        label: docDrawerOpen ? '收起左侧文档栏' : '打开左侧文档栏',
+        hint: isMac ? '⌘⇧B' : 'Ctrl+Shift+B',
+        icon: <FileText className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
+        run: onToggleDocDrawer
+      },
+      {
+        kind: 'command',
         id: 'cmd-reopen-closed',
         label: '恢复刚关闭的终端窗格',
         hint: isMac ? '⌘⇧T' : 'Ctrl+Shift+T',
@@ -313,11 +326,13 @@ export function QuickPalette({
     contentSearchQuery.data,
     isMac,
     isDark,
+    docDrawerOpen,
     onLaunchTerminal,
     onPickDirectory,
     onEqualize,
     onReopenClosedPane,
     onGroupByProject,
+    onToggleDocDrawer,
     onToggleTheme
   ])
 

@@ -134,6 +134,7 @@ export const TerminalStage = memo(function TerminalStage({
   onStatusChange,
   onOpenQuickPalette,
   onToggleSidebar,
+  onOpenDocPath,
   onToast
 }: {
   layout: SplitLayoutNode | null
@@ -195,6 +196,7 @@ export const TerminalStage = memo(function TerminalStage({
   ) => void
   onOpenQuickPalette: () => void
   onToggleSidebar: () => void
+  onOpenDocPath?: (filePath: string, line?: number) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -680,6 +682,7 @@ export const TerminalStage = memo(function TerminalStage({
                 onStatusChange={onStatusChange}
                 onOpenQuickPalette={onOpenQuickPalette}
                 onToggleSidebar={onToggleSidebar}
+                onOpenDocPath={onOpenDocPath}
                 onToast={onToast}
               />
             )

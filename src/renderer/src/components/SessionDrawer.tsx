@@ -11,6 +11,7 @@ import {
   Clock,
   Compass,
   Copy,
+  FileText,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -98,6 +99,9 @@ export const SessionDrawer = memo(function SessionDrawer({
   onRefresh,
   isDark,
   onToggleTheme,
+  docDrawerOpen,
+  docDirtyCount,
+  onToggleDocDrawer,
   onOpenQuickPalette,
   onCreateTerminal,
   onPickDirAndLaunch,
@@ -135,6 +139,9 @@ export const SessionDrawer = memo(function SessionDrawer({
   onRefresh: () => void
   isDark: boolean
   onToggleTheme: () => void
+  docDrawerOpen: boolean
+  docDirtyCount: number
+  onToggleDocDrawer: () => void
   onOpenQuickPalette: () => void
   onCreateTerminal: (kind: PtyLaunchKind) => void
   onPickDirAndLaunch: () => void
@@ -550,6 +557,22 @@ export const SessionDrawer = memo(function SessionDrawer({
           <RailBtn title={`快速切换或新建 (${mod}K)`} onClick={onOpenQuickPalette}>
             <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
           </RailBtn>
+
+          <button
+            type="button"
+            title={`离线文档 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+            onClick={onToggleDocDrawer}
+            className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+              docDrawerOpen
+                ? 'bg-[var(--sm-hover-strong)] text-[var(--sm-fg)]'
+                : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" strokeWidth={1.8} />
+            {docDirtyCount > 0 && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
+            )}
+          </button>
         </div>
 
         <div className="flex flex-col items-center gap-1.5">
@@ -594,6 +617,21 @@ export const SessionDrawer = memo(function SessionDrawer({
             className="rounded p-1.5 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
           >
             <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            title={`离线文档 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+            onClick={onToggleDocDrawer}
+            className={`relative rounded p-1.5 transition-colors ${
+              docDrawerOpen
+                ? 'bg-[var(--sm-hover-strong)] text-[var(--sm-fg)]'
+                : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />
+            {docDirtyCount > 0 && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
+            )}
           </button>
           <button
             type="button"

@@ -6,8 +6,11 @@ import type {
   ConvertResult,
   DeleteResult,
   DetectedSession,
+  DocFilePayload,
+  DocFileStat,
   PreparedUpdateInfo,
   PreviewResult,
+  ProjectDocEntry,
   ProviderId,
   PtyEvent,
   PtyInspectResult,
@@ -47,6 +50,39 @@ export const api = {
 
   pickDirectory: (initialDir?: string | null) =>
     invoke<string | null>('pick_directory', { initialDir: initialDir ?? null }),
+
+  pickDocFiles: (initialDir?: string | null) =>
+    invoke<string[]>('pick_doc_files', { initialDir: initialDir ?? null }),
+
+  pickSaveDocFile: (initialDir?: string | null, suggestedName?: string | null) =>
+    invoke<string | null>('pick_save_doc_file', {
+      initialDir: initialDir ?? null,
+      suggestedName: suggestedName ?? null
+    }),
+
+  readDocFile: (path: string) => invoke<DocFilePayload>('read_doc_file', { path }),
+
+  statDocFile: (path: string) => invoke<DocFileStat>('stat_doc_file', { path }),
+
+  writeDocFile: (
+    path: string,
+    content: string,
+    lineEnding?: string | null,
+    hasBom?: boolean | null
+  ) =>
+    invoke<DocFileStat>('write_doc_file', {
+      path,
+      content,
+      lineEnding: lineEnding ?? null,
+      hasBom: hasBom ?? null
+    }),
+
+  listProjectDocs: (dir: string) => invoke<ProjectDocEntry[]>('list_project_docs', { dir }),
+
+  resolveDocLinks: (cwd: string, candidates: string[]) =>
+    invoke<Array<string | null>>('resolve_doc_links', { cwd, candidates }),
+
+  revealDocInFolder: (path: string) => invoke<void>('reveal_doc_in_folder', { path }),
 
   saveClipboardImage: () =>
     invoke<string | null>('save_clipboard_image'),

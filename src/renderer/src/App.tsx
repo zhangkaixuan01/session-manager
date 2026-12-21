@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
+  DocOpenRequest,
   ProviderAvailability,
   ProviderId,
   PtyLaunchKind,
@@ -14,6 +15,7 @@ import { api, isTauriRuntime } from './api'
 import { applyTheme, loadTheme, saveTheme, type Theme } from './theme'
 import {
   baseName,
+  formatPastedPath,
   isMacPlatform,
   providerDotClass,
   providerLabel,
@@ -21,7 +23,7 @@ import {
 } from './utils'
 import { collectLeafIds, dropZoneToSplit, resolveDropZone } from './terminal/splitTree'
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
-import { setWindowsPlatform } from './terminal/terminalRuntime'
+import { pasteIntoPane, setWindowsPlatform } from './terminal/terminalRuntime'
 import {
   loadDesktopNotifyEnabled,
   saveDesktopNotifyEnabled,
@@ -42,6 +44,9 @@ import { ToastStack, useToasts } from './components/Toast'
 const loadPreviewDrawer = () => import('./components/PreviewDrawer')
 const PreviewDrawer = lazy(() =>
   loadPreviewDrawer().then((m) => ({ default: m.PreviewDrawer }))
+)
+const DocDrawer = lazy(() =>
+  import('./components/DocDrawer').then((m) => ({ default: m.DocDrawer }))
 )
 const QuickPalette = lazy(() =>
   import('./components/QuickPalette').then((m) => ({ default: m.QuickPalette }))
@@ -64,6 +69,24 @@ const AUTO_UPDATE_CACHED_KEY = 'sm-auto-update-cached-v1'
 const AUTO_UPDATE_SKIPPED_VER_KEY = 'sm-auto-update-skipped-ver-v1'
 const AUTO_UPDATE_COOLDOWN_MS = 12 * 60 * 60 * 1000
 const PINNED_SESSIONS_KEY = 'sm-pinned-sessions-v1'
+const DOC_DRAWER_OPEN_KEY = 'sm-doc-drawer-open-v1'
+
+function loadInitialDocState(): { open: boolean; dirtyCount: number } {
+  try {
+    const open = localStorage.getItem(DOC_DRAWER_OPEN_KEY) === 'on'
+    let dirtyCount = 0
+    const raw = localStorage.getItem('sm-doc-workspace-v1')
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tabs?: Array<{ unsavedDraft?: unknown }> }
+      if (Array.isArray(parsed?.tabs)) {
+        dirtyCount = parsed.tabs.filter((t) => typeof t?.unsavedDraft === 'string').length
+      }
+    }
+    return { open, dirtyCount }
+  } catch {
+    return { open: false, dirtyCount: 0 }
+  }
+}
 
 function pinKeyOf(s: { providerId: ProviderId; sessionId: string }): string {
   return `${s.providerId}:${s.sessionId.toLowerCase()}`
@@ -103,6 +126,15 @@ function isStrictlyNewerSemver(candidateRaw: string | null | undefined, currentR
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => loadTheme())
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const initialDocState = useMemo(() => loadInitialDocState(), [])
+  const [docDrawerOpen, setDocDrawerOpen] = useState<boolean>(initialDocState.open)
+  const [docDrawerMounted, setDocDrawerMounted] = useState<boolean>(
+    initialDocState.open || initialDocState.dirtyCount > 0
+  )
+  const [docDirtyCount, setDocDirtyCount] = useState<number>(initialDocState.dirtyCount)
+  const [docOpenRequest, setDocOpenRequest] = useState<DocOpenRequest | null>(null)
+  const docOpenSeqRef = useRef<number>(1)
+  const flushDocRef = useRef<(() => void) | null>(null)
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all')
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
@@ -110,6 +142,46 @@ export default function App() {
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => loadPinnedKeys())
 
   const [previewing, setPreviewing] = useState<SessionMeta | null>(null)
+  const handleToggleDocDrawer = useCallback(() => {
+    if (previewing !== null && docDrawerOpen) {
+      setPreviewing(null)
+      return
+    }
+    const next = !docDrawerOpen
+    if (next) {
+      setDocDrawerMounted(true)
+      setPreviewing(null)
+    }
+    setDocDrawerOpen(next)
+    try {
+      localStorage.setItem(DOC_DRAWER_OPEN_KEY, next ? 'on' : 'off')
+    } catch {
+      // ignore
+    }
+  }, [docDrawerOpen, previewing])
+  const handleCloseDocDrawer = useCallback(() => {
+    setDocDrawerOpen(false)
+    try {
+      localStorage.setItem(DOC_DRAWER_OPEN_KEY, 'off')
+    } catch {
+      // ignore
+    }
+  }, [])
+  const handleOpenDocFromTerminal = useCallback((filePath: string, line?: number) => {
+    setDocDrawerMounted(true)
+    setPreviewing(null)
+    setDocDrawerOpen(true)
+    try {
+      localStorage.setItem(DOC_DRAWER_OPEN_KEY, 'on')
+    } catch {
+      // ignore
+    }
+    setDocOpenRequest({
+      path: filePath,
+      line,
+      seq: docOpenSeqRef.current++
+    })
+  }, [])
   const [renaming, setRenaming] = useState<SessionMeta | null>(null)
   const [deleting, setDeleting] = useState<SessionMeta | null>(null)
   const [confirmExitApp, setConfirmExitApp] = useState(false)
@@ -337,6 +409,9 @@ export default function App() {
       } else if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault()
         setSidebarCollapsed((v) => !v)
+      } else if (cmdOrCtrl && e.shiftKey && !e.altKey && e.code === 'KeyB') {
+        e.preventDefault()
+        handleToggleDocDrawer()
       } else if (
         (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyU') ||
         (isMac && ((e.metaKey && e.shiftKey) || (e.altKey && !e.metaKey)) && e.code === 'KeyU')
@@ -376,7 +451,13 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('wheel', onGlobalWheel)
     }
-  }, [isMac, jumpToNextAttentionPane, focusNeighborPane, handleReopenClosedPane])
+  }, [
+    isMac,
+    jumpToNextAttentionPane,
+    focusNeighborPane,
+    handleReopenClosedPane,
+    handleToggleDocDrawer
+  ])
 
   // 注意力雷达窗口级同步：应用处于后台时若有 Agent 待确认或已完成，同步任务栏计数标题与轻量图标高亮；回到前台自动消警
   const needsInputCount = workspace.attentionQueues.needsInputIds.length
@@ -423,6 +504,7 @@ export default function App() {
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
         flushSnapshotRef.current()
+        flushDocRef.current?.()
         if (allowForceExitRef.current) return
         try {
           const busy = await api.ptyHasAnyBusy()
@@ -899,11 +981,27 @@ export default function App() {
   const handleSetForceExitForUpdate = useCallback((allow: boolean) => {
     if (allow) {
       flushSnapshotRef.current()
+      flushDocRef.current?.()
     }
     allowForceExitRef.current = allow
   }, [])
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
+  const handleInsertDocPathToTerminal = useCallback(
+    (filePath: string) => {
+      const targetId = activePaneId
+      if (!targetId) {
+        push('info', '请先在右侧开启一个终端窗格')
+        return
+      }
+      const formatted = formatPastedPath(filePath, isMac)
+      focusPane(targetId)
+      if (!pasteIntoPane(targetId, `${formatted} `)) {
+        void api.ptyWrite(targetId, `${formatted} `).catch(() => {})
+      }
+    },
+    [activePaneId, focusPane, isMac, push]
+  )
   const handleOpenQuickPalette = useCallback(() => setQuickOpen(true), [])
   const handleRefreshSessions = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['sessions'] })
@@ -1050,6 +1148,9 @@ export default function App() {
         onRefresh={handleRefreshSessions}
         isDark={theme === 'dark'}
         onToggleTheme={toggleTheme}
+        docDrawerOpen={docDrawerOpen && previewing === null}
+        docDirtyCount={docDirtyCount}
+        onToggleDocDrawer={handleToggleDocDrawer}
         onOpenQuickPalette={handleOpenQuickPalette}
         onCreateTerminal={handleCreateTerminalFromDrawer}
         onPickDirAndLaunch={handlePickDirAndLaunch}
@@ -1057,7 +1158,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.5.2'}
+        version={appInfoQuery.data?.version ?? '0.6.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -1077,6 +1178,26 @@ export default function App() {
         actions={drawerActions}
         onVisibleListChange={handleVisibleListChange}
       />
+
+      {docDrawerMounted && (
+        <Suspense fallback={null}>
+          <DocDrawer
+            visible={docDrawerOpen && previewing === null}
+            activeCwd={
+              (workspace.activePaneId && workspace.panes[workspace.activePaneId]?.cwd) ||
+              workspace.selectedDir
+            }
+            hasActiveTerminal={Boolean(workspace.activePaneId)}
+            isMac={isMac}
+            externalOpenRequest={docOpenRequest}
+            flushRef={flushDocRef}
+            onClose={handleCloseDocDrawer}
+            onInsertPathToTerminal={handleInsertDocPathToTerminal}
+            onDirtyCountChange={setDocDirtyCount}
+            onToast={push}
+          />
+        </Suspense>
+      )}
 
       {previewing !== null && (
         <Suspense fallback={null}>
@@ -1148,6 +1269,7 @@ export default function App() {
           onStatusChange={workspace.reportPaneStatus}
           onOpenQuickPalette={handleOpenQuickPalette}
           onToggleSidebar={handleToggleSidebar}
+          onOpenDocPath={handleOpenDocFromTerminal}
           onToast={push}
         />
       </main>
@@ -1187,6 +1309,7 @@ export default function App() {
             availability={providerAvailability}
             isDark={theme === 'dark'}
             isMac={isMac}
+            docDrawerOpen={docDrawerOpen && previewing === null}
             onClose={() => setQuickOpen(false)}
             onFocusPane={handleJumpToOpenPane}
             onLaunchTerminal={handleCreateTerminalFromDrawer}
@@ -1194,6 +1317,7 @@ export default function App() {
             onEqualize={workspace.equalizeAllPanes}
             onReopenClosedPane={handleReopenClosedPane}
             onGroupByProject={workspace.groupPanesByProject}
+            onToggleDocDrawer={handleToggleDocDrawer}
             onToggleTheme={toggleTheme}
             onOpenSession={(s) => handleOpenSessionInTerminal(s)}
           />
@@ -1235,6 +1359,7 @@ export default function App() {
             onConfirm={() => {
               setConfirmExitApp(false)
               workspace.flushSnapshot()
+              flushDocRef.current?.()
               allowForceExitRef.current = true
               void api
                 .ptyKillAll()

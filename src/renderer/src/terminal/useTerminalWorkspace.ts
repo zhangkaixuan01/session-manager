@@ -756,6 +756,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     return map
   }, [panes])
 
+  const prevBoundStatesRef = useRef<Map<string, BoundSessionLiveState>>(new Map())
   const boundSessionStates = useMemo(() => {
     const map = new Map<string, BoundSessionLiveState>()
     for (const p of Object.values(panes)) {
@@ -767,6 +768,24 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         })
       }
     }
+    const prev = prevBoundStatesRef.current
+    if (prev.size === map.size) {
+      let same = true
+      for (const [k, nextVal] of map) {
+        const prevVal = prev.get(k)
+        if (
+          !prevVal ||
+          prevVal.paneId !== nextVal.paneId ||
+          prevVal.status !== nextVal.status ||
+          prevVal.attention !== nextVal.attention
+        ) {
+          same = false
+          break
+        }
+      }
+      if (same) return prev
+    }
+    prevBoundStatesRef.current = map
     return map
   }, [panes])
 

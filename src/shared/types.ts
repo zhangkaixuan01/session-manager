@@ -231,3 +231,35 @@ export interface TerminalPaneModel {
   incarnation: number
   createdAt: number
 }
+
+/* ==================== 左侧离线文档读写抽屉 ==================== */
+
+export interface DocFilePayload {
+  path: string
+  content: string
+  mtimeMs: number | null
+  sizeBytes: number
+  readOnly: boolean
+  readOnlyReason: string | null
+  truncated: boolean
+  lineEnding: 'crlf' | 'lf' | string
+  hasBom?: boolean
+}
+
+export interface DocOpenRequest {
+  path: string
+  line?: number
+  seq: number
+}
+
+export interface DocFileStat {
+  exists: boolean
+  mtimeMs: number | null
+  sizeBytes: number
+}
+
+export interface ProjectDocEntry {
+  path: string
+  relName: string
+  sizeBytes: number
+}
