@@ -232,8 +232,8 @@ export function QuickPalette({
       {
         kind: 'command',
         id: 'cmd-toggle-docs',
-        label: docDrawerOpen ? '收起左侧文档栏' : '打开左侧文档栏',
-        hint: isMac ? '⌘⇧B' : 'Ctrl+Shift+B',
+        label: docDrawerOpen ? '收起左侧文档与待办栏' : '打开左侧文档与待办栏',
+        hint: `${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'} · 文件 / Todo`,
         icon: <FileText className="h-3.5 w-3.5 text-[var(--sm-muted)]" />,
         run: onToggleDocDrawer
       },

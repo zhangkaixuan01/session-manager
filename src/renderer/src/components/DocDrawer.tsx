@@ -27,12 +27,14 @@ import {
 import type { DocOpenRequest, ProjectDocEntry } from '@shared/types'
 import { api, isTauriRuntime } from '../api'
 import { baseName, isImeComposing } from '../utils'
+import { TodoPanel } from './TodoPanel'
 
 const DOC_WORKSPACE_KEY = 'sm-doc-workspace-v1'
 const LEGACY_SCRATCH_KEY = 'sm-doc-scratch-v1'
 const DEFAULT_WIDTH = 440
 const MIN_WIDTH = 310
 const DEFAULT_FONT_SIZE = 13
+const DEFAULT_DOC_SPLIT_RATIO = 0.5
 const MAX_PERSISTED_DRAFT_CHARS = 262_144
 const MAX_RECENT_FILES = 12
 
@@ -65,6 +67,7 @@ interface PersistedDocTab {
 interface PersistedDocWorkspace {
   width?: number
   fontSize?: number
+  docSplitRatio?: number
   activeTabId?: string
   tabs?: Array<Partial<PersistedDocTab> & { kind?: string }>
   recentPaths?: string[]
@@ -194,7 +197,7 @@ export const DocDrawer = memo(function DocDrawer({
   externalOpenRequest?: DocOpenRequest | null
   flushRef?: MutableRefObject<(() => void) | null>
   onClose: () => void
-  onInsertPathToTerminal: (filePath: string) => void
+  onInsertPathToTerminal: (text: string, rawText?: boolean) => void
   onDirtyCountChange: (count: number) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
 }) {
@@ -208,6 +211,11 @@ export const DocDrawer = memo(function DocDrawer({
     const fs = initialPersisted.fontSize
     return typeof fs === 'number' && fs >= 11 && fs <= 20 ? fs : DEFAULT_FONT_SIZE
   })
+  const [docSplitRatio, setDocSplitRatio] = useState<number>(() => {
+    const r = initialPersisted.docSplitRatio
+    return typeof r === 'number' && r >= 0.18 && r <= 0.82 ? r : DEFAULT_DOC_SPLIT_RATIO
+  })
+  const [draggingSplit, setDraggingSplit] = useState(false)
   const [recentPaths, setRecentPaths] = useState<string[]>(() =>
     Array.isArray(initialPersisted.recentPaths)
       ? initialPersisted.recentPaths
@@ -265,6 +273,13 @@ export const DocDrawer = memo(function DocDrawer({
   const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null)
   const [openMenuPos, setOpenMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [tabCtxMenu, setTabCtxMenu] = useState<{ tabId: string; x: number; y: number } | null>(null)
+  const [draggingTab, setDraggingTab] = useState<{
+    domKey: string
+    title: string
+    dirty: boolean
+    initialX: number
+    initialY: number
+  } | null>(null)
   const [projectDocs, setProjectDocs] = useState<ProjectDocEntry[]>([])
   const [externalDropActive, setExternalDropActive] = useState(false)
 
@@ -274,6 +289,19 @@ export const DocDrawer = memo(function DocDrawer({
   const [searchIndex, setSearchIndex] = useState(0)
 
   const drawerRef = useRef<HTMLElement | null>(null)
+  const docZoneRef = useRef<HTMLDivElement | null>(null)
+  const todoFlushRef = useRef<(() => void) | null>(null)
+  const tabBarRef = useRef<HTMLDivElement | null>(null)
+  const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const tabGhostRef = useRef<HTMLDivElement | null>(null)
+  const activeDragCleanupRef = useRef<(() => void) | null>(null)
+  const suppressTabClickUntilRef = useRef<number>(0)
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.()
+    }
+  }, [])
   const openBtnRef = useRef<HTMLButtonElement | null>(null)
   const textareaMapRef = useRef<Map<string, HTMLTextAreaElement>>(new Map())
   const searchInputRef = useRef<HTMLInputElement | null>(null)
@@ -287,8 +315,8 @@ export const DocDrawer = memo(function DocDrawer({
   activeTabIdRef.current = activeTabId
   const visibleRef = useRef(visible)
   visibleRef.current = visible
-  const metaRef = useRef({ width, fontSize, recentPaths })
-  metaRef.current = { width, fontSize, recentPaths }
+  const metaRef = useRef({ width, fontSize, docSplitRatio, recentPaths })
+  metaRef.current = { width, fontSize, docSplitRatio, recentPaths }
 
   const mod = isMac ? '⌘' : 'Ctrl+'
   const activeTab = useMemo(
@@ -348,11 +376,212 @@ export const DocDrawer = memo(function DocDrawer({
 
   // 双击空白处（或按 Ctrl+N）创建新的 untitled 临时文件标签，保存时决定磁盘保存位置
   const createUntitledTab = useCallback(() => {
+    if (Date.now() < suppressTabClickUntilRef.current) return
     const tab = makeUntitledTab('')
     setTabs((prev) => [...prev, tab])
     setActiveTabId(tab.id)
     focusTabEditor(tab.domKey)
   }, [focusTabEditor])
+
+  // 按创建序号稳定排序编辑器节点，保证上方拖拽调整标签顺序时绝不触发 DOM insertBefore（100% 保留滚动条、焦点与 Ctrl+Z 撤销栈）
+  const stableEditorTabs = useMemo(
+    () =>
+      [...tabs].sort((a, b) => {
+        const seqA = Number(a.domKey.split('-').pop() ?? 0)
+        const seqB = Number(b.domKey.split('-').pop() ?? 0)
+        return seqA - seqB
+      }),
+    [tabs]
+  )
+
+  // 标签按住拖动换位（支持单排与多排跨行实时重排，防抖动且 Esc 可随时撤销）
+  const handleTabPointerDown = useCallback(
+    (sourceTab: DocTab, startEv: React.PointerEvent<HTMLDivElement>) => {
+      if (startEv.button !== 0) return
+      if ((startEv.target as HTMLElement | null)?.closest('button')) return
+      if (tabsRef.current.length < 2) return
+
+      const startX = startEv.clientX
+      const startY = startEv.clientY
+      const sourceDomKey = sourceTab.domKey
+      const snapshotBeforeDrag = tabsRef.current
+      let dragging = false
+      let rafId: number | null = null
+      let latestX = startX
+      let latestY = startY
+
+      const reorderTowardPointer = (cx: number, cy: number) => {
+        const barBox = tabBarRef.current?.getBoundingClientRect()
+        if (!barBox || cy < barBox.top - 28 || cy > barBox.bottom + 28) return
+
+        const selfEl = tabElsRef.current.get(sourceDomKey)
+        if (selfEl) {
+          const selfBox = selfEl.getBoundingClientRect()
+          if (
+            cx >= selfBox.left &&
+            cx <= selfBox.right &&
+            cy >= selfBox.top - 3 &&
+            cy <= selfBox.bottom + 3
+          ) {
+            return
+          }
+        }
+
+        const curr = tabsRef.current
+        const otherBoxes: Array<{ domKey: string; box: DOMRect }> = []
+        for (const t of curr) {
+          if (t.domKey === sourceDomKey) continue
+          const el = tabElsRef.current.get(t.domKey)
+          if (el) otherBoxes.push({ domKey: t.domKey, box: el.getBoundingClientRect() })
+        }
+        if (otherBoxes.length === 0) return
+
+        // 优先匹配指针当前所在标签行；跨行时匹配垂直距离最近的行
+        let rowMatches = otherBoxes.filter(
+          ({ box }) => cy >= box.top - 4 && cy <= box.bottom + 4
+        )
+        if (rowMatches.length === 0) {
+          let bestDist = Infinity
+          let nearestRowMid = 0
+          for (const { box } of otherBoxes) {
+            const midY = (box.top + box.bottom) / 2
+            const d = Math.abs(cy - midY)
+            if (d < bestDist) {
+              bestDist = d
+              nearestRowMid = midY
+            }
+          }
+          rowMatches = otherBoxes.filter(
+            ({ box }) => Math.abs((box.top + box.bottom) / 2 - nearestRowMid) <= 14
+          )
+        }
+        if (rowMatches.length === 0) return
+
+        rowMatches.sort((a, b) => a.box.left - b.box.left)
+
+        let anchorDomKey: string | null = null
+        let placeAfter = false
+
+        for (const item of rowMatches) {
+          if (cx >= item.box.left - 2 && cx <= item.box.right + 2) {
+            anchorDomKey = item.domKey
+            placeAfter = cx >= item.box.left + item.box.width / 2
+            break
+          }
+        }
+        if (!anchorDomKey) {
+          const first = rowMatches[0]!
+          const last = rowMatches[rowMatches.length - 1]!
+          if (cx < first.box.left) {
+            anchorDomKey = first.domKey
+            placeAfter = false
+          } else if (cx > last.box.right) {
+            anchorDomKey = last.domKey
+            placeAfter = true
+          }
+        }
+        if (!anchorDomKey) return
+
+        setTabs((prev) => {
+          const dragged = prev.find((t) => t.domKey === sourceDomKey)
+          if (!dragged) return prev
+          const without = prev.filter((t) => t.domKey !== sourceDomKey)
+          const anchorIdx = without.findIndex((t) => t.domKey === anchorDomKey)
+          if (anchorIdx === -1) return prev
+          const insertIdx = placeAfter ? anchorIdx + 1 : anchorIdx
+          const next = [
+            ...without.slice(0, insertIdx),
+            dragged,
+            ...without.slice(insertIdx)
+          ]
+          if (next.every((t, i) => t.domKey === prev[i]?.domKey)) return prev
+          return next
+        })
+      }
+
+      const prevCursor = document.body.style.cursor
+      const prevUserSelect = document.body.style.userSelect
+
+      const cleanup = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId)
+          rafId = null
+        }
+        if (activeDragCleanupRef.current === cleanup) {
+          activeDragCleanupRef.current = null
+        }
+        document.body.style.cursor = prevCursor
+        document.body.style.userSelect = prevUserSelect
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onCancel)
+        window.removeEventListener('keydown', onKeyDown, true)
+        setDraggingTab(null)
+      }
+      activeDragCleanupRef.current = cleanup
+
+      const onMove = (ev: PointerEvent) => {
+        latestX = ev.clientX
+        latestY = ev.clientY
+        if (!dragging && Math.hypot(latestX - startX, latestY - startY) > 5) {
+          dragging = true
+          document.body.style.cursor = 'grabbing'
+          document.body.style.userSelect = 'none'
+          setOpenMenuPos(null)
+          setTabCtxMenu(null)
+          setActiveTabId(sourceTab.id)
+          setDraggingTab({
+            domKey: sourceDomKey,
+            title: sourceTab.title,
+            dirty: isTabDirty(sourceTab),
+            initialX: latestX,
+            initialY: latestY
+          })
+        }
+        if (!dragging) return
+        if (rafId === null) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null
+            if (tabGhostRef.current) {
+              tabGhostRef.current.style.transform = `translate3d(${latestX + 10}px, ${latestY + 10}px, 0)`
+            }
+            reorderTowardPointer(latestX, latestY)
+          })
+        }
+      }
+
+      const onUp = () => {
+        const wasDragging = dragging
+        cleanup()
+        if (wasDragging) {
+          suppressTabClickUntilRef.current = Date.now() + 260
+          focusTabEditor(sourceDomKey)
+        }
+      }
+
+      const onCancel = () => {
+        cleanup()
+      }
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape' && dragging) {
+          ev.preventDefault()
+          ev.stopPropagation()
+          setTabs(snapshotBeforeDrag)
+          suppressTabClickUntilRef.current = Date.now() + 260
+          cleanup()
+        }
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onCancel)
+      window.addEventListener('keydown', onKeyDown, true)
+    },
+    [focusTabEditor]
+  )
 
   // 冷启动异步回填已持久化文件标签的真实磁盘内容（加载完成后再挂载 textarea，避免产生空白首帧撤销记录）
   useEffect(() => {
@@ -429,12 +658,19 @@ export const DocDrawer = memo(function DocDrawer({
 
   // 持久化已打开文件与非空 untitled 草稿（全通过最新 ref 取值，支持主窗口关闭 / 一键更新退出前 0ms 同步落盘）
   const persistWorkspace = useCallback(() => {
+    todoFlushRef.current?.()
     try {
       const currTabs = tabsRef.current.filter((t) => t.path !== null || t.draftContent.length > 0)
-      const { width: currW, fontSize: currFs, recentPaths: currRecent } = metaRef.current
+      const {
+        width: currW,
+        fontSize: currFs,
+        docSplitRatio: currRatio,
+        recentPaths: currRecent
+      } = metaRef.current
       const payload: PersistedDocWorkspace = {
         width: currW,
         fontSize: currFs,
+        docSplitRatio: currRatio,
         activeTabId: activeTabIdRef.current,
         recentPaths: currRecent,
         tabs: currTabs.map((t) => ({
@@ -467,7 +703,7 @@ export const DocDrawer = memo(function DocDrawer({
   useEffect(() => {
     const timer = setTimeout(persistWorkspace, 320)
     return () => clearTimeout(timer)
-  }, [tabs, activeTabId, width, fontSize, recentPaths, persistWorkspace])
+  }, [tabs, activeTabId, width, fontSize, docSplitRatio, recentPaths, persistWorkspace])
 
   useEffect(() => {
     window.addEventListener('beforeunload', persistWorkspace)
@@ -772,14 +1008,36 @@ export const DocDrawer = memo(function DocDrawer({
     [focusTabEditor]
   )
 
-  // 右侧边框拖拽调宽（rAF 合并，顺滑不抖）
+  // 右侧边框拖拽调宽（rAF 合并，顺滑不抖，含失焦/中断自动清理）
   const startResize = useCallback(
     (e: React.PointerEvent) => {
       e.preventDefault()
+      activeDragCleanupRef.current?.()
       const startX = e.clientX
       const startW = width
       let latestW = startW
       let rafId: number | null = null
+      const prevCursor = document.body.style.cursor
+      const prevUserSelect = document.body.style.userSelect
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+
+      const cleanup = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId)
+          rafId = null
+        }
+        if (activeDragCleanupRef.current === cleanup) {
+          activeDragCleanupRef.current = null
+        }
+        document.body.style.cursor = prevCursor
+        document.body.style.userSelect = prevUserSelect
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onCancel)
+      }
+      activeDragCleanupRef.current = cleanup
 
       const onMove = (ev: PointerEvent) => {
         const maxW = Math.max(MIN_WIDTH, Math.floor(window.innerWidth * 0.58))
@@ -792,23 +1050,87 @@ export const DocDrawer = memo(function DocDrawer({
         }
       }
       const onUp = () => {
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId)
-          rafId = null
-        }
+        cleanup()
         setWidth(latestW)
-        window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
+      }
+      const onCancel = () => {
+        cleanup()
+        setWidth(latestW)
       }
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onCancel)
     },
     [width]
   )
 
-  // Ctrl + 滚轮独立缩放文档字号
+  // 上方文件编辑区与下方每日待办区的上下分界拖拽调比（默认 50% / 50%，双击恢复对半）
+  const startVerticalSplitResize = useCallback((e: React.PointerEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const drawer = drawerRef.current
+    if (!drawer) return
+    activeDragCleanupRef.current?.()
+    const box = drawer.getBoundingClientRect()
+    const totalH = Math.max(1, box.height)
+    const topOrigin = box.top
+    setDraggingSplit(true)
+
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'row-resize'
+    document.body.style.userSelect = 'none'
+
+    let rafId: number | null = null
+    let latestY = e.clientY
+
+    const clampRatio = (clientY: number) =>
+      Math.max(0.18, Math.min(0.82, (clientY - topOrigin) / totalH))
+
+    const cleanup = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null
+      }
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+      setDraggingSplit(false)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', onCancel)
+    }
+    activeDragCleanupRef.current = cleanup
+
+    const onMove = (ev: PointerEvent) => {
+      latestY = ev.clientY
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        setDocSplitRatio(clampRatio(latestY))
+      })
+    }
+    const onUp = (ev: PointerEvent) => {
+      cleanup()
+      setDocSplitRatio(clampRatio(ev.clientY))
+    }
+    const onCancel = () => {
+      cleanup()
+      setDocSplitRatio(clampRatio(latestY))
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('blur', onCancel)
+  }, [])
+
+  // Ctrl + 滚轮独立缩放上方文档编辑区字号
   useEffect(() => {
-    const el = drawerRef.current
+    const el = docZoneRef.current
     if (!el) return
     let wheelAccum = 0
     const onWheel = (ev: WheelEvent) => {
@@ -862,9 +1184,11 @@ export const DocDrawer = memo(function DocDrawer({
       if (e.key === 'Escape') close()
     }
     window.addEventListener('pointerdown', close)
+    window.addEventListener('resize', close)
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', close)
       window.removeEventListener('keydown', onKey)
     }
   }, [openMenuPos, tabCtxMenu])
@@ -878,11 +1202,11 @@ export const DocDrawer = memo(function DocDrawer({
     let cancelled = false
 
     const hitTestSelf = (physX: number, physY: number): boolean => {
-      if (!visibleRef.current || !drawerRef.current) return false
+      if (!visibleRef.current || !docZoneRef.current) return false
       const dpr = window.devicePixelRatio || 1
       const cx = physX / dpr
       const cy = physY / dpr
-      const box = drawerRef.current.getBoundingClientRect()
+      const box = docZoneRef.current.getBoundingClientRect()
       return cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom
     }
 
@@ -996,12 +1320,12 @@ export const DocDrawer = memo(function DocDrawer({
     })
   }, [getActiveTextarea])
 
-  // 键盘监听：严格区分「焦点在文档栏内」（才响应 Ctrl+W / Ctrl+Tab，绝不误伤终端 Ctrl+W 删词）与「悬停阅读」（响应 Ctrl+F / Ctrl+S / Ctrl+N）
+  // 键盘监听：严格限定在上方文档编辑区（绝不误伤下方待办输入框与右侧终端）
   useEffect(() => {
     if (!visible) return
     const hasStrictDomFocus = (): boolean => {
       const activeEl = document.activeElement
-      return Boolean(drawerRef.current && activeEl && drawerRef.current.contains(activeEl))
+      return Boolean(docZoneRef.current && activeEl && docZoneRef.current.contains(activeEl))
     }
     const ownsPanelFocus = (): boolean => {
       if (hasStrictDomFocus()) return true
@@ -1153,21 +1477,29 @@ export const DocDrawer = memo(function DocDrawer({
     <aside
       ref={drawerRef}
       tabIndex={-1}
-      onPointerEnter={() => {
-        pointerInsideRef.current = true
-      }}
-      onPointerLeave={() => {
-        pointerInsideRef.current = false
-      }}
       style={{ width: `${width}px` }}
       className={`${
         visible ? 'flex' : 'hidden'
       } relative z-20 h-full max-w-[58vw] shrink-0 flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)] outline-none select-none`}
     >
-      {/* 1. Sublime 式紧凑多行标签栏：右上按钮仅占首行右侧，第 2、3、4… 排自动铺满全宽 */}
+      {/* 上半区：离线文件读写区（默认占 50%，可拖拽分界条自由调节比例） */}
       <div
+        ref={docZoneRef}
+        tabIndex={-1}
+        onPointerEnter={() => {
+          pointerInsideRef.current = true
+        }}
+        onPointerLeave={() => {
+          pointerInsideRef.current = false
+        }}
+        style={{ flex: `${docSplitRatio} 1 0%` }}
+        className="flex min-h-[120px] flex-col overflow-hidden outline-none"
+      >
+      {/* 1. Sublime 式紧凑多行标签栏：右上按钮仅占首行右侧，第 2、3、4… 排自动铺满全宽；支持按住拖动换位 */}
+      <div
+        ref={tabBarRef}
         onDoubleClick={createUntitledTab}
-        className="min-h-[38px] shrink-0 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
+        className="max-h-[42%] min-h-[38px] shrink-0 overflow-y-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
       >
         <div
           className="float-right mb-1 ml-1 flex h-[26px] items-center gap-0.5 text-xs leading-normal"
@@ -1196,7 +1528,7 @@ export const DocDrawer = memo(function DocDrawer({
           </button>
           <button
             type="button"
-            title={`收起文档栏 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+            title={`收起文档与待办 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
             onClick={onClose}
             className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
           >
@@ -1207,14 +1539,21 @@ export const DocDrawer = memo(function DocDrawer({
         {tabs.map((tab) => {
           const active = tab.id === activeTab?.id
           const dirty = isTabDirty(tab)
+          const isBeingDragged = draggingTab?.domKey === tab.domKey
           return (
             <div
               key={tab.domKey}
+              ref={(el) => {
+                if (el) tabElsRef.current.set(tab.domKey, el)
+                else tabElsRef.current.delete(tab.domKey)
+              }}
               role="tab"
               tabIndex={0}
               aria-selected={active}
               title={tab.path ?? tab.title}
+              onPointerDown={(e) => handleTabPointerDown(tab, e)}
               onClick={() => {
+                if (Date.now() < suppressTabClickUntilRef.current) return
                 setActiveTabId(tab.id)
                 focusTabEditor(tab.domKey)
               }}
@@ -1241,9 +1580,11 @@ export const DocDrawer = memo(function DocDrawer({
                 }
               }}
               className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-[11.5px] leading-none transition-colors ${
-                active
-                  ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs'
-                  : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
+                isBeingDragged
+                  ? 'border-dashed border-[var(--sm-border-strong)] bg-[var(--sm-inset)] text-[var(--sm-muted)] opacity-55'
+                  : active
+                    ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs'
+                    : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
               }`}
             >
               <span className="truncate">{tab.title}</span>
@@ -1405,21 +1746,21 @@ export const DocDrawer = memo(function DocDrawer({
         {!activeTab ? (
           <div
             onDoubleClick={createUntitledTab}
-            className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8 select-none"
+            className="flex h-full flex-col items-center justify-center overflow-y-auto px-5 py-4 select-none"
           >
-            <div className="flex max-w-[280px] flex-col items-center text-center">
-              <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--sm-border)] bg-[var(--sm-inset)] text-[var(--sm-muted)]">
+            <div className="flex max-w-[260px] flex-col items-center text-center">
+              <div className="mb-2.5 flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--sm-border)] bg-[var(--sm-inset)] text-[var(--sm-muted)]">
                 <FileText className="h-4 w-4" strokeWidth={1.75} />
               </div>
               <p className="text-xs font-medium text-[var(--sm-fg)]">双击空白处新建文件</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-[var(--sm-muted)]">
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--sm-muted)]">
                 也可拖入或选择本地文件
               </p>
               <button
                 type="button"
                 onDoubleClick={(e) => e.stopPropagation()}
                 onClick={() => void handlePickFiles()}
-                className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--sm-fg)] shadow-2xs transition-colors hover:bg-[var(--sm-hover-strong)]"
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--sm-fg)] shadow-2xs transition-colors hover:bg-[var(--sm-hover-strong)]"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
                 <span>打开本地文件…</span>
@@ -1429,7 +1770,7 @@ export const DocDrawer = memo(function DocDrawer({
             {projectDocs.length > 0 ? (
               <div
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="mt-6 w-full max-w-[280px]"
+                className="mt-4 w-full max-w-[260px]"
               >
                 <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--sm-faint)]">
                   <SendToBack className="h-3 w-3 shrink-0" />
@@ -1481,7 +1822,7 @@ export const DocDrawer = memo(function DocDrawer({
             ) : null}
           </div>
         ) : (
-          tabs.map((tab) => {
+          stableEditorTabs.map((tab) => {
             if (tab.loading) return null
             const isActive = tab.id === activeTab.id
             return (
@@ -1518,12 +1859,65 @@ export const DocDrawer = memo(function DocDrawer({
           </div>
         )}
       </div>
+      </div>
+
+      {/* 上下分区可拖拽调节手柄（默认 50% / 50%，双击恢复对半） */}
+      <div
+        role="separator"
+        title="上下拖拽调节文件区与待办区比例 · 双击恢复对半"
+        onPointerDown={startVerticalSplitResize}
+        onDoubleClick={() => setDocSplitRatio(DEFAULT_DOC_SPLIT_RATIO)}
+        className="group/vsep relative z-20 h-px shrink-0 cursor-row-resize bg-[var(--sm-border-strong)] select-none"
+      >
+        <div className="absolute inset-x-0 -inset-y-[5px]" />
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 transition-colors ${
+            draggingSplit
+              ? 'bg-[var(--sm-fg-subtle)] duration-0'
+              : 'bg-transparent delay-100 duration-150 group-hover/vsep:bg-[var(--sm-muted)]/55'
+          }`}
+        />
+      </div>
+
+      {/* 下半区：按日期分界、未完成自动顺延的每日待办区（默认占 50%） */}
+      <div
+        style={{ flex: `${1 - docSplitRatio} 1 0%` }}
+        className="flex min-h-[120px] flex-col overflow-hidden"
+      >
+        <TodoPanel
+          flushRef={todoFlushRef}
+          hasActiveTerminal={hasActiveTerminal}
+          onSendToTerminal={(txt) => onInsertPathToTerminal(txt, true)}
+          onToast={onToast}
+        />
+      </div>
 
       {/* 右侧边缘无感拖拽调宽手柄 */}
       <div
         onPointerDown={startResize}
         className="absolute top-0 right-0 z-30 h-full w-1 cursor-col-resize transition-colors hover:bg-[var(--sm-border-strong)]"
       />
+
+      {/* 标签拖拽换位跟随浮标（GPU translate3d 直驱） */}
+      {draggingTab &&
+        createPortal(
+          <div
+            ref={tabGhostRef}
+            style={{
+              left: 0,
+              top: 0,
+              transform: `translate3d(${draggingTab.initialX + 10}px, ${draggingTab.initialY + 10}px, 0)`,
+              willChange: 'transform'
+            }}
+            className="pointer-events-none fixed z-50 inline-flex h-[26px] max-w-[148px] items-center gap-1.5 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--sm-fg)] shadow-xl"
+          >
+            <span className="truncate">{draggingTab.title}</span>
+            {draggingTab.dirty && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+            )}
+          </div>,
+          document.body
+        )}
 
       {/* 标签右键菜单 */}
       {tabCtxMenu &&

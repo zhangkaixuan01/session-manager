@@ -1,6 +1,6 @@
 {
   "name": "session-manager",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台，支持分屏续接、三端会话互转、搜索预览、任务命名与安全清理。",
   "license": "MIT",
   "repository": {

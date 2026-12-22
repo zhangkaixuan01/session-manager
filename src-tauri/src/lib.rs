@@ -604,6 +604,28 @@ fn reveal_doc_in_folder(app: tauri::AppHandle, path: String) -> Result<()> {
 }
 
 #[tauri::command]
+async fn load_todos(app: tauri::AppHandle) -> Result<Vec<docs::TodoEntry>> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("获取本地数据目录失败：{e}"))?;
+    tauri::async_runtime::spawn_blocking(move || docs::read_todos(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_todos(app: tauri::AppHandle, items: Vec<docs::TodoEntry>) -> Result<()> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("获取本地数据目录失败：{e}"))?;
+    tauri::async_runtime::spawn_blocking(move || docs::write_todos(&dir, &items))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_clipboard_image(app: tauri::AppHandle) -> Result<Option<String>> {
     let (width, height, rgba) = match app.clipboard().read_image() {
         Ok(img) => (img.width(), img.height(), img.rgba().to_vec()),
@@ -1044,6 +1066,7 @@ async fn apply_update(
 
     if should_exit {
         flush_ui_window_state(ui_state.inner());
+        docs::flush_todos_io_barrier();
         let pty = pty_state.inner().clone();
         let _ = tauri::async_runtime::spawn_blocking(move || pty.kill_all()).await;
         app.exit(0);
@@ -1156,6 +1179,8 @@ pub fn run() {
             list_project_docs,
             resolve_doc_links,
             reveal_doc_in_folder,
+            load_todos,
+            save_todos,
             save_clipboard_image,
             pty_spawn,
             pty_write,
@@ -1184,6 +1209,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             flush_ui_window_state(app_handle.state::<SharedUiState>().inner());
+            docs::flush_todos_io_barrier();
             app_handle.state::<SharedPty>().kill_all();
         }
     });

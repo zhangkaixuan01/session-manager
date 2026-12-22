@@ -18,6 +18,7 @@ import type {
   PtySpawnResult,
   RenameResult,
   SessionMeta,
+  TodoItem,
   UpdateCheckResult,
   UpdateProgressEvent
 } from '@shared/types'
@@ -83,6 +84,10 @@ export const api = {
     invoke<Array<string | null>>('resolve_doc_links', { cwd, candidates }),
 
   revealDocInFolder: (path: string) => invoke<void>('reveal_doc_in_folder', { path }),
+
+  loadTodos: () => invoke<TodoItem[]>('load_todos'),
+
+  saveTodos: (items: TodoItem[]) => invoke<void>('save_todos', { items }),
 
   saveClipboardImage: () =>
     invoke<string | null>('save_clipboard_image'),

@@ -263,3 +263,17 @@ export interface ProjectDocEntry {
   relName: string
   sizeBytes: number
 }
+
+export interface TodoItem {
+  id: string
+  text: string
+  /** 当前展示归属日期 YYYY-MM-DD（未完成项跨天自动顺延为今日；已完成项固定在完成当日） */
+  activeDate: string
+  /** 首次创建日期 YYYY-MM-DD */
+  createdDate: string
+  completed: boolean
+  completedAt: number | null
+  createdAt: number
+  /** 用户手动拖拽调整后的排序权重（未拖拽时回退到 createdAt） */
+  sortOrder?: number
+}

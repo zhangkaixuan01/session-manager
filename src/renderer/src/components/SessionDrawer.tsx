@@ -560,7 +560,7 @@ export const SessionDrawer = memo(function SessionDrawer({
 
           <button
             type="button"
-            title={`离线文档 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+            title={`文档与待办 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
             onClick={onToggleDocDrawer}
             className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
               docDrawerOpen
@@ -620,7 +620,7 @@ export const SessionDrawer = memo(function SessionDrawer({
           </button>
           <button
             type="button"
-            title={`离线文档 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+            title={`文档与待办 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
             onClick={onToggleDocDrawer}
             className={`relative rounded p-1.5 transition-colors ${
               docDrawerOpen

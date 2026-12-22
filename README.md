@@ -6,7 +6,7 @@
 
 **内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台**
 
-内置终端分屏 · 内置轻量文档栏 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 全文秒搜 · 重启自动续接
+内置终端分屏 · 内置文档与每日待办 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 全文秒搜 · 重启自动续接
 
 [![Release](https://img.shields.io/github/v/release/zhangkaixuan01/session-manager)](https://github.com/zhangkaixuan01/session-manager/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -21,7 +21,7 @@
 直接读取本机 **Claude Code**、**Codex** 与 **Google Gemini CLI** 的会话存档，并在内置分屏终端中一站式运行、续接与跨引擎接力多任务对话；自动识别本机已安装的 CLI 与现有历史记录，单修、双修或三修用户均自动呈现零冗余界面。
 
 - 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组，窗格顶栏同步显示当前 Git 分支
-- 📝 **Sublime 风格内置离线文档栏与终端路径直达**：左侧内置零重型依赖的纯粹文本/文档多标签读写面板（`Ctrl + Shift + B` / `⌘⇧B`，收起会话栏后仍可独立展开对照右侧终端），标签支持无滚动条多行自动排布；**双击空白处即新建 `untitled` 文件**，按 `Ctrl + S` 时再决定保存位置，未保存草稿关闭重启原样恢复；每标签独立保留滚动位置与 `Ctrl + Z` 撤销栈，保存严格保持原文件 `CRLF / LF` 与 UTF-8 BOM，CLI 在终端改完文档自动热刷新；在右侧终端输出中 **`Ctrl + 点击`（macOS `⌘ + 点击`）文件路径**即可直接在左侧文档栏打开并跳转到对应行号
+- 📝 **Sublime 风格离线文档栏与每日待办分屏（`Ctrl + Shift + B` / `⌘⇧B`）**：左侧内置上下对半可调分屏（默认 `50% / 50%`，双击分隔条恢复对半）——**上半区为纯粹轻量多标签文件读写器**：无滚动条多行标签支持**按住鼠标跨行拖拽换位**，双击空白处即新建 `untitled` 文件（按 `Ctrl + S` 再决定保存位置，未保存草稿关闭重启原样恢复），每标签独立保留滚动位置与 `Ctrl + Z` 撤销栈，保持原文件 `CRLF / LF` 与 UTF-8 BOM，右侧终端输出中 **`Ctrl + 点击`（macOS `⌘ + 点击`）文件路径**可直接打开并跳至目标行；**下半区为按日期分界的每日待办**：昨日未点击完成的事项自动顺延至今日，已完成项持久归档于当日（支持年/月/日三级月历快选与完成圆点标记），带等宽序号，支持**按住上下拖拽自由调整顺序**、**双击多行自适应高度编辑**，以及右键一键将待办内容发送到右侧焦点终端
 - 🧩 **三引擎全对称按需自适应**：亚毫秒级无感探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
 - 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`）；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动；任务完成或等待确认时弹出**系统通知**，点击即恢复窗口并定位、闪烁对应窗格（可在「新建」下拉菜单中开关）
 - 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启，误关的窗格按 `Ctrl + Shift + T` / `⌘⇧T` 原位恢复并续接会话
@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前版本 **v0.6.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.7.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.6.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.6.0/session-manager-0.6.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.6.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.6.0/session-manager-portable-0.6.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.6.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.6.0/Session.Manager_0.6.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.7.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/session-manager-0.7.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.7.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/session-manager-portable-0.7.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.7.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/Session.Manager_0.7.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.6.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -55,7 +55,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 2. **恢复与分屏开启**：**双击会话行**（或点击行上的 `▶`）即可在内置终端中恢复该会话；也可以直接**按住会话行拖拽**到右侧终端舞台的上/下/左/右边缘自选方位分屏打开。
 3. **新建终端与目录切换**：点击左上角 `+ 新建` 紧邻的目录胶囊可切换默认启动目录；点击 `+ 新建` 打开原生终端，或通过 `▾` 下拉菜单按本机已安装环境直接新建 **Claude Code**（含 `-w` Worktree 隔离模式）、**Codex** 与 **Gemini CLI** 会话。
 4. **任务命名与分屏拖拽重排**：点击任意终端窗格顶部的标题（或按 `F2`）即可随时为该窗格任务命名，窄分屏下操作按钮会自动收纳进 `···` 菜单以完整保留任务标题；开启多个分屏时，**按住任意窗格顶栏拖动**至另一窗格中心可原地互换位置，拖至另一窗格上/下/左/右边缘可重新停靠拆分，终端进程与输出全程不断连。
-5. **离线文档对照与随手编辑**：点击左侧栏顶部的文档图标（或按 `Ctrl + Shift + B` / `⌘⇧B`）展开文档面板；双击标签栏或空画布留白处直接新建 `untitled` 文件（按 `Ctrl + S` 选择保存位置），也可一键快选当前终端目录文档、拖入本地文件，或在右侧终端里按住 `Ctrl` / `⌘` 点击输出的文件路径直接打开阅读与修改。
+5. **离线文档与每日待办**：点击左侧栏顶部的文档图标（或按 `Ctrl + Shift + B` / `⌘⇧B`）展开上下分屏面板；上半区可双击空白处新建 `untitled` 文件（按 `Ctrl + S` 选择保存位置）、拖拽文件标签换位，或在右侧终端按住 `Ctrl` / `⌘` 点击输出的文件路径直接打开；下半区可随时回车添加今日待办、右侧圆圈点击完成、按住上下拖动调整顺序、双击修改内容，昨日未完成项会自动顺延至今日，右键还可直接将待办发往右侧焦点终端。
 
 ### 常用快捷键
 
@@ -63,7 +63,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 |---|---|---|
 | 全局快速跳转 / 新建面板 | `Ctrl + K` | `⌘ + K` |
 | 折叠 / 展开左侧会话栏 | `Ctrl + B` | `⌘ + B` |
-| 展开 / 收起左侧离线文档栏 | `Ctrl + Shift + B` | `⌘ + Shift + B` |
+| 展开 / 收起左侧文档与待办栏 | `Ctrl + Shift + B` | `⌘ + Shift + B` |
 | 在文档栏打开终端输出的文件路径 | `Ctrl + 点击文件路径` | `⌘ + 点击文件路径` |
 | 文档栏内新建 / 保存 / 查找 / 关标签 | `Ctrl + N / S / F / W` | `⌘ + N / S / F / W` |
 | 向右拆分终端 | `Alt + Shift + D` / `Ctrl + Shift + D` | `⌘ + D` |

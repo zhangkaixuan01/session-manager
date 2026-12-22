@@ -988,16 +988,16 @@ export default function App() {
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
   const handleInsertDocPathToTerminal = useCallback(
-    (filePath: string) => {
+    (text: string, rawText = false) => {
       const targetId = activePaneId
       if (!targetId) {
         push('info', '请先在右侧开启一个终端窗格')
         return
       }
-      const formatted = formatPastedPath(filePath, isMac)
+      const payload = rawText ? text : `${formatPastedPath(text, isMac)} `
       focusPane(targetId)
-      if (!pasteIntoPane(targetId, `${formatted} `)) {
-        void api.ptyWrite(targetId, `${formatted} `).catch(() => {})
+      if (!pasteIntoPane(targetId, payload)) {
+        void api.ptyWrite(targetId, payload).catch(() => {})
       }
     },
     [activePaneId, focusPane, isMac, push]
@@ -1158,7 +1158,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.6.0'}
+        version={appInfoQuery.data?.version ?? '0.7.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
