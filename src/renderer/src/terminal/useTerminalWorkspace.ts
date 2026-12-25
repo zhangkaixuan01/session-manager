@@ -1,3 +1,5 @@
+import { sessionKey, cleanDirectory } from '../utils'
+import { ownerOf, findSlot, restoreSlot, type Slot } from './paneIdentity'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BoundSessionLiveState,
@@ -40,6 +42,7 @@ const MAX_CLOSED_PANES = 10
 
 /** 最近关闭的窗格快照（仅内存），供 Ctrl+Shift+T / ⌘⇧T 原位恢复 */
 interface ClosedPaneSnapshot {
+  slot: Slot | null
   cwd: string
   launchKind: PtyLaunchKind
   customTitle: string | null
@@ -126,6 +129,7 @@ function loadInitialWorkspace(): {
         typeof p.boundSessionId === 'string' && p.boundSessionId.trim() !== ''
           ? p.boundSessionId.trim()
           : null
+      if (ownerOf(panes, savedProvider, savedSessionId)) continue
       const hasBoundSession = Boolean(savedProvider && savedSessionId)
 
       const restoredAgentKind: PaneAgentKind = hasBoundSession
@@ -203,6 +207,7 @@ function loadInitialWorkspace(): {
 }
 
 export interface CreatePaneInput {
+  slot?: Slot | null
   cwd?: string | null
   launchKind: PtyLaunchKind
   /** 新建会话默认传 null（无名字，后续可随时改名）；从历史恢复时带入已有标题 */
@@ -263,11 +268,14 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   effectiveDefaultDirRef.current = effectiveDefaultDir
 
   const rememberDir = useCallback((dir: string | null | undefined) => {
-    const clean = (dir ?? '').trim().replace(/[\\/]+$/, '')
+    const clean = cleanDirectory(dir ?? '')
     if (!clean) return
     setSelectedDir(clean)
     setRecentDirs((prev) => {
-      const next = [clean, ...prev.filter((d) => d.toLowerCase() !== clean.toLowerCase())].slice(0, 8)
+      const next = [clean, ...prev.filter((d) => d.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        8
+      )
       try {
         localStorage.setItem(STORAGE_RECENT_DIRS_KEY, JSON.stringify(next))
       } catch {
@@ -328,7 +336,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
 
   // Persist workspace snapshot with 280ms debounce during high-frequency drag/zoom/status updates,
   // while keeping flushSnapshot() synchronous and immediate on window close / beforeunload.
-  const persistSnapshot = useCallback(() => {
+  const [snapshotError, setSnapshotError] = useState<string | null>(null)
+  const persistSnapshot = useCallback((strict = false) => {
     try {
       const currentLayout = layoutRef.current
       const currentPanes = panesRef.current
@@ -354,8 +363,11 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         selectedDir: effectiveDefaultDirRef.current
       }
       localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(payload))
-    } catch {
-      // ignore storage failure
+      setSnapshotError(null)
+    } catch (e) {
+      const message = '终端布局保存失败，' + String(e)
+      setSnapshotError(message)
+      if (strict) throw new Error(message)
     }
   }, [])
 
@@ -372,6 +384,11 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
 
   const createPane = useCallback(
     (input: CreatePaneInput): string => {
+      const owner = ownerOf(panesRef.current, input.boundProviderId, input.boundSessionId)
+      if (owner) {
+        focusPane(owner.id, true)
+        return owner.id
+      }
       const id = mintPaneId()
       const cwd = (input.cwd ?? effectiveDefaultDirRef.current).trim()
       if (cwd) rememberDir(cwd)
@@ -401,6 +418,10 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       panesRef.current = { ...panesRef.current, [id]: newPane }
       setPanes((prev) => ({ ...prev, [id]: newPane }))
       setLayout((prevLayout) => {
+        if (input.slot && prevLayout) {
+          const restored = restoreSlot(prevLayout, input.slot, id)
+          if (restored) return restored
+        }
         if (input.split?.targetPaneId) {
           return splitLeaf(
             prevLayout,
@@ -431,7 +452,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       setFocusPulse({ paneId: id, seq: focusRequestSeq.current++ })
       return id
     },
-    [isMac, rememberDir]
+    [isMac, rememberDir, focusPane]
   )
 
   /** 打开历史会话：若已在某个窗格运行则直接聚焦闪烁（防双开写坏同一份会话），否则新建/分屏恢复 */
@@ -440,18 +461,12 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       session: SessionMeta,
       split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
     ): { reused: boolean; paneId: string } => {
-      const existing = Object.values(panesRef.current).find(
-        (p) =>
-          p.boundSessionId &&
-          p.boundSessionId.toLowerCase() === session.sessionId.toLowerCase() &&
-          p.status !== 'exited'
-      )
+      const existing = ownerOf(panesRef.current, session.providerId, session.sessionId)
       if (existing) {
         focusPane(existing.id, true)
         return { reused: true, paneId: existing.id }
       }
-      const inheritedTitle =
-        session.title && session.titleSource !== 'dir' ? session.title : null
+      const inheritedTitle = session.title && session.titleSource !== 'dir' ? session.title : null
       const paneId = createPane({
         cwd: session.projectDir ?? effectiveDefaultDirRef.current,
         launchKind: providerToLaunchKind(session.providerId),
@@ -474,11 +489,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       if (!snap) break
       // 同一会话已在别的窗格打开（比如用户已双击重开）时只跳转，不重复开
       if (snap.boundSessionId) {
-        const existing = Object.values(panesRef.current).find(
-          (p) =>
-            p.boundSessionId?.toLowerCase() === snap.boundSessionId?.toLowerCase() &&
-            p.status !== 'exited'
-        )
+        const existing = ownerOf(panesRef.current, snap.boundProviderId, snap.boundSessionId)
         if (existing) {
           focusPane(existing.id, true)
           return true
@@ -486,13 +497,16 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       }
       const anchorAlive = snap.anchorPaneId && panesRef.current[snap.anchorPaneId]
       const id = createPane({
+        slot: snap.slot,
         cwd: snap.cwd,
         launchKind: snap.launchKind,
         customTitle: snap.customTitle,
         boundSessionId: snap.boundSessionId,
         boundProviderId: snap.boundProviderId,
         boundSourcePath: snap.boundSourcePath,
-        split: anchorAlive ? { targetPaneId: snap.anchorPaneId, direction: 'horizontal' } : undefined
+        split: anchorAlive
+          ? { targetPaneId: snap.anchorPaneId, direction: 'horizontal' }
+          : undefined
       })
       if (snap.fontSize && snap.fontSize !== DEFAULT_TERMINAL_FONT_SIZE) {
         const size = snap.fontSize
@@ -509,6 +523,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     if (closing) {
       closedPanesRef.current = [
         {
+          slot: findSlot(layoutRef.current, paneId),
           cwd: closing.cwd,
           launchKind: closing.boundProviderId
             ? providerToLaunchKind(closing.boundProviderId)
@@ -557,39 +572,73 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
           | 'boundProviderId'
           | 'boundSourcePath'
         >
-      >
+      >,
+      incarnation?: number
     ) => {
       setPanes((prev) => {
         const target = prev[paneId]
         if (!target) return prev
+        if (
+          incarnation !== undefined &&
+          (target.incarnation !== incarnation ||
+            target.status === 'exited' ||
+            target.boundSessionId)
+        )
+          return prev
+        if (
+          patch.boundSessionId &&
+          ownerOf(prev, patch.boundProviderId, patch.boundSessionId, paneId)
+        )
+          return prev
         return { ...prev, [paneId]: { ...target, ...patch } }
       })
     },
     []
   )
 
-  const restartPane = useCallback((paneId: string) => {
-    setPanes((prev) => {
-      const target = prev[paneId]
-      if (!target) return prev
-      return {
-        ...prev,
-        [paneId]: {
-          ...target,
-          bootDelayMs: 0,
-          status: 'idle',
-          attention: null,
-          unreadDone: false,
-          turnSeq: 0,
-          settledDoneTurnSeq: 0,
-          settledNeedsInputTurnSeq: 0,
-          incarnation: target.incarnation + 1
-        }
+  const restartPane = useCallback(
+    (paneId: string) => {
+      const current = panesRef.current[paneId]
+      if (!current || current.status !== 'exited') return
+      const owner = ownerOf(
+        panesRef.current,
+        current.boundProviderId,
+        current.boundSessionId,
+        paneId
+      )
+      if (owner) {
+        focusPane(owner.id, true)
+        return
       }
-    })
-    setActivePaneIdState(paneId)
-    setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
-  }, [])
+      setPanes((prev) => {
+        const target = prev[paneId]
+        if (
+          !target ||
+          target.status !== 'exited' ||
+          ownerOf(prev, target.boundProviderId, target.boundSessionId, paneId)
+        )
+          return prev
+        return {
+          ...prev,
+          [paneId]: {
+            ...target,
+            createdAt: Date.now(),
+            bootDelayMs: 0,
+            status: 'idle',
+            attention: null,
+            unreadDone: false,
+            turnSeq: 0,
+            settledDoneTurnSeq: 0,
+            settledNeedsInputTurnSeq: 0,
+            incarnation: target.incarnation + 1
+          }
+        }
+      })
+      setActivePaneIdState(paneId)
+      setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
+    },
+    [focusPane]
+  )
 
   const reportPaneStatus = useCallback(
     (
@@ -603,8 +652,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
       setPanes((prev) => {
         const target = prev[paneId]
         if (!target) return prev
-        const isWindowBlurred =
-          typeof document !== 'undefined' ? !document.hasFocus() : false
+        const isWindowBlurred = typeof document !== 'undefined' ? !document.hasFocus() : false
         const isPaneBackground = activePaneIdRef.current !== paneId || isWindowBlurred
         const updated = reducePaneStatus(target, {
           nextStatus,
@@ -650,11 +698,14 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     const leaves = collectLeafIds(layout)
     const needsInputIds: string[] = []
     const doneIds: string[] = []
+    const errorIds: string[] = []
     for (const id of leaves) {
       const p = panes[id]
       if (!p) continue
       if (p.attention === 'needs-input') {
         needsInputIds.push(id)
+      } else if (p.attention === 'error') {
+        errorIds.push(id)
       } else if (p.attention === 'done' || p.unreadDone) {
         doneIds.push(id)
       }
@@ -662,7 +713,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     return {
       needsInputIds,
       doneIds,
-      orderedIds: [...needsInputIds, ...doneIds]
+      errorIds,
+      orderedIds: [...needsInputIds, ...errorIds, ...doneIds]
     }
   }, [layout, panes])
   const attentionOrderedIdsRef = useRef<string[]>([])
@@ -737,8 +789,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const boundSessionIds = useMemo(() => {
     const map = new Map<string, string>()
     for (const p of Object.values(panes)) {
-      if (p.boundSessionId) {
-        map.set(p.boundSessionId.toLowerCase(), p.id)
+      if (p.boundSessionId && p.boundProviderId && p.status !== 'exited') {
+        map.set(sessionKey({ providerId: p.boundProviderId, sessionId: p.boundSessionId }), p.id)
       }
     }
     const prev = prevBoundIdsRef.current
@@ -760,8 +812,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const boundSessionStates = useMemo(() => {
     const map = new Map<string, BoundSessionLiveState>()
     for (const p of Object.values(panes)) {
-      if (p.boundSessionId) {
-        map.set(p.boundSessionId.toLowerCase(), {
+      if (p.boundSessionId && p.boundProviderId && p.status !== 'exited') {
+        map.set(sessionKey({ providerId: p.boundProviderId, sessionId: p.boundSessionId }), {
           paneId: p.id,
           status: p.status,
           attention: p.attention ?? (p.unreadDone ? 'done' : null)
@@ -820,7 +872,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     groupPanesByProject,
     hasScatteredProjects,
     reportPaneRects,
-    flushSnapshot: persistSnapshot,
+    snapshotError,
+    flushSnapshot: useCallback(() => persistSnapshot(true), [persistSnapshot]),
     toggleZoomPane
   }
 }

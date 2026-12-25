@@ -177,7 +177,7 @@ fn push_codex_call(rows: &mut Vec<Row>, ts: Option<i64>, call: Call) {
 }
 
 fn read_gemini(roots: &Roots, path: &Path, known_dirs: &[String]) -> Result<Source> {
-    let conv = crate::gemini::load_conversation(path)?
+    let conv = crate::gemini::load_records(path, true, &mut None)?
         .ok_or_else(|| String::from("没有可转换的 Gemini 会话内容"))?;
     let mut resolver = crate::gemini::ProjectResolver::load(roots);
     resolver.seed_known_dirs(known_dirs.iter().map(String::as_str));
@@ -271,7 +271,7 @@ fn read(roots: &Roots, path: &Path, provider: Provider, known_dirs: &[String]) -
     if provider == Provider::Gemini {
         return read_gemini(roots, path, known_dirs);
     }
-    let raw_records = storage::history(path)?;
+    let raw_records = storage::strict_history(path)?;
     let records: Vec<&Value> = if provider == Provider::Claude {
         filter_claude_active_branch(&raw_records)
     } else {
@@ -603,7 +603,7 @@ fn pair_tools(rows: Vec<Row>, warnings: &mut Vec<String>) -> Vec<Row> {
     out
 }
 
-fn latest_headers(roots: &Roots, provider: Provider) -> Vec<Value> {
+fn latest_headers(roots: &Roots, provider: Provider, cwd: &str) -> Vec<Value> {
     let mut paths: Vec<_> = roots
         .session_roots(provider)
         .iter()
@@ -615,7 +615,14 @@ fn latest_headers(roots: &Roots, provider: Provider) -> Vec<Value> {
     });
     for p in paths.into_iter().take(10) {
         if let Ok(lines) = storage::head(&p, 40) {
-            if !lines.is_empty() {
+            if lines.iter().any(|v| {
+                v["cwd"]
+                    .as_str()
+                    .or_else(|| v["payload"]["cwd"].as_str())
+                    .is_some_and(|dir| {
+                        storage::normalize_dir_key(dir) == storage::normalize_dir_key(cwd)
+                    })
+            }) {
                 return lines;
             }
         }
@@ -825,7 +832,7 @@ pub fn convert_with_known_dirs(
     let baseline = if target == Provider::Gemini {
         Vec::new()
     } else {
-        latest_headers(roots, target)
+        latest_headers(roots, target, &src.cwd)
     };
     let file_path = if target == Provider::Claude {
         let version = baseline
@@ -973,11 +980,16 @@ pub fn convert_with_known_dirs(
         };
         let originator = field("originator", "codex-tui");
         let version = field("cli_version", "0.163.0");
-        let model_provider = field("model_provider", "openai");
+
         let config: toml::Value = toml::from_str(
             &fs::read_to_string(roots.codex.join("config.toml")).unwrap_or_default(),
         )
         .unwrap_or(toml::Value::Table(Default::default()));
+        let model_provider = config
+            .get("model_provider")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| field("model_provider", "openai"));
         let model = config
             .get("model")
             .and_then(toml::Value::as_str)

@@ -1,6 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 
-/** 模态框外壳：仅首次挂载时定焦（防止后台轮询重渲染抢焦点）、Esc 栈顶拦截、关闭后自动归还先前焦点 */
 export function Modal({
   title,
   onClose,
@@ -12,50 +11,59 @@ export function Modal({
   children: ReactNode
   width?: string
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
-
-  useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null
-    const first = ref.current?.querySelector<HTMLElement>(
-      'input:not([disabled]), textarea:not([disabled]), button[data-primary="true"]:not([disabled]), button:not([disabled])'
-    )
-    first?.focus()
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onCloseRef.current()
-      }
+  const ref = useRef<HTMLDialogElement>(null)
+  const label = useId()
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    const previous = document.activeElement
+    dialog.showModal()
+    const focusable = () =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'input:enabled, textarea:enabled, button:enabled, a[href], select:enabled, [tabindex="0"]'
+        )
+      ).filter((el) => el.getClientRects().length)
+    const elements = focusable()
+    ;(elements.find((el) => el.matches('input,textarea')) ?? elements[0])?.focus()
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !dialog.contains(document.activeElement)) return
+      const items = focusable()
+      const index = items.findIndex((el) => el === document.activeElement)
+      event.preventDefault()
+      if (items.length)
+        items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus()
     }
-    window.addEventListener('keydown', onKey, true)
+    dialog.addEventListener('keydown', onKey)
     return () => {
-      window.removeEventListener('keydown', onKey, true)
-      requestAnimationFrame(() => {
-        if (previousFocus && typeof previousFocus.focus === 'function') {
-          previousFocus.focus()
-        }
-      })
+      dialog.removeEventListener('keydown', onKey)
+      dialog.close()
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
     }
   }, [])
-
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+    <dialog
+      ref={ref}
+      aria-modal="true"
+      aria-labelledby={label}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
       }}
+      onKeyDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+      className={`m-auto ${width} max-w-[92vw] rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] text-[var(--sm-fg)] shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-[2px]`}
     >
-      <div
-        ref={ref}
-        className={`${width} max-w-[92vw] rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] text-[var(--sm-fg)] shadow-2xl`}
-      >
-        <div className="border-b border-[var(--sm-border)] px-5 py-3.5 text-sm font-semibold">
+      <div>
+        <div
+          id={label}
+          className="border-b border-[var(--sm-border)] px-5 py-3.5 text-sm font-semibold"
+        >
           {title}
         </div>
         {children}
       </div>
-    </div>
+    </dialog>
   )
 }

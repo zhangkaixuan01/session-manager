@@ -11,14 +11,9 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        LazyLock, Mutex,
-    },
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant, UNIX_EPOCH},
 };
-
-static SEARCH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// One OS process table shared by the Claude / Codex / Gemini live scans. The three list
 /// queries poll on their own timers and coincide at startup and every 30 s; without sharing,
@@ -294,6 +289,56 @@ pub fn recent_codex_files(roots: &Roots) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Recheck the actual target independently of the short recency window used by the list.
+pub fn ambiguous_use(roots: &Roots, provider: Provider, path: &Path) -> bool {
+    let name = match provider {
+        Provider::Codex => "codex",
+        Provider::Gemini => "gemini",
+        Provider::Claude => "claude",
+    };
+    let candidates = scan_candidate_processes(&[name, "node", "bun"]);
+    let possible: Vec<_> = candidates
+        .into_iter()
+        .filter(|(exe, cmd, _)| {
+            let lower = cmd.to_ascii_lowercase();
+            let cli = if provider == Provider::Gemini {
+                is_gemini_cli_process(exe, &lower)
+            } else {
+                exe.contains(name) || lower.contains(name)
+            };
+            cli && !UUID_RE.is_match(cmd)
+        })
+        .collect();
+    if possible.is_empty() {
+        return false;
+    }
+    let project = if provider == Provider::Gemini {
+        crate::gemini::read_header_meta(path)
+            .ok()
+            .flatten()
+            .and_then(|m| {
+                crate::gemini::ProjectResolver::load(roots).resolve_for_file(
+                    path,
+                    m.cwd.as_deref(),
+                    m.project_hash.as_deref(),
+                )
+            })
+    } else {
+        scan_file(path, provider)
+            .ok()
+            .flatten()
+            .and_then(|s| s.project_dir)
+    };
+    possible
+        .iter()
+        .any(|(_, _, cwd)| match (project.as_deref(), cwd.as_deref()) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+                storage::normalize_dir_key(a) == storage::normalize_dir_key(b)
+            }
+            _ => true,
+        })
+}
+
 pub fn live_codex(roots: &Roots) -> HashSet<String> {
     let mut result = HashSet::new();
     let candidates = scan_candidate_processes(&["codex", "node", "bun"]);
@@ -512,6 +557,7 @@ pub struct Cache {
     codex_titles: db::TitleCache,
     disk_path: Option<PathBuf>,
     dirty: bool,
+    last_flush: Option<Instant>,
 }
 
 impl Cache {
@@ -535,6 +581,7 @@ impl Cache {
             codex_titles: Default::default(),
             disk_path: Some(path),
             dirty: false,
+            last_flush: None,
         }
     }
 
@@ -562,14 +609,19 @@ impl Cache {
                 })
                 .collect(),
         };
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
-            let tmp = target.with_extension("json.tmp");
-            if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, target).is_err() {
-                let _ = fs::write(target, &bytes);
-                let _ = fs::remove_file(&tmp);
+        // Cache writes can be retried on the next refresh. Keep the last usable cache on error.
+        if let Some(parent) = target.parent() {
+            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) {
+                use std::io::Write;
+                let mut buf = std::io::BufWriter::new(tmp.as_file_mut());
+                let ok = serde_json::to_writer(&mut buf, &payload).is_ok() && buf.flush().is_ok();
+                drop(buf);
+                if ok && tmp.persist(target).is_ok() {
+                    self.dirty = false;
+                    self.last_flush = Some(Instant::now());
+                }
             }
         }
-        self.dirty = false;
     }
 
     pub fn invalidate(&mut self) {
@@ -763,7 +815,12 @@ pub fn scan_with_known_dirs(
             })
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    cache.flush_to_disk();
+    if cache
+        .last_flush
+        .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+    {
+        cache.flush_to_disk();
+    }
     result
 }
 
@@ -948,41 +1005,35 @@ fn truncate_utf8(s: &mut String, max_bytes: usize) {
 }
 
 pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
+    dialog(path, provider, false)
+}
+pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
     if provider == Provider::Gemini {
-        return crate::gemini::preview(path);
+        return crate::gemini::dialog(path, full);
     }
-    use std::io::{BufRead, Read};
-    const MAX_PREVIEW_MESSAGES: usize = 500;
-    const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
-
-    let mut input = storage::reader(path)?;
+    let max_messages = if full { usize::MAX } else { 500 };
+    let max_bytes = if full { usize::MAX } else { 1024 * 1024 };
+    let mut input = storage::Records::open(path, false)?;
+    let mut session_id = None;
     let mut messages: VecDeque<(Option<String>, PreviewMessage)> = VecDeque::new();
     let mut uuid_to_parent: HashMap<String, Option<String>> = HashMap::new();
     let mut tip_uuid: Option<String> = None;
-    let mut consumed = 0usize;
     let mut total_bytes = 0usize;
     let mut truncated = false;
     let mut previous_id = String::new();
-
-    loop {
-        let mut line = String::new();
-        let n = input
-            .by_ref()
-            .take(8 * 1024 * 1024 + 1)
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    while let Some(v) = input.next_record()? {
+        if session_id.is_none() {
+            session_id = if provider == Provider::Claude {
+                v["sessionId"].as_str()
+            } else if v["type"] == "session_meta" {
+                v["payload"]["id"]
+                    .as_str()
+                    .or_else(|| v["payload"]["session_id"].as_str())
+            } else {
+                None
+            }
+            .map(str::to_owned);
         }
-        consumed += n;
-        if consumed > storage::MAX_HISTORY as usize || n > 8 * 1024 * 1024 {
-            truncated = true;
-            break;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-
         let mut rec_uuid: Option<String> = None;
         let (p, role) = if provider == Provider::Claude {
             if let Some(u) = v["uuid"].as_str().filter(|s| !s.is_empty()) {
@@ -1033,8 +1084,8 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
             None if image_count > 1 => format!("[{image_count} 张图片附件]"),
             None => continue,
         };
-        if body.len() > MAX_PREVIEW_BYTES {
-            truncate_utf8(&mut body, MAX_PREVIEW_BYTES);
+        if body.len() > max_bytes {
+            truncate_utf8(&mut body, max_bytes);
             truncated = true;
         }
         let id = p["id"].as_str().unwrap_or_default();
@@ -1055,8 +1106,8 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
                 m.text.push('\n');
                 m.text.push_str(&body);
             }
-            if m.text.len() > MAX_PREVIEW_BYTES {
-                truncate_utf8(&mut m.text, MAX_PREVIEW_BYTES);
+            if m.text.len() > max_bytes {
+                truncate_utf8(&mut m.text, max_bytes);
                 truncated = true;
             }
             total_bytes = total_bytes + m.text.len() - before;
@@ -1073,9 +1124,7 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
         }
         previous_id = id.into();
 
-        while messages.len() > MAX_PREVIEW_MESSAGES
-            || (total_bytes > MAX_PREVIEW_BYTES && messages.len() > 1)
-        {
+        while messages.len() > max_messages || (total_bytes > max_bytes && messages.len() > 1) {
             if let Some((_, removed)) = messages.pop_front() {
                 total_bytes = total_bytes.saturating_sub(removed.text.len());
                 truncated = true;
@@ -1104,6 +1153,8 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
 
     Ok(Preview {
         messages: final_messages,
+        session_id,
+        warning: input.warning(),
         truncated,
     })
 }
@@ -1138,237 +1189,6 @@ pub fn resolve_saved_title(
     }
 }
 
-fn extract_match_snippet(text: &str, query_lower: &str) -> Option<String> {
-    let clean = storage::truncate(text, 4000);
-    if clean.is_empty() {
-        return None;
-    }
-    let lower = clean.to_lowercase();
-    let byte_idx = lower.find(query_lower)?;
-    let match_char_idx = lower[..byte_idx].chars().count();
-    let query_char_len = query_lower.chars().count();
-    let chars: Vec<char> = clean.chars().collect();
-    let start = match_char_idx.saturating_sub(28);
-    let end = (match_char_idx + query_char_len + 44).min(chars.len());
-    let mut snippet: String = chars[start..end].iter().collect();
-    if start > 0 {
-        snippet = format!("…{}", snippet.trim_start());
-    }
-    if end < chars.len() {
-        snippet = format!("{}…", snippet.trim_end());
-    }
-    Some(snippet)
-}
-
-/// Fast streaming full-text search across local Claude, Codex & Gemini conversation histories.
-/// Returns `sessionId -> matched context snippet` for up to 120 matching sessions.
-pub fn search_contents(roots: &Roots, query: &str) -> HashMap<String, String> {
-    search_contents_impl(roots, query, false)
-}
-
-/// Same as [`search_contents`], but abandons the scan as soon as a newer call starts. Used by
-/// the UI search box so stale keystrokes never keep the disk busy.
-pub fn search_contents_latest(roots: &Roots, query: &str) -> HashMap<String, String> {
-    search_contents_impl(roots, query, true)
-}
-
-fn search_contents_impl(roots: &Roots, query: &str, cancellable: bool) -> HashMap<String, String> {
-    use std::io::{BufRead, Read};
-    const MAX_MATCHED_SESSIONS: usize = 120;
-    const MAX_SEARCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
-
-    let trimmed = query.trim();
-    if trimmed.chars().count() < 2 {
-        return HashMap::new();
-    }
-    let my_gen = if cancellable {
-        SEARCH_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
-    } else {
-        0
-    };
-    let superseded = || cancellable && SEARCH_GENERATION.load(Ordering::Relaxed) != my_gen;
-    let q_lower = trimmed.to_lowercase();
-    let mut hits = HashMap::new();
-
-    for provider in [Provider::Claude, Provider::Codex] {
-        let mut paths: Vec<_> = roots
-            .session_roots(provider)
-            .iter()
-            .flat_map(|r| storage::files(r))
-            .filter(|p| {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                if provider == Provider::Claude {
-                    name.ends_with(".jsonl")
-                        && !name.starts_with("agent-")
-                        && name != "journal.jsonl"
-                } else {
-                    name.ends_with(".jsonl")
-                        || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
-                }
-            })
-            .collect();
-        paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
-
-        for path in paths {
-            if hits.len() >= MAX_MATCHED_SESSIONS || superseded() {
-                return hits;
-            }
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            if meta.len() > MAX_SEARCH_FILE_BYTES {
-                continue;
-            }
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let mut session_id = UUID_RE.find(&name).map(|m| m.as_str().to_owned());
-            let Ok(mut reader) = storage::reader(&path) else {
-                continue;
-            };
-            let mut consumed = 0usize;
-            let mut line = String::with_capacity(4096);
-            loop {
-                line.clear();
-                if line.capacity() > 64 * 1024 {
-                    line.shrink_to(4096);
-                }
-                let Ok(n) = reader
-                    .by_ref()
-                    .take(2 * 1024 * 1024 + 1)
-                    .read_line(&mut line)
-                else {
-                    break;
-                };
-                if n == 0 {
-                    break;
-                }
-                consumed += n;
-                if consumed > MAX_SEARCH_FILE_BYTES as usize || n > 2 * 1024 * 1024 {
-                    break;
-                }
-                if session_id.is_none() && consumed <= 64 * 1024 {
-                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                        session_id = if provider == Provider::Claude {
-                            v["sessionId"].as_str().map(str::to_owned)
-                        } else if v["type"] == "session_meta" {
-                            v["payload"]["id"]
-                                .as_str()
-                                .or_else(|| v["payload"]["session_id"].as_str())
-                                .map(str::to_owned)
-                        } else {
-                            None
-                        };
-                    }
-                }
-                let may_match = line.to_lowercase().contains(&q_lower)
-                    || (!q_lower.is_ascii() && line.contains("\\u"));
-                if !may_match {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                if session_id.is_none() && provider == Provider::Claude {
-                    session_id = v["sessionId"].as_str().map(str::to_owned);
-                }
-                let raw_text = if provider == Provider::Claude {
-                    let kind = v["type"].as_str().unwrap_or_default();
-                    if (kind != "user" && kind != "assistant")
-                        || v["isMeta"] == true
-                        || v["isSidechain"] == true
-                    {
-                        continue;
-                    }
-                    text(&v["message"]["content"])
-                } else {
-                    if v["type"] != "response_item" || v["payload"]["type"] != "message" {
-                        continue;
-                    }
-                    let role = v["payload"]["role"].as_str().unwrap_or_default();
-                    if role != "user" && role != "assistant" {
-                        continue;
-                    }
-                    text(&v["payload"]["content"])
-                };
-                let clean = REMINDER_RE.replace_all(&raw_text, "");
-                let Some(body) = candidate(provider, &clean) else {
-                    continue;
-                };
-                if let Some(snippet) = extract_match_snippet(&body, &q_lower) {
-                    if let Some(sid) = session_id {
-                        hits.insert(sid.to_lowercase(), snippet);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    // Stream-search Gemini CLI `.jsonl` & `.json` conversations (4 KiB line buffer pre-filter + full delta resolution)
-    let mut gemini_paths = crate::gemini::chat_files(&roots.gemini.join("tmp"));
-    gemini_paths.sort_by_cached_key(|p| std::cmp::Reverse(mtime(p).unwrap_or(0)));
-    for path in gemini_paths {
-        if hits.len() >= MAX_MATCHED_SESSIONS || superseded() {
-            return hits;
-        }
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.len() > MAX_SEARCH_FILE_BYTES {
-            continue;
-        }
-        let Ok(mut reader) = storage::reader(&path) else {
-            continue;
-        };
-        let mut consumed = 0usize;
-        let mut may_match = false;
-        let mut line = String::with_capacity(4096);
-        loop {
-            line.clear();
-            if line.capacity() > 64 * 1024 {
-                line.shrink_to(4096);
-            }
-            let Ok(n) = reader
-                .by_ref()
-                .take(2 * 1024 * 1024 + 1)
-                .read_line(&mut line)
-            else {
-                break;
-            };
-            if n == 0 {
-                break;
-            }
-            consumed += n;
-            if consumed > MAX_SEARCH_FILE_BYTES as usize || n > 2 * 1024 * 1024 {
-                break;
-            }
-            if line.to_lowercase().contains(&q_lower)
-                || (!q_lower.is_ascii() && line.contains("\\u"))
-            {
-                may_match = true;
-                break;
-            }
-        }
-        if !may_match {
-            continue;
-        }
-        let Ok(Some(conv)) = crate::gemini::load_conversation(&path) else {
-            continue;
-        };
-        for m in &conv.messages {
-            if m.role != "user" && m.role != "gemini" {
-                continue;
-            }
-            if crate::gemini::is_internal_gemini_context(&m.text)
-                || crate::gemini::is_internal_gemini_slash_cmd(&m.role, &m.text)
-            {
-                continue;
-            }
-            if let Some(snippet) = extract_match_snippet(&m.text, &q_lower) {
-                hits.insert(conv.session_id.to_lowercase(), snippet);
-                break;
-            }
-        }
-    }
-
-    hits
-}
+#[path = "search.rs"]
+mod search;
+pub use search::{search_contents, search_filtered, SearchResults};

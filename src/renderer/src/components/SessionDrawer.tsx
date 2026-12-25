@@ -1,3 +1,4 @@
+import { sessionKey } from '../utils'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -9,7 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Compass,
   Copy,
   FileText,
   FolderOpen,
@@ -26,10 +26,8 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   SquareTerminal,
   Sun,
-  Terminal,
   Trash2,
   X
 } from 'lucide-react'
@@ -51,6 +49,7 @@ import {
   providerLabel,
   providerShortLabel
 } from '../utils'
+import { ProviderLogo } from './ProviderLogo'
 
 export type ProviderFilter = 'all' | ProviderId
 export type DrawerViewMode = 'grouped' | 'timeline'
@@ -122,6 +121,7 @@ export const SessionDrawer = memo(function SessionDrawer({
   onKeywordChange,
   contentMatches,
   searchingContents,
+  searchNote,
   previewingId,
   boundSessionIds,
   boundSessionStates,
@@ -162,6 +162,7 @@ export const SessionDrawer = memo(function SessionDrawer({
   onKeywordChange: (next: string) => void
   contentMatches?: Readonly<Record<string, string>>
   searchingContents?: boolean
+  searchNote?: string
   previewingId: string | null
   boundSessionIds: ReadonlyMap<string, string>
   boundSessionStates?: ReadonlyMap<string, BoundSessionLiveState>
@@ -225,7 +226,7 @@ export const SessionDrawer = memo(function SessionDrawer({
     const seen = new Set(metaMatched.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`))
     const bodyMatched = byProvider.filter((s) => {
       const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
-      const hit = contentMatches[s.sessionId.toLowerCase()] ?? contentMatches[s.sessionId]
+      const hit = contentMatches[sessionKey(s)]
       return !seen.has(key) && Boolean(hit)
     })
     return [...metaMatched, ...bodyMatched]
@@ -310,7 +311,7 @@ export const SessionDrawer = memo(function SessionDrawer({
             {availability.installed.claude && (
               <>
                 <DrawerMenuRow
-                  icon={<Sparkles className="h-3.5 w-3.5 text-[#c66a4b]" />}
+                  icon={<ProviderLogo provider="claude" decorative />}
                   label="新建 Claude Code"
                   onClick={() => {
                     setNewMenuPos(null)
@@ -329,7 +330,7 @@ export const SessionDrawer = memo(function SessionDrawer({
             )}
             {availability.installed.codex && (
               <DrawerMenuRow
-                icon={<Terminal className="h-3.5 w-3.5 text-[#1d8f6e]" />}
+                icon={<ProviderLogo provider="codex" decorative />}
                 label="新建 Codex"
                 onClick={() => {
                   setNewMenuPos(null)
@@ -339,7 +340,7 @@ export const SessionDrawer = memo(function SessionDrawer({
             )}
             {availability.installed.gemini && (
               <DrawerMenuRow
-                icon={<Compass className="h-3.5 w-3.5 text-[#3b82f6]" />}
+                icon={<ProviderLogo provider="gemini" decorative />}
                 label="新建 Gemini CLI"
                 onClick={() => {
                   setNewMenuPos(null)
@@ -587,10 +588,7 @@ export const SessionDrawer = memo(function SessionDrawer({
               <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
             </button>
           )}
-          <RailBtn
-            title={isDark ? '切换亮色外观' : '切换暗色外观'}
-            onClick={onToggleTheme}
-          >
+          <RailBtn title={isDark ? '切换亮色外观' : '切换暗色外观'} onClick={onToggleTheme}>
             {isDark ? (
               <Sun className="h-3.5 w-3.5" strokeWidth={1.75} />
             ) : (
@@ -768,6 +766,9 @@ export const SessionDrawer = memo(function SessionDrawer({
           )}
         </div>
 
+        {searchNote && keyword.trim().length >= 2 && (
+          <div className="text-[11px] text-[var(--sm-muted)]">{searchNote}</div>
+        )}
         <div className="flex items-center justify-between gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-[11.5px]">
             <FilterTab
@@ -869,14 +870,11 @@ export const SessionDrawer = memo(function SessionDrawer({
                   rowKey={rowKey}
                   session={s}
                   showProjectName
-                  selectedForPreview={previewingId === s.sessionId}
-                  isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
-                  boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
+                  selectedForPreview={previewingId === sessionKey(s)}
+                  isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
+                  boundLiveState={boundSessionStates?.get(sessionKey(s))}
                   matchedSnippet={
-                    keyword.trim().length >= 2
-                      ? (contentMatches?.[s.sessionId.toLowerCase()] ??
-                        contentMatches?.[s.sessionId])
-                      : undefined
+                    keyword.trim().length >= 2 ? contentMatches?.[sessionKey(s)] : undefined
                   }
                   menuOpen={rowMenu?.key === rowKey}
                   onToggleMenu={toggleRowMenu}
@@ -944,13 +942,12 @@ export const SessionDrawer = memo(function SessionDrawer({
                             rowKey={rowKey}
                             session={s}
                             showProjectName={false}
-                            selectedForPreview={previewingId === s.sessionId}
-                            isOpenInTerminal={boundSessionIds.has(s.sessionId.toLowerCase())}
-                            boundLiveState={boundSessionStates?.get(s.sessionId.toLowerCase())}
+                            selectedForPreview={previewingId === sessionKey(s)}
+                            isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
+                            boundLiveState={boundSessionStates?.get(sessionKey(s))}
                             matchedSnippet={
                               keyword.trim().length >= 2
-                                ? (contentMatches?.[s.sessionId.toLowerCase()] ??
-                                  contentMatches?.[s.sessionId])
+                                ? contentMatches?.[sessionKey(s)]
                                 : undefined
                             }
                             menuOpen={rowMenu?.key === rowKey}
@@ -1123,9 +1120,7 @@ const SessionCardRow = memo(function SessionCardRow({
         })
       }}
       className={`group/row relative cursor-pointer rounded-md px-2 py-1.5 transition-colors select-none ${
-        selectedForPreview
-          ? 'bg-[var(--sm-hover-strong)]'
-          : 'hover:bg-[var(--sm-hover)]'
+        selectedForPreview ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
       }`}
     >
       {/* 第 1 行：固定 20px 行高 + 右侧固定 44px 叠层切换（仅切换 opacity，0 布局重排、彻底杜绝悬停上下抖动） */}
@@ -1161,6 +1156,8 @@ const SessionCardRow = memo(function SessionCardRow({
               <span className="animate-pulse rounded bg-amber-500/20 px-1.5 py-px text-[10px] leading-tight font-semibold text-amber-600 dark:text-amber-300">
                 待确认
               </span>
+            ) : boundLiveState?.attention === 'error' ? (
+              <span className="text-xs text-red-500">失败</span>
             ) : boundLiveState?.attention === 'done' ? (
               <span className="rounded bg-emerald-500/16 px-1.5 py-px text-[10px] leading-tight font-medium text-emerald-600 dark:text-emerald-300">
                 已完成
@@ -1265,9 +1262,7 @@ function DrawerMenuRow({
       type="button"
       onClick={onClick}
       className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors ${
-        danger
-          ? 'text-red-500 hover:bg-red-500/10'
-          : 'hover:bg-[var(--sm-hover-strong)]'
+        danger ? 'text-red-500 hover:bg-red-500/10' : 'hover:bg-[var(--sm-hover-strong)]'
       }`}
     >
       <span className="opacity-75">{icon}</span>

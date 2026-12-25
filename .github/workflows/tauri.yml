@@ -32,10 +32,20 @@ jobs:
           workspaces: src-tauri -> target
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm build:web
+      - run: pnpm exec playwright install chromium --only-shell
+      - run: pnpm test:web
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: pnpm test
       - run: pnpm check:rust
+      - if: runner.os == 'Windows'
+        name: Validate portable updater syntax
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path src-tauri/src/update-portable.ps1).Path, [ref]$null, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - if: runner.os == 'macOS'
+        run: sh -n src-tauri/src/update-mac.sh
       - if: runner.os == 'Windows'
         run: pnpm dist:win
       - if: runner.os == 'macOS'

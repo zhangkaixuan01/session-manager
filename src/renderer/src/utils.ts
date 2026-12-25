@@ -102,6 +102,20 @@ function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
+export function sessionKey({ providerId, sessionId }: { providerId: string; sessionId: string }) {
+  return providerId + ':' + sessionId.toLowerCase()
+}
+
+export function cleanDirectory(dir: string) {
+  const raw = dir.trim()
+  if (/^[\\/]+$/.test(raw)) return raw[0]
+  if (/^[a-z]:[\\/]+$/i.test(raw)) return raw.slice(0, 3)
+  return raw.replace(/[\\/]+$/, '')
+}
+
+export const titleBytes = (value: string) => new TextEncoder().encode(value.trim()).length
+export const TITLE_LIMIT = 512
+
 export function baseName(dir: string): string {
   const t = dir.replace(/[\\/]+$/, '')
   if (t === '') return dir || '根目录'
@@ -111,7 +125,7 @@ export function baseName(dir: string): string {
 
 /** 提取项目根目录路径：自动剥离尾部斜杠及 Claude Code `/.claude/worktrees/<name>` 子目录，使同项目的隔离分支终端归入同一项目组 */
 export function projectRootFromCwd(dir: string | null | undefined): string {
-  const raw = (dir ?? '').trim().replace(/[\\/]+$/, '')
+  const raw = cleanDirectory(dir ?? '')
   if (raw === '') return ''
   const stripped = raw.replace(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/i, '')
   return stripped || raw
@@ -121,7 +135,7 @@ export function projectRootFromCwd(dir: string | null | undefined): string {
 export function normalizeProjectKey(dir: string | null | undefined, isMac = false): string {
   const raw = projectRootFromCwd(dir)
   if (raw === '') return ''
-  const stripped = raw.replace(/[\\/]+$/, '')
+  const stripped = cleanDirectory(raw)
   if (stripped === '') return isMac ? '/' : raw
   if (isMac) {
     return stripped.replace(/\\/g, '/')
@@ -155,9 +169,11 @@ export function formatPastedPath(filePath: string, isMac: boolean): string {
 }
 
 /** 统一保护中文输入法（IME）组合输入态，防止拼音回车选英文词误提交 */
-export function isImeComposing(
-  e: { nativeEvent?: KeyboardEvent; isComposing?: boolean; keyCode?: number }
-): boolean {
+export function isImeComposing(e: {
+  nativeEvent?: KeyboardEvent
+  isComposing?: boolean
+  keyCode?: number
+}): boolean {
   if (e.nativeEvent) {
     return e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
   }
@@ -182,7 +198,7 @@ export function groupByProject(
 ): ProjectGroup[] {
   const map = new Map<string, ProjectGroup>()
   for (const s of sessions) {
-    const rawDir = (s.projectDir ?? '').trim().replace(/[\\/]+$/, '')
+    const rawDir = cleanDirectory(s.projectDir ?? '')
     const key = normalizeProjectKey(rawDir, isMac)
     let g = map.get(key)
     if (!g) {
@@ -199,7 +215,7 @@ export function groupByProject(
       map.set(key, g)
     }
     g.count++
-    const liveState = boundStates?.get(s.sessionId.toLowerCase())
+    const liveState = boundStates?.get(sessionKey(s))
     if (liveState?.attention === 'needs-input') {
       g.needsInputCount++
     }

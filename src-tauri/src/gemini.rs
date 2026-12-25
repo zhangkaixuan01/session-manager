@@ -1,5 +1,6 @@
 use crate::{
     model::{Preview, PreviewMessage, Provider, Result, Session},
+    persistence::{checked_write, read_optional},
     storage::{self, Roots},
 };
 use serde_json::{json, Value};
@@ -7,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::BufReader,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -15,7 +16,6 @@ use uuid::Uuid;
 
 pub const SESSION_FILE_PREFIX: &str = "session-";
 const PROJECT_ROOT_MARKER: &str = ".project_root";
-const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn sha256_hex(text: &str) -> String {
     let mut hasher = Sha256::new();
@@ -323,20 +323,34 @@ pub fn ensure_project_chats_dir(
     gemini_root: &Path,
     project_dir: &str,
 ) -> Result<(PathBuf, String)> {
+    static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = REGISTRY_LOCK
+        .lock()
+        .map_err(|_| "Gemini 项目登记表锁异常")?;
     let clean_dir = restore_display_dir(project_dir);
     if clean_dir.is_empty() {
         return Err("缺少目标项目目录，无法写入 Gemini 会话".into());
     }
     let norm_target = normalize_registry_path(&clean_dir);
     let tmp_root = gemini_root.join("tmp");
-    fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
-
     let registry_path = gemini_root.join("projects.json");
-    let mut projects_map: serde_json::Map<String, Value> = fs::read_to_string(&registry_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.get("projects").and_then(Value::as_object).cloned())
-        .unwrap_or_default();
+    let original = read_optional(&registry_path)?;
+    let mut registry: Value = match &original {
+        None => json!({ "projects": {} }),
+        Some(raw) => serde_json::from_slice(raw)
+            .map_err(|e| format!("Gemini projects.json 解析失败，已保留原文件：{e}"))?,
+    };
+    let projects_map = registry
+        .get_mut("projects")
+        .and_then(Value::as_object_mut)
+        .ok_or("Gemini projects.json 格式异常，已保留原文件")?;
+    if projects_map
+        .values()
+        .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err("Gemini 项目映射格式异常，已保留原文件".into());
+    }
+    fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
 
     // 1. Check existing mapping in `projects.json`
     let mut chosen_slug: Option<String> = projects_map
@@ -412,21 +426,17 @@ pub fn ensure_project_chats_dir(
     fs::create_dir_all(&chats_dir).map_err(|e| e.to_string())?;
 
     let marker_path = bucket_dir.join(PROJECT_ROOT_MARKER);
-    if !marker_path.is_file() {
-        let _ = fs::write(&marker_path, &norm_target);
+    match read_optional(&marker_path)? {
+        None => checked_write(&marker_path, norm_target.as_bytes(), None)?,
+        Some(owner) if normalize_registry_path(&String::from_utf8_lossy(&owner)) == norm_target => {
+        }
+        Some(_) => return Err("Gemini 项目目录已被其他项目占用".into()),
     }
 
     if projects_map.get(&norm_target).and_then(Value::as_str) != Some(slug.as_str()) {
         projects_map.insert(norm_target, Value::String(slug));
-        let payload = json!({ "projects": projects_map });
-        if let Ok(pretty) = serde_json::to_vec_pretty(&payload) {
-            let tmp_reg = gemini_root.join(format!("projects.json.{}.tmp", Uuid::new_v4()));
-            if fs::write(&tmp_reg, &pretty).is_ok() && fs::rename(&tmp_reg, &registry_path).is_err()
-            {
-                let _ = fs::write(&registry_path, &pretty);
-                let _ = fs::remove_file(&tmp_reg);
-            }
-        }
+        let pretty = serde_json::to_vec_pretty(&registry).map_err(|e| e.to_string())?;
+        checked_write(&registry_path, &pretty, original.as_deref())?;
     }
 
     // `ChatRecordingService` hashes `context.config.getProjectRoot()` (`clean_dir`) via SHA-256
@@ -1027,6 +1037,13 @@ pub fn read_header_meta(path: &Path) -> Result<Option<GeminiHeaderMeta>> {
 }
 
 pub fn load_conversation(path: &Path) -> Result<Option<LoadedGeminiConversation>> {
+    load_records(path, false, &mut None)
+}
+pub fn load_records(
+    path: &Path,
+    strict: bool,
+    warning: &mut Option<String>,
+) -> Result<Option<LoadedGeminiConversation>> {
     if path.extension().is_some_and(|e| e == "json") {
         let doc = read_legacy_json(path)?;
         let mut acc = Accumulator::new();
@@ -1034,39 +1051,14 @@ pub fn load_conversation(path: &Path) -> Result<Option<LoadedGeminiConversation>
         return Ok(acc.finalize());
     }
 
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(file);
+    let mut records = storage::Records::open(path, strict)?;
     let mut acc = Accumulator::new();
-    let mut total = 0u64;
-    let mut line = String::with_capacity(4096);
     let mut parsed_any = false;
-
-    loop {
-        line.clear();
-        if line.capacity() > 64 * 1024 {
-            line.shrink_to(4096);
-        }
-        let count = reader
-            .by_ref()
-            .take(MAX_LINE_BYTES + 1)
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        total += count as u64;
-        if count as u64 > MAX_LINE_BYTES || total > storage::MAX_HISTORY {
-            return Err("会话超过安全读取上限，未生成不完整副本".into());
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            parsed_any = true;
-            acc.process_record(&v);
-        }
+    while let Some(v) = records.next_record()? {
+        parsed_any = true;
+        acc.process_record(&v);
     }
-
+    *warning = records.warning();
     if let Some(conv) = acc.finalize() {
         return Ok(Some(conv));
     }
@@ -1175,11 +1167,17 @@ pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<S
 }
 
 pub fn preview(path: &Path) -> Result<Preview> {
+    dialog(path, false)
+}
+pub fn dialog(path: &Path, full: bool) -> Result<Preview> {
     const MAX_PREVIEW_MESSAGES: usize = 500;
     const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 
-    let Some(conv) = load_conversation(path)? else {
+    let mut warning = None;
+    let Some(conv) = load_records(path, false, &mut warning)? else {
         return Ok(Preview {
+            warning,
+            session_id: None,
             messages: Vec::new(),
             truncated: false,
         });
@@ -1206,7 +1204,7 @@ pub fn preview(path: &Path) -> Result<Preview> {
             (false, n) if n > 1 => format!("[{n} 张图片附件]"),
             _ => continue,
         };
-        if body.len() > MAX_PREVIEW_BYTES {
+        if !full && body.len() > MAX_PREVIEW_BYTES {
             let mut end = MAX_PREVIEW_BYTES;
             while !body.is_char_boundary(end) {
                 end -= 1;
@@ -1226,7 +1224,9 @@ pub fn preview(path: &Path) -> Result<Preview> {
             text: body,
         });
 
-        while out.len() > MAX_PREVIEW_MESSAGES || (total_bytes > MAX_PREVIEW_BYTES && out.len() > 1)
+        while !full
+            && (out.len() > MAX_PREVIEW_MESSAGES
+                || (total_bytes > MAX_PREVIEW_BYTES && out.len() > 1))
         {
             if let Some(removed) = out.pop_front() {
                 total_bytes = total_bytes.saturating_sub(removed.text.len());
@@ -1237,6 +1237,8 @@ pub fn preview(path: &Path) -> Result<Preview> {
 
     Ok(Preview {
         messages: out.into(),
+        warning,
+        session_id: Some(conv.session_id),
         truncated,
     })
 }
@@ -1247,20 +1249,18 @@ pub fn preview(path: &Path) -> Result<Preview> {
 pub fn rename_file(path: &Path, title: &str) -> Result<()> {
     let now_iso = storage::iso(None);
     if path.extension().is_some_and(|e| e == "json") {
-        let mut doc = read_legacy_json(path)?;
+        if fs::metadata(path).map_err(|e| e.to_string())?.len() > storage::MAX_HISTORY {
+            return Err("会话超过安全读取上限".into());
+        }
+        let original = fs::read(path).map_err(|e| e.to_string())?;
+        let mut doc: Value = serde_json::from_slice(&original).map_err(|e| e.to_string())?;
         let Some(obj) = doc.as_object_mut() else {
             return Err("无效的 Gemini JSON 会话格式".into());
         };
         obj.insert("summary".into(), Value::String(title.to_owned()));
         obj.insert("lastUpdated".into(), Value::String(now_iso));
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.rename.tmp");
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        if fs::rename(&tmp, path).is_err() {
-            fs::write(path, &bytes).map_err(|e| e.to_string())?;
-            let _ = fs::remove_file(&tmp);
-        }
-        return Ok(());
+        return checked_write(path, &bytes, Some(&original));
     }
     storage::append(
         path,

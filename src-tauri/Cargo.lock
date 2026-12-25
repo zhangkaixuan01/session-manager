@@ -3772,7 +3772,7 @@ dependencies = [
 
 [[package]]
 name = "session-manager"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3783,6 +3783,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rfd",
  "rusqlite",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

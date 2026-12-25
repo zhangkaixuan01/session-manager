@@ -2,7 +2,6 @@ use crate::{
     model::Result,
     storage::{self, Roots},
 };
-use chrono::Utc;
 use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::Value;
 use std::{
@@ -70,15 +69,29 @@ pub fn titles_cached(roots: &Roots, cache: &mut TitleCache) -> HashMap<String, S
     if !cache.stamps.is_empty() && cache.stamps == stamps {
         return cache.titles.clone();
     }
-    let fresh = titles(roots);
+    let mut complete = true;
+    let fresh = read_titles(roots, &mut complete);
+    if !complete {
+        cache.invalidate();
+        return fresh;
+    }
     cache.stamps = stamps;
     cache.titles = fresh.clone();
     fresh
 }
 
 pub fn titles(roots: &Roots) -> HashMap<String, String> {
+    read_titles(roots, &mut true)
+}
+fn read_titles(roots: &Roots, complete: &mut bool) -> HashMap<String, String> {
     let mut map: HashMap<String, (i64, String)> = HashMap::new();
-    for row in storage::history(&roots.codex.join("session_index.jsonl")).unwrap_or_default() {
+    let index = roots.codex.join("session_index.jsonl");
+    for row in storage::history(&index).unwrap_or_else(|_| {
+        if index.exists() {
+            *complete = false
+        };
+        Vec::new()
+    }) {
         if let (Some(id), Some(title)) = (row["id"].as_str(), row["thread_name"].as_str()) {
             merge(
                 &mut map,
@@ -88,8 +101,9 @@ pub fn titles(roots: &Roots) -> HashMap<String, String> {
             );
         }
     }
-    for path in roots.db_paths() {
+    for path in roots.db_paths().into_iter().filter(|p| p.exists()) {
         let Ok(db) = open(&path, false) else {
+            *complete = false;
             continue;
         };
         let cols = columns(&db).unwrap_or_default();
@@ -108,6 +122,7 @@ pub fn titles(roots: &Roots) -> HashMap<String, String> {
         };
         let sql = format!("SELECT id, {name_expr}, title, {first_expr}, {ts_expr} FROM threads");
         let Ok(mut stmt) = db.prepare(&sql) else {
+            *complete = false;
             continue;
         };
         let Ok(rows) = stmt.query_map([], |r| {
@@ -119,9 +134,14 @@ pub fn titles(roots: &Roots) -> HashMap<String, String> {
                 r.get::<_, i64>(4).unwrap_or(0),
             ))
         }) else {
+            *complete = false;
             continue;
         };
-        for (id, custom_name, raw_title, first_msg, ts) in rows.flatten() {
+        for row in rows {
+            let Ok((id, custom_name, raw_title, first_msg, ts)) = row else {
+                *complete = false;
+                continue;
+            };
             let effective = custom_name.filter(|s| !s.trim().is_empty()).or_else(|| {
                 let t = raw_title.filter(|s| !s.trim().is_empty())?;
                 if first_msg.as_deref().is_some_and(|f| f.trim() == t.trim()) {
@@ -149,35 +169,61 @@ fn merge(map: &mut HashMap<String, (i64, String)>, id: String, title: String, ts
     }
 }
 
-pub fn rename(roots: &Roots, id: &str, title: &str) -> bool {
-    let now_ms = Utc::now().timestamp_millis();
-    let now_sec = now_ms / 1000;
-    let mut any = false;
-    for path in roots.db_paths().into_iter().filter(|p| p.exists()) {
-        if let Ok(db) = open(&path, true) {
-            let cols = columns(&db).unwrap_or_default();
-            let mut sets = vec!["title = ?"];
-            let mut params: Vec<SqlValue> = vec![SqlValue::Text(title.to_owned())];
-            if cols.iter().any(|c| c == "name") {
-                sets.push("name = ?");
-                params.push(SqlValue::Text(title.to_owned()));
-            }
-            if cols.iter().any(|c| c == "updated_at") {
-                sets.push("updated_at = ?");
-                params.push(SqlValue::Integer(now_sec));
-            }
-            if cols.iter().any(|c| c == "updated_at_ms") {
-                sets.push("updated_at_ms = ?");
-                params.push(SqlValue::Integer(now_ms));
-            }
-            params.push(SqlValue::Text(id.to_owned()));
-            let sql = format!("UPDATE threads SET {} WHERE id = ?", sets.join(", "));
-            any |= db
-                .execute(&sql, rusqlite::params_from_iter(params))
-                .is_ok_and(|n| n > 0);
+pub struct PendingRename {
+    pub title: String,
+    pub timestamp: i64,
+    pub paths: Vec<PathBuf>,
+}
+impl PendingRename {
+    pub fn apply(&mut self, id: &str, retry: bool) -> bool {
+        let mut changed = false;
+        self.paths.retain(
+            |path| match update_one(path, id, &self.title, self.timestamp, retry) {
+                Ok(n) => {
+                    changed |= n > 0;
+                    false
+                }
+                Err(_) => true,
+            },
+        );
+        changed && self.paths.is_empty()
+    }
+}
+
+fn update_one(path: &Path, id: &str, title: &str, now_ms: i64, retry: bool) -> Result<usize> {
+    let db = open(path, true)?;
+    let cols = columns(&db)?;
+    let has = |key: &str| cols.iter().any(|c| c == key);
+    let mut sets = vec!["title = ?"];
+    let mut params = vec![SqlValue::Text(title.to_owned())];
+    if has("name") {
+        sets.push("name = ?");
+        params.push(SqlValue::Text(title.to_owned()))
+    }
+    if has("updated_at") {
+        sets.push("updated_at = ?");
+        params.push(SqlValue::Integer(now_ms / 1000))
+    }
+    if has("updated_at_ms") {
+        sets.push("updated_at_ms = ?");
+        params.push(SqlValue::Integer(now_ms))
+    }
+    params.push(SqlValue::Text(id.to_owned()));
+    let mut sql = format!("UPDATE threads SET {} WHERE id = ?", sets.join(", "));
+    if retry {
+        // Never replay a stale rename on top of a later change by the CLI.
+        if has("updated_at_ms") {
+            sql.push_str(" AND COALESCE(updated_at_ms,updated_at*1000,0) < ?");
+            params.push(SqlValue::Integer(now_ms));
+        } else if has("updated_at") {
+            sql.push_str(" AND COALESCE(updated_at,0) < ?");
+            params.push(SqlValue::Integer(now_ms / 1000));
+        } else {
+            return Ok(0);
         }
     }
-    any
+    db.execute(&sql, rusqlite::params_from_iter(params))
+        .map_err(|e| e.to_string())
 }
 
 // Insert only known columns; never replace an existing thread or create a CLI-owned database.

@@ -43,6 +43,9 @@ pub struct PreviewMessage {
 }
 #[derive(Debug, Serialize)]
 pub struct Preview {
+    #[serde(skip)]
+    pub session_id: Option<String>,
+    pub warning: Option<String>,
     pub messages: Vec<PreviewMessage>,
     pub truncated: bool,
 }

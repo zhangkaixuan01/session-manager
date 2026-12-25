@@ -1,6 +1,6 @@
 {
   "name": "session-manager",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台，支持分屏续接、三端会话互转、搜索预览、任务命名与安全清理。",
   "license": "MIT",
   "repository": {
@@ -24,6 +24,7 @@
     "dist:win": "tauri build --bundles nsis",
     "dist:mac": "tauri build --bundles dmg,app",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:web": "pnpm build:web && node --test tests/data-protection.test.mjs tests/terminal.test.mjs",
     "check:scan": "cargo run --manifest-path src-tauri/Cargo.toml --bin check-scan",
     "check:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
@@ -48,6 +49,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.2.1",
+    "playwright": "1.63.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.6"

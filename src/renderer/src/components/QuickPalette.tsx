@@ -1,7 +1,7 @@
+import { sessionKey } from '../utils'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  Compass,
   FileText,
   FolderOpen,
   FolderTree,
@@ -11,10 +11,8 @@ import {
   Moon,
   RotateCcw,
   Search,
-  Sparkles,
   SquareTerminal,
-  Sun,
-  Terminal
+  Sun
 } from 'lucide-react'
 import type {
   ProviderAvailability,
@@ -24,6 +22,7 @@ import type {
 } from '@shared/types'
 import { api } from '../api'
 import { baseName, filterSessions, formatCompactTime, isImeComposing } from '../utils'
+import { ProviderLogo } from './ProviderLogo'
 
 type PaletteEntry =
   | {
@@ -62,11 +61,13 @@ function matchOpenPane(pane: TerminalPaneModel, q: string): boolean {
   const statusText =
     pane.attention === 'needs-input'
       ? '待确认'
-      : pane.attention === 'done' || pane.unreadDone
-        ? '已完成'
-        : pane.status === 'working'
-          ? '运行中'
-          : ''
+      : pane.attention === 'error'
+        ? '失败'
+        : pane.attention === 'done' || pane.unreadDone
+          ? '已完成'
+          : pane.status === 'working'
+            ? '运行中'
+            : ''
   return (
     title.includes(q) ||
     dirBase.includes(q) ||
@@ -146,8 +147,9 @@ export function QuickPalette({
   }, [open, query])
 
   const contentSearchQuery = useQuery({
-    queryKey: ['session-content-search', debouncedQuery],
-    queryFn: () => api.searchSessionContents(debouncedQuery),
+    queryKey: ['session-content-search', 'palette', debouncedQuery],
+    queryFn: () => api.searchSessionContents(debouncedQuery, 'palette'),
+    retry: false,
     enabled: open && debouncedQuery.length >= 2,
     staleTime: 20_000,
     gcTime: 30_000
@@ -162,7 +164,7 @@ export function QuickPalette({
               id: 'cmd-new-claude',
               label: '新建 Claude Code 会话',
               hint: '在当前目标目录启动',
-              icon: <Sparkles className="h-3.5 w-3.5 text-[#d97757]" />,
+              icon: <ProviderLogo provider="claude" decorative />,
               run: () => onLaunchTerminal('claude')
             },
             {
@@ -182,7 +184,7 @@ export function QuickPalette({
               id: 'cmd-new-codex',
               label: '新建 Codex 会话',
               hint: '在当前目标目录启动',
-              icon: <Terminal className="h-3.5 w-3.5 text-[#10a37f]" />,
+              icon: <ProviderLogo provider="codex" decorative />,
               run: () => onLaunchTerminal('codex')
             }
           ] as PaletteEntry[])
@@ -194,7 +196,7 @@ export function QuickPalette({
               id: 'cmd-new-gemini',
               label: '新建 Gemini CLI 会话',
               hint: '在当前目标目录启动',
-              icon: <Compass className="h-3.5 w-3.5 text-[#3b82f6]" />,
+              icon: <ProviderLogo provider="gemini" decorative />,
               run: () => onLaunchTerminal('gemini')
             }
           ] as PaletteEntry[])
@@ -263,7 +265,13 @@ export function QuickPalette({
       .filter((p) => matchOpenPane(p, q))
       .sort((a, b) => {
         const score = (p: TerminalPaneModel) =>
-          p.attention === 'needs-input' ? 3 : p.attention === 'done' || p.unreadDone ? 2 : p.id !== activePaneId ? 1 : 0
+          p.attention === 'needs-input'
+            ? 3
+            : p.attention === 'done' || p.unreadDone
+              ? 2
+              : p.id !== activePaneId
+                ? 1
+                : 0
         return score(b) - score(a)
       })
       .map<PaletteEntry>((pane) => ({
@@ -281,7 +289,7 @@ export function QuickPalette({
               (c.label.toLowerCase().includes(q) || (c.hint?.toLowerCase().includes(q) ?? false))
           )
 
-    const contentHits = contentSearchQuery.data
+    const contentHits = query.trim() === debouncedQuery ? contentSearchQuery.data?.hits : undefined
     const metaSessions = filterSessions(sessions, query)
     const seenSessionKeys = new Set(
       metaSessions.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`)
@@ -290,7 +298,7 @@ export function QuickPalette({
       contentHits && q.length >= 2
         ? sessions.filter((s) => {
             const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
-            const hit = contentHits[s.sessionId.toLowerCase()] ?? contentHits[s.sessionId]
+            const hit = contentHits[sessionKey(s)]
             return !seenSessionKeys.has(key) && Boolean(hit)
           })
         : []
@@ -301,10 +309,7 @@ export function QuickPalette({
         kind: 'session',
         id: `${s.providerId}:${s.sessionId}:${s.sourcePath}`,
         session: s,
-        snippet:
-          q.length >= 2
-            ? (contentHits?.[s.sessionId.toLowerCase()] ?? contentHits?.[s.sessionId])
-            : undefined
+        snippet: q.length >= 2 ? contentHits?.[sessionKey(s)] : undefined
       }))
 
     if (q === '') {
@@ -324,6 +329,7 @@ export function QuickPalette({
     activePaneId,
     availability.installed,
     contentSearchQuery.data,
+    debouncedQuery,
     isMac,
     isDark,
     docDrawerOpen,
@@ -406,6 +412,17 @@ export function QuickPalette({
           )}
         </div>
 
+        {(contentSearchQuery.isError ||
+          contentSearchQuery.data?.limited ||
+          !!contentSearchQuery.data?.incomplete) && (
+          <p className="px-4 text-xs text-[var(--sm-muted)]">
+            {contentSearchQuery.isError
+              ? '正文搜索失败'
+              : contentSearchQuery.data?.limited
+                ? '正文已匹配 120 条，请缩小范围'
+                : '部分文件未完整检索'}
+          </p>
+        )}
         <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
           {entries.length === 0 ? (
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">
@@ -430,20 +447,18 @@ export function QuickPalette({
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      {p.agentKind === 'claude' ? (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#c66a4b]" />
-                      ) : p.agentKind === 'codex' ? (
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-[#1d8f6e]" />
-                      ) : p.agentKind === 'gemini' ? (
-                        <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
-                      ) : (
+                      {p.agentKind === 'shell' ? (
                         <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" />
+                      ) : (
+                        <ProviderLogo provider={p.agentKind} />
                       )}
                       <span className="truncate font-medium text-[var(--sm-fg)]">{label}</span>
                       {p.attention === 'needs-input' ? (
                         <span className="shrink-0 animate-pulse rounded bg-amber-500/20 px-1.5 py-px text-[10px] font-semibold text-amber-600 dark:text-amber-300">
                           待确认
                         </span>
+                      ) : p.attention === 'error' ? (
+                        <span className="text-xs text-red-500">失败</span>
                       ) : p.attention === 'done' || p.unreadDone ? (
                         <span className="shrink-0 rounded bg-emerald-500/16 px-1.5 py-px text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
                           已完成
@@ -495,7 +510,7 @@ export function QuickPalette({
               }
 
               const s = entry.session
-              const isOpen = boundSessionIds.has(s.sessionId.toLowerCase())
+              const isOpen = boundSessionIds.has(sessionKey(s))
               return (
                 <div
                   key={entry.id}
@@ -508,13 +523,7 @@ export function QuickPalette({
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      {s.providerId === 'claude' ? (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#d97757]" />
-                      ) : s.providerId === 'codex' ? (
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-[#10a37f]" />
-                      ) : (
-                        <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
-                      )}
+                      <ProviderLogo provider={s.providerId} />
                       <span className="truncate font-medium text-[var(--sm-fg)]">
                         {s.title ?? '(无标题)'}
                       </span>

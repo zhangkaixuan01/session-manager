@@ -1,3 +1,4 @@
+import { sessionKey } from './utils'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -42,9 +43,7 @@ import {
 import { ToastStack, useToasts } from './components/Toast'
 
 const loadPreviewDrawer = () => import('./components/PreviewDrawer')
-const PreviewDrawer = lazy(() =>
-  loadPreviewDrawer().then((m) => ({ default: m.PreviewDrawer }))
-)
+const PreviewDrawer = lazy(() => loadPreviewDrawer().then((m) => ({ default: m.PreviewDrawer })))
 const DocDrawer = lazy(() =>
   import('./components/DocDrawer').then((m) => ({ default: m.DocDrawer }))
 )
@@ -74,7 +73,7 @@ const DOC_DRAWER_OPEN_KEY = 'sm-doc-drawer-open-v1'
 function loadInitialDocState(): { open: boolean; dirtyCount: number } {
   try {
     const open = localStorage.getItem(DOC_DRAWER_OPEN_KEY) === 'on'
-    let dirtyCount = 0
+    let dirtyCount = Number(localStorage.getItem('sm-doc-dirty-count-v2')) || 0
     const raw = localStorage.getItem('sm-doc-workspace-v1')
     if (raw) {
       const parsed = JSON.parse(raw) as { tabs?: Array<{ unsavedDraft?: unknown }> }
@@ -86,10 +85,6 @@ function loadInitialDocState(): { open: boolean; dirtyCount: number } {
   } catch {
     return { open: false, dirtyCount: 0 }
   }
-}
-
-function pinKeyOf(s: { providerId: ProviderId; sessionId: string }): string {
-  return `${s.providerId}:${s.sessionId.toLowerCase()}`
 }
 
 function loadPinnedKeys(): Set<string> {
@@ -104,7 +99,10 @@ function loadPinnedKeys(): Set<string> {
   return new Set()
 }
 
-function isStrictlyNewerSemver(candidateRaw: string | null | undefined, currentRaw: string | null | undefined): boolean {
+function isStrictlyNewerSemver(
+  candidateRaw: string | null | undefined,
+  currentRaw: string | null | undefined
+): boolean {
   if (!candidateRaw || !currentRaw) return false
   const parse = (v: string) =>
     v
@@ -134,7 +132,7 @@ export default function App() {
   const [docDirtyCount, setDocDirtyCount] = useState<number>(initialDocState.dirtyCount)
   const [docOpenRequest, setDocOpenRequest] = useState<DocOpenRequest | null>(null)
   const docOpenSeqRef = useRef<number>(1)
-  const flushDocRef = useRef<(() => void) | null>(null)
+  const flushDocRef = useRef<(() => Promise<void>) | null>(null)
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all')
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
@@ -183,8 +181,11 @@ export default function App() {
     })
   }, [])
   const [renaming, setRenaming] = useState<SessionMeta | null>(null)
+  const [deleteCheck, setDeleteCheck] = useState<{ confirmation: string; paths: string[] } | null>(
+    null
+  )
   const [deleting, setDeleting] = useState<SessionMeta | null>(null)
-  const [confirmExitApp, setConfirmExitApp] = useState(false)
+  const [exitPrompt, setExitPrompt] = useState<'busy' | { error: string } | null>(null)
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -277,9 +278,10 @@ export default function App() {
   }, [keyword])
 
   const contentSearchQuery = useQuery({
-    queryKey: ['session-content-search', debouncedKeyword],
-    queryFn: () => api.searchSessionContents(debouncedKeyword),
+    queryKey: ['session-content-search', 'sidebar', providerFilter, debouncedKeyword],
+    queryFn: () => api.searchSessionContents(debouncedKeyword, 'sidebar', providerFilter),
     enabled: debouncedKeyword.length >= 2,
+    retry: false,
     staleTime: 20_000,
     gcTime: 30_000
   })
@@ -288,15 +290,30 @@ export default function App() {
   const codexSessions = useMemo(() => codexQuery.data ?? [], [codexQuery.data])
   const geminiSessions = useMemo(() => geminiQuery.data ?? [], [geminiQuery.data])
 
+  useEffect(() => {
+    if (!previewing) return
+    const query =
+      previewing.providerId === 'claude'
+        ? claudeQuery
+        : previewing.providerId === 'codex'
+          ? codexQuery
+          : geminiQuery
+    if (!query.isSuccess || query.isFetching) return
+    const current = query.data.find((s) => sessionKey(s) === sessionKey(previewing))
+    if (current === previewing) return
+    setPreviewing(current ?? null)
+    if (!current) push('info', '会话已从列表移除')
+  }, [previewing, claudeQuery, codexQuery, geminiQuery, push])
+
   const allSessions = useMemo(() => {
     const merged = [...claudeSessions, ...codexSessions, ...geminiSessions]
     const bound = workspace.boundSessionIds
     return merged.sort((a, b) => {
-      const aLive = a.running || bound.has(a.sessionId.toLowerCase())
-      const bLive = b.running || bound.has(b.sessionId.toLowerCase())
+      const aLive = a.running || bound.has(sessionKey(a))
+      const bLive = b.running || bound.has(sessionKey(b))
       if (aLive !== bLive) return bLive ? 1 : -1
-      const aPinned = pinnedKeys.has(pinKeyOf(a))
-      const bPinned = pinnedKeys.has(pinKeyOf(b))
+      const aPinned = pinnedKeys.has(sessionKey(a))
+      const bPinned = pinnedKeys.has(sessionKey(b))
       if (aPinned !== bPinned) return bPinned ? 1 : -1
       const ta = a.lastActiveAt ?? a.createdAt ?? 0
       const tb = b.lastActiveAt ?? b.createdAt ?? 0
@@ -307,7 +324,7 @@ export default function App() {
   const togglePinned = useCallback((s: SessionMeta) => {
     setPinnedKeys((prev) => {
       const next = new Set(prev)
-      const key = pinKeyOf(s)
+      const key = sessionKey(s)
       if (next.has(key)) next.delete(key)
       else next.add(key)
       try {
@@ -387,7 +404,13 @@ export default function App() {
       },
       detecting: isTauriRuntime() && appInfoQuery.isLoading && !detected
     }
-  }, [appInfoQuery.data?.installedProviders, appInfoQuery.isLoading, cachedInstalled, counts, openPaneList])
+  }, [
+    appInfoQuery.data?.installedProviders,
+    appInfoQuery.isLoading,
+    cachedInstalled,
+    counts,
+    openPaneList
+  ])
 
   useEffect(() => {
     if (providerFilter !== 'all' && !providerAvailability.visible[providerFilter]) {
@@ -398,6 +421,7 @@ export default function App() {
   // 全局窗口快捷键（当焦点不在 xterm 内部时也能使用 Ctrl+K / Ctrl+B / Alt+U / Alt+方向键）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return
       if (e.defaultPrevented) return
       const cmdOrCtrl = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyK') {
@@ -462,15 +486,21 @@ export default function App() {
   // 注意力雷达窗口级同步：应用处于后台时若有 Agent 待确认或已完成，同步任务栏计数标题与轻量图标高亮；回到前台自动消警
   const needsInputCount = workspace.attentionQueues.needsInputIds.length
   const doneCount = workspace.attentionQueues.doneIds.length
+  const errorCount = workspace.attentionQueues.errorIds.length
+  useEffect(() => {
+    if (workspace.snapshotError) push('error', workspace.snapshotError)
+  }, [workspace.snapshotError, push])
 
   useEffect(() => {
-    const total = needsInputCount + doneCount
+    const total = needsInputCount + doneCount + errorCount
     const prefix =
       needsInputCount > 0
         ? `(${needsInputCount} 待确认) `
-        : doneCount > 0
-          ? `(${doneCount} 已完成) `
-          : ''
+        : errorCount > 0
+          ? `(${errorCount} 失败) `
+          : doneCount > 0
+            ? `(${doneCount} 已完成) `
+            : ''
     const nextTitle = `${prefix}Session Manager`
     document.title = nextTitle
 
@@ -481,7 +511,7 @@ export default function App() {
     if (isTauriRuntime()) {
       void api.setWindowAttention(nextTitle, increased && isBackgroundWindow).catch(() => {})
     }
-  }, [needsInputCount, doneCount])
+  }, [needsInputCount, doneCount, errorCount])
 
   useEffect(() => {
     const onWinFocus = () => {
@@ -496,37 +526,47 @@ export default function App() {
     return () => window.removeEventListener('focus', onWinFocus)
   }, [activePaneId, clearPaneAttention])
 
+  const flushBeforeExit = useCallback(async () => {
+    flushSnapshotRef.current()
+    await flushDocRef.current?.()
+  }, [])
+
   // 主窗口关闭前检查是否有活跃运行的子进程（仅首次挂载注册一次，空闲终端直接落盘退出不打扰）
   useEffect(() => {
     if (!isTauriRuntime()) return
     allowForceExitRef.current = false
     let unlisten: (() => void) | null = null
+    let disposed = false
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
-        flushSnapshotRef.current()
-        flushDocRef.current?.()
         if (allowForceExitRef.current) return
+        const busy = await api.ptyHasAnyBusy().catch(() => true)
+        if (busy) {
+          event.preventDefault()
+          setExitPrompt('busy')
+          return
+        }
         try {
-          const busy = await api.ptyHasAnyBusy()
-          if (busy) {
-            event.preventDefault()
-            setConfirmExitApp(true)
-          }
-        } catch {
-          // allow close if probe fails
+          await flushBeforeExit()
+        } catch (err) {
+          event.preventDefault()
+          setExitPrompt({ error: String(err) })
         }
       })
       .then((fn) => {
-        unlisten = fn
+        if (disposed) fn()
+        else unlisten = fn
       })
       .catch(() => {})
 
     return () => {
+      disposed = true
       unlisten?.()
     }
-  }, [])
+  }, [flushBeforeExit])
 
   const renameMutation = useMutation({
+    scope: { id: 'session-rename' },
     mutationFn: (args: {
       providerId: ProviderId
       sessionId: string
@@ -543,7 +583,7 @@ export default function App() {
     onSuccess: (result, vars) => {
       if (result.ok) {
         // 同步已绑定同一 sessionId 的终端窗格顶栏名称
-        const paneId = workspace.boundSessionIds.get(vars.sessionId.toLowerCase())
+        const paneId = workspace.boundSessionIds.get(sessionKey(vars))
         if (paneId) {
           workspace.updatePaneMeta(paneId, { customTitle: vars.title })
         }
@@ -558,13 +598,16 @@ export default function App() {
 
   const deleteMutation = useMutation({
     mutationFn: (args: { session: SessionMeta }) => {
-      if (workspace.boundSessionIds.has(args.session.sessionId.toLowerCase())) {
+      if (workspace.boundSessionIds.has(sessionKey(args.session))) {
         return Promise.reject(new Error('该会话当前已在右侧终端打开，请先关闭对应终端窗格后再删除'))
       }
-      return api.deleteSession({
-        providerId: args.session.providerId,
-        sourcePath: args.session.sourcePath
-      })
+      return api.deleteSession(
+        {
+          providerId: args.session.providerId,
+          sourcePath: args.session.sourcePath
+        },
+        deleteCheck?.confirmation
+      )
     },
     onError: (error) => {
       push('error', error instanceof Error ? error.message : String(error))
@@ -572,9 +615,13 @@ export default function App() {
       void queryClient.invalidateQueries({ queryKey: ['sessions'] })
     },
     onSuccess: (result, { session }) => {
+      if (result.confirmation && result.paths) {
+        setDeleteCheck({ confirmation: result.confirmation, paths: result.paths })
+        return
+      }
       if (result.ok) {
         push('success', `已移入回收站：${session.title ?? session.sessionId.slice(0, 10)}`)
-        if (previewing?.sessionId === session.sessionId) setPreviewing(null)
+        if (previewing && sessionKey(previewing) === sessionKey(session)) setPreviewing(null)
       } else {
         push('error', result.error ?? '删除失败')
       }
@@ -633,10 +680,7 @@ export default function App() {
           boundSourcePath: res.newSourcePath ?? null,
           split: targetPaneId ? { targetPaneId, direction } : undefined
         })
-        push(
-          'success',
-          `已转换为 ${providerLabel(res.targetProvider)} 会话并在分屏启动`
-        )
+        push('success', `已转换为 ${providerLabel(res.targetProvider)} 会话并在分屏启动`)
       } catch (err) {
         push('error', `转换失败：${String(err)}`)
       }
@@ -669,7 +713,6 @@ export default function App() {
   const handleRenamePane = useCallback(
     (pane: TerminalPaneModel, nextTitle: string | null) => {
       if (pane.customTitle === nextTitle) return
-      updatePaneMeta(pane.id, { customTitle: nextTitle })
       if (
         nextTitle !== null &&
         pane.boundSessionId &&
@@ -682,7 +725,7 @@ export default function App() {
           sourcePath: pane.boundSourcePath,
           title: nextTitle
         })
-      }
+      } else updatePaneMeta(pane.id, { customTitle: nextTitle })
     },
     [updatePaneMeta, renameMutation]
   )
@@ -832,13 +875,16 @@ export default function App() {
           .catch(() => push('error', '复制失败'))
       },
       onRename: (s) => setRenaming(s),
-      onDelete: (s) => setDeleting(s),
+      onDelete: (s) => {
+        setDeleteCheck(null)
+        setDeleting(s)
+      },
       onStartPointerDrag: startPointerDrag,
       onNewTerminalInDir: (dir) => {
         createPane({ cwd: dir, launchKind: 'shell', customTitle: null })
       },
       onPickDirectory: () => void handlePickDirectory('shell'),
-      isPinned: (s) => pinnedKeys.has(pinKeyOf(s)),
+      isPinned: (s) => pinnedKeys.has(sessionKey(s)),
       onTogglePin: togglePinned
     }),
     [
@@ -900,7 +946,10 @@ export default function App() {
       const rawCached = localStorage.getItem(AUTO_UPDATE_CACHED_KEY)
       if (rawCached) {
         const cached = JSON.parse(rawCached) as UpdateCheckResult
-        if (cached?.latestVersion && isStrictlyNewerSemver(cached.latestVersion, currentAppVersion)) {
+        if (
+          cached?.latestVersion &&
+          isStrictlyNewerSemver(cached.latestVersion, currentAppVersion)
+        ) {
           if (cached.latestVersion !== skippedVer) {
             setAvailableUpdate({ ...cached, currentVersion: currentAppVersion })
           }
@@ -978,13 +1027,13 @@ export default function App() {
     [push]
   )
 
-  const handleSetForceExitForUpdate = useCallback((allow: boolean) => {
-    if (allow) {
-      flushSnapshotRef.current()
-      flushDocRef.current?.()
-    }
-    allowForceExitRef.current = allow
-  }, [])
+  const handleSetForceExitForUpdate = useCallback(
+    async (allow: boolean) => {
+      if (allow) await flushBeforeExit()
+      allowForceExitRef.current = allow
+    },
+    [flushBeforeExit]
+  )
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
   const handleInsertDocPathToTerminal = useCallback(
@@ -1082,17 +1131,22 @@ export default function App() {
         sessionId: string
         sourcePath: string
         title: string | null
+        incarnation: number
       }
     ) => {
       const existingTitle = workspacePanesRef.current[paneId]?.customTitle
-      updatePaneMeta(paneId, {
-        agentKind: detected.providerId,
-        launchKind: providerToLaunchKind(detected.providerId),
-        boundProviderId: detected.providerId,
-        boundSessionId: detected.sessionId,
-        boundSourcePath: detected.sourcePath,
-        ...(existingTitle ? {} : detected.title ? { customTitle: detected.title } : {})
-      })
+      updatePaneMeta(
+        paneId,
+        {
+          agentKind: detected.providerId,
+          launchKind: providerToLaunchKind(detected.providerId),
+          boundProviderId: detected.providerId,
+          boundSessionId: detected.sessionId,
+          boundSourcePath: detected.sourcePath,
+          ...(existingTitle ? {} : detected.title ? { customTitle: detected.title } : {})
+        },
+        detected.incarnation
+      )
       void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
     },
     [updatePaneMeta, queryClient]
@@ -1123,7 +1177,7 @@ export default function App() {
     (delta: -1 | 1) => {
       if (!previewing) return
       const list = visibleOrderedRef.current
-      const idx = list.findIndex((s) => s.sessionId === previewing.sessionId)
+      const idx = list.findIndex((s) => sessionKey(s) === sessionKey(previewing))
       if (idx === -1) return
       const next = list[idx + delta]
       if (next) setPreviewing(next)
@@ -1131,8 +1185,7 @@ export default function App() {
     [previewing]
   )
 
-  const isFetchingAny =
-    claudeQuery.isFetching || codexQuery.isFetching || geminiQuery.isFetching
+  const isFetchingAny = claudeQuery.isFetching || codexQuery.isFetching || geminiQuery.isFetching
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--sm-surface)] text-[var(--sm-fg)]">
@@ -1158,7 +1211,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.7.0'}
+        version={appInfoQuery.data?.version ?? '0.8.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -1169,9 +1222,20 @@ export default function App() {
         onProviderFilterChange={setProviderFilter}
         keyword={keyword}
         onKeywordChange={setKeyword}
-        contentMatches={contentSearchQuery.data}
+        contentMatches={
+          debouncedKeyword === keyword.trim() ? contentSearchQuery.data?.hits : undefined
+        }
+        searchNote={
+          contentSearchQuery.isError
+            ? '正文检索失败，请重试'
+            : contentSearchQuery.data?.limited
+              ? '正文已匹配 120 条，请缩小范围'
+              : contentSearchQuery.data?.incomplete
+                ? `${contentSearchQuery.data.incomplete} 个文件未完整检索`
+                : undefined
+        }
         searchingContents={contentSearchQuery.isFetching}
-        previewingId={previewing?.sessionId ?? null}
+        previewingId={previewing ? sessionKey(previewing) : null}
         boundSessionIds={workspace.boundSessionIds}
         boundSessionStates={workspace.boundSessionStates}
         isMac={isMac}
@@ -1204,12 +1268,12 @@ export default function App() {
           <PreviewDrawer
             session={previewing}
             availability={providerAvailability}
-            isOpenInTerminal={workspace.boundSessionIds.has(previewing.sessionId.toLowerCase())}
+            isOpenInTerminal={workspace.boundSessionIds.has(sessionKey(previewing))}
             modalOpen={
               quickOpen ||
               renaming !== null ||
               deleting !== null ||
-              confirmExitApp ||
+              exitPrompt !== null ||
               updateResult !== null
             }
             onClose={() => setPreviewing(null)}
@@ -1240,6 +1304,9 @@ export default function App() {
           attentionNeedsInputCount={
             workspace.attentionQueues.needsInputIds.filter((id) => id !== workspace.activePaneId)
               .length
+          }
+          attentionErrorCount={
+            workspace.attentionQueues.errorIds.filter((id) => id !== workspace.activePaneId).length
           }
           attentionDoneCount={
             workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
@@ -1326,9 +1393,7 @@ export default function App() {
         {renaming !== null && (
           <RenameDialog
             session={renaming}
-            running={
-              renaming.running || workspace.boundSessionIds.has(renaming.sessionId.toLowerCase())
-            }
+            running={renaming.running || workspace.boundSessionIds.has(sessionKey(renaming))}
             onClose={() => setRenaming(null)}
             onSubmit={(title) =>
               renameMutation.mutate({
@@ -1344,22 +1409,29 @@ export default function App() {
         {deleting !== null && (
           <DeleteConfirmDialog
             session={deleting}
+            checkPaths={deleteCheck?.paths}
             busy={deleteMutation.isPending}
             onClose={() => setDeleting(null)}
             onConfirm={() => deleteMutation.mutate({ session: deleting })}
           />
         )}
 
-        {confirmExitApp && (
+        {exitPrompt && (
           <ConfirmDialog
-            title="终端任务正在运行"
-            confirmText="终止并退出"
+            title={exitPrompt === 'busy' ? '确认退出工作区' : '工作区尚未保存，已取消退出'}
+            confirmText={exitPrompt === 'busy' ? '终止并退出' : '放弃未保存内容并退出'}
             danger
-            onClose={() => setConfirmExitApp(false)}
-            onConfirm={() => {
-              setConfirmExitApp(false)
-              workspace.flushSnapshot()
-              flushDocRef.current?.()
+            onClose={() => setExitPrompt(null)}
+            onConfirm={async () => {
+              setExitPrompt(null)
+              if (exitPrompt === 'busy') {
+                try {
+                  await flushBeforeExit()
+                } catch (err) {
+                  setExitPrompt({ error: String(err) })
+                  return
+                }
+              }
               allowForceExitRef.current = true
               void api
                 .ptyKillAll()
@@ -1370,7 +1442,9 @@ export default function App() {
             }}
           >
             <p className="text-sm leading-relaxed text-[var(--sm-fg)]">
-              当前仍有正在运行中的 AI 会话或终端子进程，直接退出应用将中断这些任务。
+              {exitPrompt === 'busy'
+                ? '仍有终端任务运行或无法确认运行状态。退出将中断当前任务。'
+                : `${exitPrompt.error}。请取消并重试保存或另存副本。强制退出会结束终端任务，未保存的改动可能丢失。`}
             </p>
           </ConfirmDialog>
         )}

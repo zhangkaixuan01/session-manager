@@ -1,14 +1,7 @@
 import { useState } from 'react'
-import {
-  ArrowUpRight,
-  Compass,
-  FolderOpen,
-  GitBranch,
-  Sparkles,
-  SquareTerminal,
-  Terminal
-} from 'lucide-react'
+import { ArrowUpRight, FolderOpen, GitBranch, SquareTerminal } from 'lucide-react'
 import type { ProviderAvailability, PtyLaunchKind } from '@shared/types'
+import { ProviderLogo } from '../components/ProviderLogo'
 import { baseName, isImeComposing } from '../utils'
 
 export function LaunchpadView({
@@ -130,8 +123,8 @@ export function LaunchpadView({
                   }
                   className="group flex min-w-0 flex-1 items-center gap-3 text-left"
                 >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#c66a4b]">
-                    <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
+                    <ProviderLogo provider="claude" size={16} decorative />
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -193,8 +186,8 @@ export function LaunchpadView({
               className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#1d8f6e]">
-                  <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
+                  <ProviderLogo provider="codex" size={16} decorative />
                 </span>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-[var(--sm-fg)]">Codex</div>
@@ -218,8 +211,8 @@ export function LaunchpadView({
               className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[#3b82f6]">
-                  <Compass className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
+                  <ProviderLogo provider="gemini" size={16} decorative />
                 </span>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-[var(--sm-fg)]">Gemini CLI</div>
@@ -237,7 +230,8 @@ export function LaunchpadView({
 
           {!anyCliInstalled && !availability.detecting && (
             <div className="px-4 py-2.5 text-[11.5px] text-[var(--sm-muted)]">
-              尚未检测到本机安装的 Claude Code / Codex / Gemini CLI；可先打开上方终端安装，随后点击左侧刷新按钮即可自动识别。
+              尚未检测到本机安装的 Claude Code / Codex / Gemini
+              CLI；可先打开上方终端安装，随后点击左侧刷新按钮即可自动识别。
             </div>
           )}
         </div>

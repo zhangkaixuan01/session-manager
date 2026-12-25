@@ -4,6 +4,7 @@ pub mod docs;
 pub mod gemini;
 pub mod model;
 pub mod notify;
+mod persistence;
 pub mod pty;
 pub mod sessions;
 pub mod storage;
@@ -30,7 +31,7 @@ pub struct Backend {
     claude_cache: Mutex<sessions::Cache>,
     codex_cache: Mutex<sessions::Cache>,
     gemini_cache: Mutex<sessions::Cache>,
-    overrides: Mutex<HashMap<String, (String, bool)>>,
+    overrides: Mutex<HashMap<String, db::PendingRename>>,
 }
 
 impl Backend {
@@ -80,29 +81,23 @@ impl Backend {
     }
 
     pub fn list(&self, provider: Provider) -> Vec<Session> {
-        let overrides_snapshot = if provider == Provider::Codex {
-            let mut retried = false;
-            let snap = if let Ok(mut ov) = self.overrides.lock() {
-                for (id, (title, pending)) in ov.iter_mut() {
-                    if *pending && db::rename(&self.roots, id, title) {
-                        *pending = false;
-                        retried = true;
+        if provider == Provider::Codex {
+            if let Ok(mut pending) = self.overrides.lock() {
+                if !pending.is_empty() {
+                    let latest = db::titles(&self.roots);
+                    pending.retain(|id, request| {
+                        if latest.get(id).is_some_and(|title| title != &request.title) {
+                            return false;
+                        }
+                        request.apply(id, true);
+                        !request.paths.is_empty()
+                    });
+                    if let Ok(mut cache) = self.codex_cache.lock() {
+                        cache.invalidate_codex_titles();
                     }
                 }
-                ov.clone()
-            } else {
-                HashMap::new()
-            };
-            if retried {
-                if let Ok(mut c) = self.codex_cache.lock() {
-                    c.invalidate_codex_titles();
-                }
             }
-            snap
-        } else {
-            HashMap::new()
-        };
-
+        }
         let known_dirs = if provider == Provider::Gemini {
             self.known_other_project_dirs()
         } else {
@@ -116,7 +111,7 @@ impl Backend {
             &self.roots,
             provider,
             &mut cache,
-            &overrides_snapshot,
+            &HashMap::new(),
             &known_dirs,
         )
     }
@@ -160,16 +155,34 @@ impl Backend {
             }
             updated = true;
         } else {
+            let mut pending = self.overrides.lock().map_err(|_| "标题同步状态异常")?;
+            let timestamp = chrono::Utc::now().timestamp_millis();
             storage::append(
                 &self.roots.codex.join("session_index.jsonl"),
-                &json!({"id":args.session_id,"thread_name":title,"updated_at":storage::iso(None)}),
+                &json!({"id":args.session_id,"thread_name":title,"updated_at":storage::iso(Some(timestamp))}),
             )?;
-            updated = db::rename(&self.roots, &args.session_id, title);
-            if let Ok(mut ov) = self.overrides.lock() {
-                ov.insert(args.session_id, (title.into(), !updated));
-            }
-            if !updated {
-                warnings.push("标题索引已保存，数据库暂未更新；刷新列表时会重试".into());
+            let mut request = db::PendingRename {
+                title: title.into(),
+                timestamp,
+                paths: self
+                    .roots
+                    .db_paths()
+                    .into_iter()
+                    .filter(|p| p.exists())
+                    .collect(),
+            };
+            updated = request.apply(&args.session_id, false);
+            pending.remove(&args.session_id);
+            if !request.paths.is_empty() {
+                for p in &request.paths {
+                    warnings.push(format!(
+                        "标题索引已保存，数据库暂未同步，刷新时重试（{}）",
+                        p.display()
+                    ));
+                }
+                pending.insert(args.session_id, request);
+            } else if !updated {
+                warnings.push("已保存标题索引，数据库中尚无该会话".into());
             }
             if let Ok(mut c) = self.codex_cache.lock() {
                 c.invalidate_codex_titles();
@@ -179,6 +192,9 @@ impl Backend {
     }
 
     pub fn delete(&self, args: FileArgs) -> Result<Value> {
+        self.delete_checked(args, None)
+    }
+    fn delete_checked(&self, args: FileArgs, confirmed: Option<String>) -> Result<Value> {
         // Deletion must see processes started within the shared snapshot's TTL.
         sessions::invalidate_process_snapshot();
         let path = self
@@ -272,6 +288,18 @@ impl Backend {
             if !extra.exists() {
                 continue;
             }
+            if fs::symlink_metadata(&extra)
+                .map_err(|e| e.to_string())?
+                .is_symlink()
+            {
+                return Err("关联文件是符号链接，请手动核对".into());
+            }
+            if args.provider_id == Provider::Gemini
+                && (gemini_header_sid.is_none()
+                    || gemini::read_header_session_id(&extra)? != gemini_header_sid)
+            {
+                return Err("关联文件会话标识不一致，请手动核对".into());
+            }
             let resolved = fs::canonicalize(&extra).map_err(|e| e.to_string())?;
             let in_allowed_root = self
                 .roots
@@ -290,6 +318,21 @@ impl Backend {
             }
             if !paths.contains(&resolved) {
                 paths.push(resolved);
+            }
+        }
+        paths.sort();
+        if paths
+            .iter()
+            .filter(|p| p.is_file())
+            .any(|p| sessions::ambiguous_use(&self.roots, args.provider_id, p))
+        {
+            let mut revision = String::new();
+            for p in &paths {
+                let meta = fs::metadata(p).map_err(|e| e.to_string())?;
+                revision.push_str(&format!("{:?}:{}:{:?};", p, meta.len(), meta.modified()));
+            }
+            if confirmed.as_deref() != Some(revision.as_str()) {
+                return Ok(json!({"ok":false,"confirmation":revision,"paths":paths}));
             }
         }
         // Never fall back to permanent deletion if recycle-bin operations fail.
@@ -435,8 +478,12 @@ async fn rename_session(state: State<'_, Shared>, args: RenameArgs) -> Result<Va
 }
 
 #[tauri::command]
-async fn delete_session(state: State<'_, Shared>, args: FileArgs) -> Result<Value> {
-    background(&state, move |b| b.delete(args)).await
+async fn delete_session(
+    state: State<'_, Shared>,
+    args: FileArgs,
+    confirmed: Option<String>,
+) -> Result<Value> {
+    background(&state, move |b| b.delete_checked(args, confirmed)).await
 }
 
 #[tauri::command]
@@ -451,13 +498,49 @@ async fn preview_session(state: State<'_, Shared>, args: FileArgs) -> Result<Pre
 }
 
 #[tauri::command]
+async fn export_session(state: State<'_, Shared>, args: FileArgs) -> Result<Option<usize>> {
+    use std::io::Write;
+    let roots = state.roots.clone();
+    let Some(target) = rfd::AsyncFileDialog::new()
+        .set_title("导出对话到新文件")
+        .set_file_name("conversation.md")
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = roots.verify(args.provider_id, &args.source_path, None)?;
+        let preview = sessions::dialog(&source, args.provider_id, true)?;
+        if let Some(reason) = preview.warning {
+            return Err(format!("无法完整导出，{reason}"));
+        }
+        let path = target.path();
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("目录无效")?)
+            .map_err(|e| e.to_string())?;
+        for msg in &preview.messages {
+            let role = if msg.role == "user" { "我" } else { "助手" };
+            writeln!(file, "### {role}\n\n{}\n", msg.text).map_err(|e| e.to_string())?;
+        }
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        file.persist_noclobber(path)
+            .map_err(|e| format!("导出失败，请选择新的文件名。{}", e.error))?;
+        Ok(Some(preview.messages.len()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn search_session_contents(
     state: State<'_, Shared>,
     query: String,
-) -> Result<HashMap<String, String>> {
+    provider: Option<Provider>,
+    scope: String,
+) -> Result<sessions::SearchResults> {
     let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(sessions::search_contents_latest(&roots, &query))
+        sessions::search_filtered(&roots, &query, provider, &scope)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -566,9 +649,18 @@ async fn write_doc_file(
     content: String,
     line_ending: Option<String>,
     has_bom: Option<bool>,
+    expected_version: Option<String>,
+    protected_paths: Vec<String>,
 ) -> Result<docs::DocFileStat> {
     tauri::async_runtime::spawn_blocking(move || {
-        docs::write_doc(&path, &content, line_ending.as_deref(), has_bom)
+        docs::write_doc(
+            &path,
+            &content,
+            line_ending.as_deref(),
+            has_bom,
+            expected_version.as_deref(),
+            &protected_paths,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -604,7 +696,23 @@ fn reveal_doc_in_folder(app: tauri::AppHandle, path: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn load_todos(app: tauri::AppHandle) -> Result<Vec<docs::TodoEntry>> {
+async fn load_doc_workspace(app: tauri::AppHandle) -> Result<Option<Value>> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || docs::read_workspace(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_doc_workspace(app: tauri::AppHandle, workspace: Value) -> Result<()> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || docs::write_workspace(&dir, workspace))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn load_todos(app: tauri::AppHandle) -> Result<Option<Vec<docs::TodoEntry>>> {
     let dir = app
         .path()
         .app_local_data_dir()
@@ -645,7 +753,8 @@ async fn pty_spawn(
     on_event: Channel<PtyEvent>,
 ) -> Result<PtySpawnResult> {
     let manager = pty_state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.spawn(args, on_event))
+    let generation = manager.reserve(&args.pane_id)?;
+    tauri::async_runtime::spawn_blocking(move || manager.spawn(args, on_event, generation))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -714,7 +823,7 @@ async fn pty_poll_cwd(pty_state: State<'_, SharedPty>, pane_id: String) -> Resul
 #[tauri::command]
 async fn pty_inspect(pty_state: State<'_, SharedPty>, pane_id: String) -> Result<PtyInspectResult> {
     let manager = pty_state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(manager.inspect(&pane_id)))
+    tauri::async_runtime::spawn_blocking(move || manager.inspect(&pane_id))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -722,7 +831,7 @@ async fn pty_inspect(pty_state: State<'_, SharedPty>, pane_id: String) -> Result
 #[tauri::command]
 async fn pty_has_any_busy(pty_state: State<'_, SharedPty>) -> Result<bool> {
     let manager = pty_state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(manager.has_any_busy()))
+    tauri::async_runtime::spawn_blocking(move || manager.has_any_busy())
         .await
         .map_err(|e| e.to_string())?
 }
@@ -916,6 +1025,7 @@ fn detect_installed_providers() -> Value {
 
 #[tauri::command]
 fn app_info(app: tauri::AppHandle) -> Value {
+    updater::signal_ready(&app.package_info().version.to_string());
     json!({
         "version": app.package_info().version.to_string(),
         "os": std::env::consts::OS,
@@ -1169,6 +1279,7 @@ pub fn run() {
             delete_session,
             preview_session,
             search_session_contents,
+            export_session,
             convert_session,
             pick_directory,
             pick_doc_files,
@@ -1176,6 +1287,8 @@ pub fn run() {
             read_doc_file,
             stat_doc_file,
             write_doc_file,
+            load_doc_workspace,
+            save_doc_workspace,
             list_project_docs,
             resolve_doc_links,
             reveal_doc_in_folder,

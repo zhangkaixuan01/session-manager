@@ -6,7 +6,7 @@
 
 **内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台**
 
-内置终端分屏 · 内置文档与每日待办 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 全文秒搜 · 重启自动续接
+内置终端分屏 · 内置文档与每日待办 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 正文检索 · 重启自动续接
 
 [![Release](https://img.shields.io/github/v/release/zhangkaixuan01/session-manager)](https://github.com/zhangkaixuan01/session-manager/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -21,29 +21,29 @@
 直接读取本机 **Claude Code**、**Codex** 与 **Google Gemini CLI** 的会话存档，并在内置分屏终端中一站式运行、续接与跨引擎接力多任务对话；自动识别本机已安装的 CLI 与现有历史记录，单修、双修或三修用户均自动呈现零冗余界面。
 
 - 💻 **内置分屏终端与同项目自动归组**：集成原生 PowerShell（Windows）与登录交互式 Shell（macOS），支持向右拆分、向下拆分、拖拽调比（双击均分）、**按住窗格顶栏拖拽互换位置或四边重新停靠重排**（零 PTY 断连）、单窗格临时最大化及单窗格独立 `Ctrl + 滚轮` 字号缩放；同项目终端自动就近并组并用彩色外框清晰标识，终端内 `cd` 切换目录实时同步归组，窗格顶栏同步显示当前 Git 分支
-- 📝 **Sublime 风格离线文档栏与每日待办分屏（`Ctrl + Shift + B` / `⌘⇧B`）**：左侧内置上下对半可调分屏（默认 `50% / 50%`，双击分隔条恢复对半）——**上半区为纯粹轻量多标签文件读写器**：无滚动条多行标签支持**按住鼠标跨行拖拽换位**，双击空白处即新建 `untitled` 文件（按 `Ctrl + S` 再决定保存位置，未保存草稿关闭重启原样恢复），每标签独立保留滚动位置与 `Ctrl + Z` 撤销栈，保持原文件 `CRLF / LF` 与 UTF-8 BOM，右侧终端输出中 **`Ctrl + 点击`（macOS `⌘ + 点击`）文件路径**可直接打开并跳至目标行；**下半区为按日期分界的每日待办**：昨日未点击完成的事项自动顺延至今日，已完成项持久归档于当日（支持年/月/日三级月历快选与完成圆点标记），带等宽序号，支持**按住上下拖拽自由调整顺序**、**双击多行自适应高度编辑**，以及右键一键将待办内容发送到右侧焦点终端
-- 🧩 **三引擎全对称按需自适应**：亚毫秒级无感探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
-- 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，识别后台终端是停在交互审批（`待确认`）还是执行完毕（`已完成`）；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动；任务完成或等待确认时弹出**系统通知**，点击即恢复窗口并定位、闪烁对应窗格（可在「新建」下拉菜单中开关）
-- 🔄 **工作区、窗口姿态与冷启动毫秒级恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，千级历史会话冷启动秒开；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启，误关的窗格按 `Ctrl + Shift + T` / `⌘⇧T` 原位恢复并续接会话
+- 📝 **Sublime 风格离线文档栏与每日待办分屏（`Ctrl + Shift + B` / `⌘⇧B`）**：左侧内置上下对半可调分屏（默认 `50% / 50%`，双击分隔条恢复对半）——**上半区为纯粹轻量多标签文件读写器**：无滚动条多行标签支持**按住鼠标跨行拖拽换位**，双击空白处即新建 `untitled` 文件（按 `Ctrl + S` 再决定保存位置，未保存草稿关闭重启原样恢复），每标签独立保留滚动位置与 `Ctrl + Z` 撤销栈，保持原文件 `CRLF / LF` 与 UTF-8 BOM，右侧终端输出中 **`Ctrl + 点击`（macOS `⌘ + 点击`）文件路径**可直接打开并跳至目标行；**下半区为按日期分界的每日待办**：昨日未点击完成的事项自动顺延至今日，已完成项按完成日期归档，保留规则见下文（支持年/月/日三级月历快选与完成圆点标记），带等宽序号，支持**按住上下拖拽自由调整顺序**、**双击多行自适应高度编辑**，以及右键一键将待办内容发送到右侧焦点终端
+- 🧩 **三引擎全对称按需自适应**：探测本机安装的 `claude`、`codex`、`gemini` 可执行文件及本地历史存档；仅展示已安装或已有记录的引擎标签、新建入口与转换目标，未安装的 CLI 自动隐身不打扰
+- 🔔 **多开并发注意力雷达**：优先读取 CLI 原生状态信号（`OSC 7501` 程序状态、`OSC 9` / `OSC 777` 桌面通知与响铃），结合窗口标题与输出推断，区分待确认、已完成和 CLI 明确报告的失败；「待确认」会一直保留到你真正输入，侧栏行状态、悬浮跳转胶囊（`Alt + U` / `⌥U` 一键直达）与后台任务栏计数高亮实时联动；任务完成或等待确认时弹出**系统通知**，点击即恢复窗口并定位、闪烁对应窗格（可在「新建」下拉菜单中开关）
+- 🔄 **工作区与窗口恢复**：内置纳秒级元数据落盘索引缓存与三引擎独立锁并发扫描，复用未发生变化的会话元数据；自动记住上次开启的窗口坐标/最大化状态、分屏布局、各窗格字号、实时目录与任务命名（后台分屏阶梯错峰唤醒不抢焦点），下次打开直接执行 `claude --resume` / `codex resume` / `gemini --resume` 续接会话；已退出的终端按 `Enter` 即可原地重启，误关的窗格按 `Ctrl + Shift + T` / `⌘⇧T` 恢复并续接会话（原相邻布局仍在时还原分屏方向和比例）
 - ✏️ **任务命名、双向同步与 `Ctrl+K` 全局直达**：新建终端默认无打扰展示目录名，支持随时点击顶栏或按 `F2` 修改任务名称（已绑定会话自动同步回 Claude / Codex / Gemini 本地记录与数据库）；按 `Ctrl + K` / `⌘ + K` 可直接按自定义任务名、目录、状态或历史对话正文秒跳对应分屏与会话
 - 🔁 **Claude Code ⇄ Codex ⇄ Gemini CLI 三端会话互转**：一键将历史会话或当前终端会话转换为任意另一已安装引擎的原生格式，并直接在旁侧分屏启动接力
 - 📸 **截图直粘与文件拖入**：在终端内按 `Ctrl+V` / `⌘V` 可将剪贴板截图自动保存为临时 PNG 并以括号粘贴方式填入路径，Claude Code / Codex 会直接识别为图片附件；支持从系统文件管理器直接拖入文件
-- 🔍 **对话正文全文秒搜与零延迟 GFM 预览**：搜索框同时支持标题、目录、ID 与历史 `.jsonl` / `.jsonl.zst` / `.json` 对话正文流式全文检索（直接展示命中上下文片段）；单击会话 0ms 即时展开 GFM Markdown 预览面板，支持一键置顶/置底、一键复制整段对话为 Markdown 与鲜明人机气泡区分；常用会话可右键置顶
+- 🔍 **正文检索与 Markdown 预览**　搜索标题、目录、ID 或可见消息正文，支持按引擎筛选。单击会话查看预览，可复制当前预览或将完整对话导出到新文件。常用会话可右键置顶。
 - 🛡 **智能防误关、安全清理与一键校验升级**：关闭含活跃子进程的终端或退出窗口时自动提示确认，空闲终端零弹窗秒关；删除会话统一移入系统回收站并拦截运行中会话误删；启动静默检测新版本并支持 SHA-256 强制校验的一键应用内升级
 
 支持亮色与暗色全局联动主题。运行中或已在右侧终端打开的会话自动排在最前，其次是你手动置顶的会话，列表定期刷新最新状态。
 
 ## 下载安装
 
-当前版本 **v0.7.0**，基于 Tauri 2 + Rust 原生轻量架构（Rust 主进程私有内存仅约 **8 MB**，复用系统 WebView），Windows 安装包约 **5 MB**，macOS DMG 约 **8 MB**，无需另装 Node.js 或 Rust。
+当前版本 **v0.8.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.7.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/session-manager-0.7.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.7.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/session-manager-portable-0.7.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.7.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/Session.Manager_0.7.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.8.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/session-manager-0.8.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.8.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/session-manager-portable-0.8.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.8.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/Session.Manager_0.8.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.7.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -78,6 +78,20 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 | 终端内查找输出 | `Ctrl + F` | `⌘ + F` |
 | 粘贴文本或剪贴板截图（截图在 Claude / Codex 中作为图片附件） | `Ctrl + V` | `⌘ + V` |
 
+### 文档与待办恢复
+
+- 首次使用 v0.8.0 打开文档栏时，应用会读取旧版缓存，等磁盘快照写入成功后再移除旧缓存。旧版草稿没有原文件版本信息，如果草稿与磁盘内容不同，会提示处理冲突。可以先右键标签选择「另存为…」保留两份内容。
+- 原文件读取失败时，普通保存不会改写原路径。文件确实丢失且有可用内容时，可以选择「重新创建」。外部程序修改文件后，可放弃草稿并重载、另存为或明确确认覆盖。
+- 关窗或一键升级前会等待草稿和待办写完。如果保存失败，请取消退出，检查磁盘空间和写入权限后重试。强制结束进程仍可能丢失最后的输入。
+- 待办读取异常时暂停自动保存，可以复制只读缓存或重试读取。需要手工恢复时，先退出应用并备份现有文件，再检查同目录下的 `todos.json.bak`。待办日期栏的复制按钮可复制全部待办为 JSON。未完成项全部保留，已完成项按总量上限 5,000 条保留较新的记录。
+
+### 检索、导出与清理
+
+- 正文搜索从两个字符开始，按所选引擎检索，最多显示 120 条正文命中。全部引擎交替取最近更新的会话。搜索和导出使用与预览相同的可见消息规则，Claude 取当前分支。
+- 预览最多显示 500 条、1 MiB。JSONL 单条记录上限为 8 MiB，单个会话读取上限为解压后 64 MiB。损坏或超限会有提示。完整 Markdown 导出包含可见对话文本与图片占位符，遇到无法完整读取的记录时停止。导出请选择新文件名。
+- 当会话在应用内打开或被识别为运行中时，会阻止清理。外部 CLI 没有提供会话 ID 时可能需要再次确认。请核对所有关联路径后再移入回收站。
+- 标题上限为 512 个 UTF-8 字节。Codex 数据库繁忙时会先保存标题索引，提示未同步的库，并在本次运行期间刷新列表时重试。
+
 ### 会话互转
 
 在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Claude / Codex / Gemini 打开**（自动列出本机已安装的目标引擎），应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude`、`⟲自Codex` 或 `⟲自Gemini` 标记），并直接在右侧新建分屏终端启动接力，原会话保持不变。
@@ -87,13 +101,13 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 - `thinking` / `reasoning` / `thought` 不迁移，图片和其他非文本内容可能无法保留。
 - 工具调用作为历史记录保留，不会重新执行；缺失或无法匹配的结果会补齐占位说明并提示。
 - 系统提示和环境上下文由目标 CLI 重建；超过 64 MiB 读取上限或单行超过 8 MiB 时会停止转换，不生成不完整副本。
-- 各 CLI 的内部会话格式可能随版本演进变化；恢复后建议快速核对上下文是否符合预期。
+- 源记录损坏时会中止转换，JSONL 错误会指出行号。各 CLI 的内部会话格式可能随版本演进变化；恢复后建议快速核对上下文是否符合预期。
 
 ### 检查与一键更新
 
 应用启动后会延迟静默检测是否有新版本（12 小时冷却、离线完全静默，绝不弹出抢焦点的启动弹窗，也不会在后台静默偷装）；发现新版本时仅在侧栏顶栏点亮醒目微胶囊 `↑ vX.Y.Z`（也可随时通过 `+ 新建 ▾` → **检查版本更新** 手动刷新）。
 
-点击更新提示可查看更新日志并**一键下载升级**：应用会自动匹配当前安装形态、流式下载并强制核对官方 `SHA256SUMS.txt` 指纹——Windows 安装版校验通过后自动保存分屏快照、免交互安装（仅显示进度条）并自动重启，Windows 便携版退出后原地替换并自动重启，macOS 自动挂载 DMG 覆盖原应用并重启（安装位置无写权限时退回在 Finder 中打开 DMG 手动拖拽）。
+点击更新提示查看更新日志，下载后按发布的 `SHA256SUMS.txt` 验证文件。安装前等待工作区保存，任务正在运行或状态未知时需确认。Windows 安装版使用安装程序更新。自 v0.8.0 发起的 Windows 便携版与 macOS 应用内替换会保留旧副本，等待新界面确认版本。启动明确失败时尝试还原，响应超时且新进程仍运行时保留备份供手动恢复。macOS 应用目录不可写时改为打开 DMG。
 
 ## 数据与隐私
 
@@ -106,6 +120,8 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 | Claude Code | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` 环境变量 |
 | Codex | `~/.codex/sessions`、`~/.codex/archived_sessions` | `CODEX_HOME` 环境变量 |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats` | `GEMINI_CLI_HOME` 环境变量 |
+
+文档草稿和工作区保存在 `doc-workspace-v2.json`，待办保存在 `todos.json`，上一份有效待办备份为 `todos.json.bak`。这些文件包含本地明文内容。macOS 默认目录为 `~/Library/Application Support/com.las.session-manager.tauri/`，Windows 为 `%LOCALAPPDATA%\com.las.session-manager.tauri`。
 
 自定义环境变量需在启动应用前设置，并由应用进程继承。原生支持读取 Codex 的 `.jsonl.zst` 压缩存档，以及 Gemini CLI 新版增量 `.jsonl`（含 `$patch` / `$rewindTo` / `$set`）与旧版单文件 `.json` 会话。
 
@@ -140,6 +156,7 @@ pnpm dev
 | `pnpm dist:mac` | 在 Mac 上构建当前架构的 DMG 与 app |
 | `pnpm check:scan` | 只读扫描本机会话 |
 | `pnpm test` | 在临时目录测试扫描、落盘索引缓存、改名、互转、更新校验及路径校验 |
+| `pnpm test:web` | 构建生产界面并使用本机 Chrome 运行文档、待办、终端、预览、退出和升级回归测试。Tauri 接口使用模拟数据 |
 | `pnpm check:rust` | Rust Clippy 静态检查 |
 | `pnpm dev:web` | 仅启动界面开发服务器，原生终端功能需 `pnpm dev` |
 

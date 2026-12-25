@@ -5,8 +5,12 @@
 //! - 保存时自动保留原文件的换行符风格（CRLF / LF）与 UTF-8 BOM 头，避免污染 Git diff；
 //! - 为终端输出中的文件路径提供亚毫秒级真实文件校验，保证 Ctrl+点击零误判。
 
-use crate::model::Result;
+use crate::{
+    model::Result,
+    persistence::{checked_write, read_optional},
+};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -29,6 +33,7 @@ const MAX_LINK_CANDIDATES: usize = 24;
 pub struct DocFilePayload {
     pub path: String,
     pub content: String,
+    pub version: String,
     pub mtime_ms: Option<i64>,
     pub size_bytes: u64,
     pub read_only: bool,
@@ -46,6 +51,7 @@ pub struct DocFileStat {
     pub exists: bool,
     pub mtime_ms: Option<i64>,
     pub size_bytes: u64,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +128,10 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
         .read_to_end(&mut raw)
         .map_err(|e| format!("读取文件内容失败：{e}"))?;
 
+    if raw.len() != to_read {
+        return Err("读取期间文件发生变化，请重试".into());
+    }
+    let version = format!("{:x}", Sha256::digest(&raw));
     if looks_binary(&raw) {
         return Err("暂不支持二进制文件（如图片、PDF 或压缩包），请选择纯文本文档".into());
     }
@@ -158,6 +168,7 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
     Ok(DocFilePayload {
         path: path.to_string_lossy().into_owned(),
         content: normalized,
+        version,
         mtime_ms: mtime_millis(&meta),
         size_bytes,
         read_only,
@@ -171,23 +182,23 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
 pub fn stat_doc(raw_path: &str) -> Result<DocFileStat> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
-        return Ok(DocFileStat {
-            exists: false,
-            mtime_ms: None,
-            size_bytes: 0,
-        });
+        return Err("文件路径不能为空".into());
     }
     match fs::metadata(trimmed) {
         Ok(meta) if meta.is_file() => Ok(DocFileStat {
             exists: true,
             mtime_ms: mtime_millis(&meta),
             size_bytes: meta.len(),
+            version: None,
         }),
-        _ => Ok(DocFileStat {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocFileStat {
             exists: false,
             mtime_ms: None,
             size_bytes: 0,
+            version: None,
         }),
+        Err(e) => Err(format!("无法读取文件状态：{e}")),
+        Ok(_) => Err("目标不是普通文件".into()),
     }
 }
 
@@ -196,7 +207,11 @@ pub fn write_doc(
     content: &str,
     line_ending: Option<&str>,
     has_bom: Option<bool>,
+    expected_version: Option<&str>,
+    protected_paths: &[String],
 ) -> Result<DocFileStat> {
+    static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = DOCUMENT_LOCK.lock().map_err(|_| "文档保存锁异常")?;
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("保存路径不能为空".into());
@@ -231,12 +246,39 @@ pub fn write_doc(
         body
     };
 
-    fs::write(&path, with_bom.as_bytes()).map_err(|e| format!("保存文件失败：{e}"))?;
+    // 无基线只允许新建。不要用时间戳判断同一毫秒内的外部修改。
+    let original = if let Some(expected) = expected_version {
+        let meta = fs::metadata(&path).map_err(|e| format!("无法核对原文件，请另存为：{e}"))?;
+        if !meta.is_file() || meta.len() > MAX_EDITABLE_BYTES {
+            return Err("文件不可编辑，请另存为".into());
+        }
+        for other in protected_paths {
+            match same_file::is_same_file(&path, other) {
+                Ok(true) => return Err("目标文件已在其他标签打开，请选择其他路径".into()),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("无法核对已打开的文件：{e}"));
+                }
+                _ => {}
+            }
+        }
+        let raw = fs::read(&path).map_err(|e| format!("无法核对原文件：{e}"))?;
+        if looks_binary(&raw)
+            || std::str::from_utf8(&raw).is_err()
+            || format!("{:x}", Sha256::digest(&raw)) != expected
+        {
+            return Err("文件已被外部修改，请重新读取或另存为".into());
+        }
+        Some(raw)
+    } else {
+        None
+    };
+    checked_write(&path, with_bom.as_bytes(), original.as_deref())?;
     let meta = fs::metadata(&path).map_err(|e| format!("读取保存后状态失败：{e}"))?;
     Ok(DocFileStat {
         exists: true,
         mtime_ms: mtime_millis(&meta),
         size_bytes: meta.len(),
+        version: Some(format!("{:x}", Sha256::digest(with_bom.as_bytes()))),
     })
 }
 
@@ -511,9 +553,46 @@ pub fn resolve_doc_links(raw_cwd: &str, candidates: &[String]) -> Vec<Option<Str
         .collect()
 }
 
-/* ==================== 每日待办原子落盘存储 (todos.json) ==================== */
+/* ==================== 文档工作区与待办持久化 ==================== */
 
 const TODOS_FILE_NAME: &str = "todos.json";
+const WORKSPACE_FILE: &str = "doc-workspace-v2.json";
+
+fn parse_workspace(raw: &[u8]) -> Result<serde_json::Value> {
+    let workspace: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|e| format!("无法解析草稿文件，已保留原文件：{e}"))?;
+    if !workspace["tabs"].is_array() {
+        return Err("草稿文件格式异常，已保留原文件".into());
+    }
+    Ok(workspace)
+}
+
+pub fn read_workspace(dir: &Path) -> Result<Option<serde_json::Value>> {
+    read_optional(&dir.join(WORKSPACE_FILE))?
+        .as_deref()
+        .map(parse_workspace)
+        .transpose()
+}
+
+pub fn write_workspace(dir: &Path, workspace: serde_json::Value) -> Result<()> {
+    static WORKSPACE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = WORKSPACE_LOCK.lock().map_err(|_| "草稿保存锁异常")?;
+    fs::create_dir_all(dir).map_err(|e| format!("创建草稿目录失败：{e}"))?;
+    let path = dir.join(WORKSPACE_FILE);
+    if !workspace["tabs"].is_array() {
+        return Err("无法保存格式异常的工作区".into());
+    }
+    let bytes = serde_json::to_vec(&workspace).map_err(|e| e.to_string())?;
+    let original = read_optional(&path)?;
+    if let Some(raw) = &original {
+        if *raw == bytes {
+            return Ok(());
+        }
+        parse_workspace(raw)?;
+    }
+    checked_write(&path, &bytes, original.as_deref())
+}
+
 const MAX_TODOS_ITEMS: usize = 5_000;
 static TODOS_IO_LOCK: Mutex<()> = Mutex::new(());
 
@@ -543,17 +622,7 @@ fn cap_todos_preserving_unfinished(items: &[TodoEntry], max_items: usize) -> Cow
     }
     let pending_count = items.iter().filter(|it| !it.completed).count();
     if pending_count >= max_items {
-        let kept: Vec<TodoEntry> = items
-            .iter()
-            .filter(|it| !it.completed)
-            .rev()
-            .take(max_items)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return Cow::Owned(kept);
+        return Cow::Owned(items.iter().filter(|it| !it.completed).cloned().collect());
     }
     let done_quota = max_items - pending_count;
     let mut done_indices: Vec<usize> = items
@@ -577,19 +646,17 @@ fn cap_todos_preserving_unfinished(items: &[TodoEntry], max_items: usize) -> Cow
     Cow::Owned(kept)
 }
 
-pub fn read_todos(data_dir: &Path) -> Result<Vec<TodoEntry>> {
+fn parse_todos(bytes: &[u8]) -> Result<Vec<TodoEntry>> {
+    serde_json::from_slice(bytes).map_err(|e| format!("待办记录无法解析，已保留原文件：{e}"))
+}
+
+pub fn read_todos(data_dir: &Path) -> Result<Option<Vec<TodoEntry>>> {
     let _guard = TODOS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = data_dir.join(TODOS_FILE_NAME);
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("读取待办记录失败：{e}"))?;
-    if raw.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let parsed: Vec<TodoEntry> =
-        serde_json::from_str(&raw).map_err(|e| format!("解析待办记录失败：{e}"))?;
-    Ok(parsed)
+    read_optional(&path)?
+        .as_deref()
+        .map(parse_todos)
+        .transpose()
 }
 
 pub fn write_todos(data_dir: &Path, items: &[TodoEntry]) -> Result<()> {
@@ -599,13 +666,16 @@ pub fn write_todos(data_dir: &Path, items: &[TodoEntry]) -> Result<()> {
     let json = serde_json::to_string_pretty(capped.as_ref())
         .map_err(|e| format!("序列化待办记录失败：{e}"))?;
     let target = data_dir.join(TODOS_FILE_NAME);
-    let tmp = data_dir.join("todos.json.tmp");
-    fs::write(&tmp, json.as_bytes()).map_err(|e| format!("写入待办临时文件失败：{e}"))?;
-    if fs::rename(&tmp, &target).is_err() {
-        fs::write(&target, json.as_bytes()).map_err(|e| format!("保存待办文件失败：{e}"))?;
-        let _ = fs::remove_file(&tmp);
+    let original = read_optional(&target)?;
+    if let Some(raw) = &original {
+        parse_todos(raw)?;
+        if raw == json.as_bytes() {
+            return Ok(());
+        }
+        let backup = data_dir.join("todos.json.bak");
+        checked_write(&backup, raw, read_optional(&backup)?.as_deref())?;
     }
-    Ok(())
+    checked_write(&target, json.as_bytes(), original.as_deref())
 }
 
 #[cfg(test)]
@@ -633,6 +703,8 @@ mod tests {
             "# 标题\n第二行\n",
             Some(&loaded.line_ending),
             Some(loaded.has_bom),
+            Some(&loaded.version),
+            &[],
         )
         .unwrap();
         assert!(st.exists);
@@ -716,7 +788,7 @@ mod tests {
     #[test]
     fn todos_roundtrip_persists_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_todos(dir.path()).unwrap().is_empty());
+        assert!(read_todos(dir.path()).unwrap().is_none());
 
         let sample = vec![
             TodoEntry {
@@ -741,7 +813,7 @@ mod tests {
             },
         ];
         write_todos(dir.path(), &sample).unwrap();
-        let loaded = read_todos(dir.path()).unwrap();
+        let loaded = read_todos(dir.path()).unwrap().unwrap();
         assert_eq!(loaded, sample);
     }
 

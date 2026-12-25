@@ -6,7 +6,7 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 
-export type NotifyKind = 'needs-input' | 'done'
+export type NotifyKind = 'error' | 'needs-input' | 'done'
 export interface PendingNotice {
   paneId: string
   kind: NotifyKind
@@ -25,6 +25,7 @@ const ENGINE_LABEL: Record<string, string> = {
 }
 
 export function attentionOf(p: TerminalPaneModel): NotifyKind | null {
+  if (p.attention === 'error') return 'error'
   if (p.attention === 'needs-input') return 'needs-input'
   if (p.attention === 'done' || p.unreadDone) return 'done'
   return null
@@ -76,9 +77,12 @@ export function reducePaneStatus(
     // 用户已在该终端输入：视为已处理当前提醒
     nextAttention = null
   } else if (signal === 'shell') {
-    // CLI 已退出并回到外层 Shell 提示符：复位运行态与过期的待确认，不触发「已完成」提醒
-    if (nextAttention === 'needs-input') {
-      nextAttention = null
+    nextAttention = null
+    settledDone = seq
+  } else if (signal === 'error') {
+    if (seq > 0 && settledDone < seq) {
+      settledDone = seq
+      nextAttention = isPaneBackground ? 'error' : null
     }
   } else if (nextStatus === 'exited') {
     nextAttention = null
@@ -107,9 +111,14 @@ export function reducePaneStatus(
 
   const nextUnread = nextAttention !== null
   const nextAgent =
-    detectedAgent && target.agentKind === 'shell' ? detectedAgent : target.agentKind
+    signal === 'shell'
+      ? 'shell'
+      : detectedAgent && target.agentKind === 'shell'
+        ? detectedAgent
+        : target.agentKind
 
   if (
+    signal !== 'shell' &&
     target.status === nextStatus &&
     target.unreadDone === nextUnread &&
     (target.attention ?? null) === nextAttention &&
@@ -123,6 +132,15 @@ export function reducePaneStatus(
 
   return {
     ...target,
+    ...(signal === 'shell'
+      ? {
+          launchKind: 'shell' as const,
+          boundSessionId: null,
+          boundProviderId: null,
+          boundSourcePath: null,
+          customTitle: target.boundSessionId ? null : target.customTitle
+        }
+      : {}),
     status: nextStatus,
     attention: nextAttention,
     unreadDone: nextUnread,
@@ -146,10 +164,10 @@ export function collectTurnNotices(
   notifiedKeys: Set<string>,
   initialized: boolean
 ): PendingNotice[] {
-  const liveIds = new Set(Object.keys(panes))
   for (const key of notifiedKeys) {
-    const sep = key.indexOf(':')
-    if (sep > 0 && !liveIds.has(key.slice(0, sep))) {
+    const [id, incarnation, seq] = key.split(':')
+    const live = panes[id]
+    if (!live || live.incarnation !== Number(incarnation) || live.turnSeq !== Number(seq)) {
       notifiedKeys.delete(key)
     }
   }
@@ -194,7 +212,8 @@ export function buildDesktopNotice(
   const entries = [...byPane.entries()]
   const needsInput = entries.filter(([, k]) => k === 'needs-input').map(([id]) => id)
   const done = entries.filter(([, k]) => k === 'done').map(([id]) => id)
-  const target = needsInput[0] ?? done[0]
+  const errors = entries.filter(([, k]) => k === 'error').map(([id]) => id)
+  const target = needsInput[0] ?? errors[0] ?? done[0]
   if (entries.length === 1) {
     const pane = panes[target]
     const engine = ENGINE_LABEL[pane.agentKind] ?? '终端'
@@ -203,13 +222,16 @@ export function buildDesktopNotice(
       title:
         byPane.get(target) === 'needs-input'
           ? `⏳ ${paneLabel(pane)} 等你确认`
-          : `✅ ${paneLabel(pane)} 已完成`,
+          : byPane.get(target) === 'error'
+            ? `❌ ${paneLabel(pane)} 执行失败`
+            : `✅ ${paneLabel(pane)} 已完成`,
       body: `${engine} · ${baseName(pane.cwd)}`
     }
   }
   const names = (ids: string[]) => ids.map((id) => paneLabel(panes[id])).join('、')
   const parts: string[] = []
   if (needsInput.length > 0) parts.push(`待确认：${names(needsInput)}`)
+  if (errors.length) parts.push(`失败：${names(errors)}`)
   if (done.length > 0) parts.push(`已完成：${names(done)}`)
   return {
     paneId: target,

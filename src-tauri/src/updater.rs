@@ -53,6 +53,7 @@ pub struct PreparedUpdateInfo {
 
 #[derive(Debug, Clone)]
 struct VerifiedUpdatePackage {
+    sha256: String,
     version: String,
     install_kind: UpdateInstallKind,
     file_path: PathBuf,
@@ -141,6 +142,23 @@ fn updates_temp_dir() -> PathBuf {
     env::temp_dir().join("session-manager").join("updates")
 }
 
+fn receipt(token: &str) -> PathBuf {
+    updates_temp_dir().join(format!("ready-{token}"))
+}
+
+pub fn signal_ready(version: &str) {
+    let Some(token) = env::args_os()
+        .filter_map(|arg| arg.into_string().ok())
+        .find_map(|arg| {
+            arg.strip_prefix("--sm-update=")
+                .and_then(|v| uuid::Uuid::parse_str(v).ok())
+        })
+    else {
+        return;
+    };
+    let _ =
+        crate::persistence::checked_write(&receipt(&token.to_string()), version.as_bytes(), None);
+}
 pub fn cleanup_old_updates() {
     let dir = updates_temp_dir();
     let Ok(entries) = fs::read_dir(&dir) else {
@@ -222,6 +240,7 @@ impl UpdateManager {
                         version: version.clone(),
                         install_kind,
                         file_path: final_path,
+                        sha256: expected_sha256.clone(),
                     });
                     return Ok(PreparedUpdateInfo {
                         version,
@@ -314,6 +333,7 @@ impl UpdateManager {
             version: version.clone(),
             install_kind,
             file_path: final_path,
+            sha256: expected_sha256.clone(),
         });
 
         Ok(PreparedUpdateInfo {
@@ -342,11 +362,14 @@ impl UpdateManager {
             return Err("更新安装包缓存已失效，请重新点击下载".into());
         }
 
+        if hash_file_sha256(&pkg.file_path)? != pkg.sha256 {
+            return Err("安装包已变化，请重新下载".into());
+        }
         match pkg.install_kind {
             UpdateInstallKind::MacosDmg => {
                 // 优先「退出 → 挂载 DMG → 覆盖 .app → 重启」全自动；开发态或无写权限时退回打开 DMG 手动拖拽
                 if let Some(app_bundle) = current_app_bundle().filter(|b| bundle_replaceable(b)) {
-                    spawn_macos_post_exit_replace(&pkg.file_path, &app_bundle)?;
+                    spawn_macos_post_exit_replace(&pkg.file_path, &app_bundle, &version)?;
                     return Ok(true);
                 }
                 Command::new("open")
@@ -362,7 +385,7 @@ impl UpdateManager {
             UpdateInstallKind::WindowsPortable => {
                 let current_exe =
                     env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
-                spawn_windows_post_exit_portable_replace(&pkg.file_path, &current_exe)?;
+                spawn_windows_post_exit_portable_replace(&pkg.file_path, &current_exe, &version)?;
                 Ok(true)
             }
             UpdateInstallKind::BrowserOnly => Err("当前平台请通过浏览器手动下载安装包".into()),
@@ -416,13 +439,20 @@ fn spawn_windows_post_exit_installer(_installer_path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn spawn_windows_post_exit_portable_replace(new_exe: &Path, dst_exe: &Path) -> Result<()> {
+fn spawn_windows_post_exit_portable_replace(
+    new_exe: &Path,
+    dst_exe: &Path,
+    version: &str,
+) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let pid = std::process::id().to_string();
-    // Use Copy-Item -Force + Remove-Item instead of Move-Item so cross-volume updates (e.g. %TEMP% on C: -> portable exe on D:) succeed reliably in PowerShell 5.1.
-    let script = "try { Wait-Process -Id ([int]$env:SM_OLD_PID) -Timeout 15 -ErrorAction SilentlyContinue } catch {}; $ok = $false; for ($i = 0; $i -lt 24; $i++) { try { Copy-Item -LiteralPath $env:SM_SRC -Destination $env:SM_DST -Force -ErrorAction Stop; $ok = $true; break } catch { Start-Sleep -Milliseconds 250 } }; if ($ok) { Remove-Item -LiteralPath $env:SM_SRC -Force -ErrorAction SilentlyContinue }; Start-Process -FilePath $env:SM_DST";
+    let script = include_str!("update-portable.ps1");
+    let token = uuid::Uuid::new_v4().to_string();
     Command::new("powershell.exe")
+        .env("SM_TOKEN", &token)
+        .env("SM_VERSION", version)
+        .env("SM_RECEIPT", receipt(&token))
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
@@ -441,7 +471,11 @@ fn spawn_windows_post_exit_portable_replace(new_exe: &Path, dst_exe: &Path) -> R
 }
 
 #[cfg(not(target_os = "windows"))]
-fn spawn_windows_post_exit_portable_replace(_new_exe: &Path, _dst_exe: &Path) -> Result<()> {
+fn spawn_windows_post_exit_portable_replace(
+    _new_exe: &Path,
+    _dst_exe: &Path,
+    _version: &str,
+) -> Result<()> {
     Err("仅支持 Windows 平台".into())
 }
 
@@ -476,41 +510,14 @@ fn bundle_replaceable(bundle: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn_macos_post_exit_replace(dmg: &Path, app_bundle: &Path) -> Result<()> {
+fn spawn_macos_post_exit_replace(dmg: &Path, app_bundle: &Path, version: &str) -> Result<()> {
     use std::process::Stdio;
-    // 等旧进程退出 → 静默挂载 DMG → 旧包改名备份 → ditto 拷入新包（失败则还原）→ 卸载 → 重启。
-    // 任何一步失败都退回打开 DMG，让用户手动拖拽，绝不留下半截安装。
-    let script = r#"
-i=0
-while kill -0 "$SM_OLD_PID" 2>/dev/null && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i+1)); done
-MNT=$(mktemp -d /tmp/sm-update.XXXXXX) || { open "$SM_DMG"; exit 1; }
-if ! hdiutil attach -nobrowse -noautoopen -quiet -mountpoint "$MNT" "$SM_DMG"; then
-  rmdir "$MNT"; open "$SM_DMG"; exit 1
-fi
-SRC=$(find "$MNT" -maxdepth 1 -name '*.app' -print | head -n 1)
-OK=0
-if [ -n "$SRC" ]; then
-  rm -rf "$SM_APP.sm-old"
-  if mv "$SM_APP" "$SM_APP.sm-old"; then
-    if ditto "$SRC" "$SM_APP"; then
-      OK=1
-      rm -rf "$SM_APP.sm-old"
-    else
-      rm -rf "$SM_APP"
-      mv "$SM_APP.sm-old" "$SM_APP"
-    fi
-  fi
-fi
-hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
-rmdir "$MNT" 2>/dev/null
-if [ "$OK" = 1 ]; then
-  xattr -dr com.apple.quarantine "$SM_APP" 2>/dev/null
-  open "$SM_APP"
-else
-  open "$SM_DMG"
-fi
-"#;
+    let script = include_str!("update-mac.sh");
+    let token = uuid::Uuid::new_v4().to_string();
     Command::new("/bin/sh")
+        .env("SM_TOKEN", &token)
+        .env("SM_VERSION", version)
+        .env("SM_RECEIPT", receipt(&token))
         .arg("-c")
         .arg(script)
         .env("SM_OLD_PID", std::process::id().to_string())
@@ -525,7 +532,7 @@ fi
 }
 
 #[cfg(not(target_os = "macos"))]
-fn spawn_macos_post_exit_replace(_dmg: &Path, _app_bundle: &Path) -> Result<()> {
+fn spawn_macos_post_exit_replace(_dmg: &Path, _app_bundle: &Path, _version: &str) -> Result<()> {
     Err("仅支持 macOS 平台".into())
 }
 

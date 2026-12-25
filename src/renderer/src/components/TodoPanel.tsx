@@ -24,6 +24,7 @@ import {
 import type { TodoItem } from '@shared/types'
 import { api, isTauriRuntime } from '../api'
 import { isImeComposing } from '../utils'
+import { useSnapshotWriter, type SnapshotFlusher } from './useSnapshotWriter'
 
 const TODOS_LOCAL_CACHE_KEY = 'sm-daily-todos-v1'
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
@@ -80,7 +81,6 @@ function carryoverBadgeLabel(createdDate: string, activeDate: string): string {
 }
 
 const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'] as const
-const MODULE_BOOT_TS = Date.now()
 
 interface CalendarCell {
   dateKey: string
@@ -167,7 +167,7 @@ function pendingOrderKey(it: TodoItem): number {
 }
 
 function completedOrderKey(it: TodoItem): number {
-  return it.completedAt ?? it.createdAt
+  return it.sortOrder ?? it.completedAt ?? it.createdAt
 }
 
 function loadCachedTodos(todayKey: string): TodoItem[] {
@@ -206,7 +206,7 @@ export const TodoPanel = memo(function TodoPanel({
   onSendToTerminal,
   onToast
 }: {
-  flushRef?: MutableRefObject<(() => void) | null>
+  flushRef?: MutableRefObject<SnapshotFlusher | null>
   hasActiveTerminal?: boolean
   onSendToTerminal?: (text: string) => void
   onToast?: (kind: 'success' | 'error' | 'info', text: string) => void
@@ -238,9 +238,10 @@ export const TodoPanel = memo(function TodoPanel({
   todayKeyRef.current = todayKey
   const selectedDateRef = useRef(selectedDate)
   selectedDateRef.current = selectedDate
-  const hydratedDiskRef = useRef(false)
-  const lastLocalSavedRef = useRef<TodoItem[] | null>(null)
-  const lastDiskSavedRef = useRef<TodoItem[] | null>(null)
+  const [ready, setReady] = useState(!isTauriRuntime())
+  const [readError, setReadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const savedItems = useRef<TodoItem[] | null>(null)
   const dateBtnRef = useRef<HTMLButtonElement | null>(null)
   const editInputRef = useRef<HTMLTextAreaElement | null>(null)
   const listScrollRef = useRef<HTMLDivElement | null>(null)
@@ -255,82 +256,52 @@ export const TodoPanel = memo(function TodoPanel({
     }
   }, [])
 
-  // 持久化到 localStorage（0ms）与后端 app_local_data_dir()/todos.json（原子写，引用级去重避免双写）
-  const persistNow = useCallback((snapshot?: TodoItem[]) => {
-    const target = snapshot ?? itemsRef.current
-    if (target !== lastLocalSavedRef.current) {
-      try {
-        localStorage.setItem(TODOS_LOCAL_CACHE_KEY, JSON.stringify(target))
-        lastLocalSavedRef.current = target
-      } catch {
-        // ignore storage quota errors
-      }
-    }
-    if (isTauriRuntime() && hydratedDiskRef.current && target !== lastDiskSavedRef.current) {
-      lastDiskSavedRef.current = target
-      void api.saveTodos(target).catch(() => {
-        if (lastDiskSavedRef.current === target) {
-          lastDiskSavedRef.current = null
-        }
-      })
-    }
-  }, [])
-
+  // 只有确实没有磁盘文件时才迁移缓存。成功读取的 [] 表示用户已清空列表。
   useEffect(() => {
-    if (!flushRef) return
-    flushRef.current = () => persistNow()
-    return () => {
-      if (flushRef.current) flushRef.current = null
-    }
-  }, [flushRef, persistNow])
-
-  // 启动时与磁盘 todos.json 合并对账（防止 WebView 缓存清理或便携版迁移丢失数据）并执行跨日顺延
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      hydratedDiskRef.current = true
-      return
-    }
+    if (!isTauriRuntime()) return
     let cancelled = false
+    setReadError(null)
     void api
       .loadTodos()
-      .then((diskItems) => {
+      .then((disk) => {
         if (cancelled) return
-        hydratedDiskRef.current = true
-        const validDisk = Array.isArray(diskItems)
-          ? diskItems.filter(isValidTodoItem).map(normalizeTodoItem)
-          : []
-        setItems((localCurr) => {
-          if (validDisk.length === 0 && localCurr.length === 0) return localCurr
-          // 磁盘 todos.json 为权威持久化源（防止已删除项被旧 WebView 缓存复活）；同时保留启动瞬态新加项及首次迁移缓存
-          const byId = new Map<string, TodoItem>()
-          if (validDisk.length > 0) {
-            for (const d of validDisk) byId.set(d.id, d)
-            for (const l of localCurr) {
-              if (l.createdAt >= MODULE_BOOT_TS) byId.set(l.id, l)
-            }
-          } else {
-            for (const l of localCurr) byId.set(l.id, l)
-          }
-          const merged = [...byId.values()].sort(
-            (a, b) => pendingOrderKey(a) - pendingOrderKey(b) || a.createdAt - b.createdAt
-          )
-          const rolled = rolloverUnfinishedTodos(merged, todayKeyRef.current)
-          persistNow(rolled.items)
-          return rolled.items
-        })
+        if (disk !== null && (!Array.isArray(disk) || !disk.every(isValidTodoItem))) {
+          throw new Error('待办记录格式异常')
+        }
+        const initial =
+          disk === null ? loadCachedTodos(todayKeyRef.current) : disk.map(normalizeTodoItem)
+        savedItems.current = disk === null && initial.length ? null : initial
+        setItems(rolloverUnfinishedTodos(initial, todayKeyRef.current).items)
+        setReady(true)
       })
-      .catch(() => {
-        hydratedDiskRef.current = true
+      .catch((err) => {
+        if (!cancelled) setReadError(String(err))
       })
     return () => {
       cancelled = true
     }
-  }, [persistNow])
+  }, [attempt])
+
+  const save = useCallback(async (value: TodoItem[]) => {
+    if (isTauriRuntime() && value !== savedItems.current) {
+      await api.saveTodos(value)
+      savedItems.current = value
+    }
+    try {
+      localStorage.setItem(TODOS_LOCAL_CACHE_KEY, JSON.stringify(value))
+    } catch (err) {
+      if (!isTauriRuntime()) throw err
+    }
+  }, [])
+  const { flush, pending, error: saveError } = useSnapshotWriter(ready ? items : null, save, 240)
 
   useEffect(() => {
-    const timer = setTimeout(() => persistNow(), 240)
-    return () => clearTimeout(timer)
-  }, [items, persistNow])
+    if (!flushRef) return
+    flushRef.current = { flush, pending }
+    return () => {
+      flushRef.current = null
+    }
+  }, [flushRef, flush, pending])
 
   // 跨零点自动切日与未完成顺延（应用彻夜不关也能在 00:00 自动把昨日未完成顺延到新今日）
   useEffect(() => {
@@ -342,7 +313,6 @@ export const TodoPanel = memo(function TodoPanel({
       setTodayKey(nowKey)
       setItems((prev) => {
         const rolled = rolloverUnfinishedTodos(prev, nowKey)
-        if (rolled.changed) persistNow(rolled.items)
         return rolled.items
       })
       setSelectedDate((currSel) => (currSel === prevToday ? nowKey : currSel))
@@ -358,7 +328,7 @@ export const TodoPanel = memo(function TodoPanel({
       window.removeEventListener('focus', checkRollover)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [persistNow])
+  }, [])
 
   useEffect(() => {
     if (editingId) {
@@ -419,10 +389,7 @@ export const TodoPanel = memo(function TodoPanel({
   const dayItemsRef = useRef(dayItems)
   dayItemsRef.current = dayItems
 
-  const completedCount = useMemo(
-    () => dayItems.filter((it) => it.completed).length,
-    [dayItems]
-  )
+  const completedCount = useMemo(() => dayItems.filter((it) => it.completed).length, [dayItems])
 
   // 各日期的历史完成与待办计数索引（供月历圆点标记与悬停提示）
   const dateStatsMap = useMemo(() => {
@@ -459,58 +426,50 @@ export const TodoPanel = memo(function TodoPanel({
         sortOrder: Math.max(now, maxOrder + 1000)
       }
       const next = [...prev, entry]
-      persistNow(next)
       return next
     })
     setSelectedDate(targetDate)
     setNewText('')
-  }, [newText, persistNow])
+  }, [newText])
 
-  const handleToggleComplete = useCallback(
-    (id: string) => {
-      const currToday = todayKeyRef.current
-      const now = Date.now()
-      setItems((prev) => {
-        const target = prev.find((it) => it.id === id)
-        if (!target) return prev
-        const nextCompleted = !target.completed
-        let nextCompletedAt: number | null = null
-        if (nextCompleted) {
-          let maxDone = now - 1000
-          for (const it of prev) {
-            if (it.completed && it.activeDate === target.activeDate) {
-              maxDone = Math.max(maxDone, completedOrderKey(it))
-            }
+  const handleToggleComplete = useCallback((id: string) => {
+    const currToday = todayKeyRef.current
+    const now = Date.now()
+    setItems((prev) => {
+      const target = prev.find((it) => it.id === id)
+      if (!target) return prev
+      const nextCompleted = !target.completed
+      let nextCompletedAt: number | null = null
+      if (nextCompleted) {
+        let maxDone = now - 1000
+        for (const it of prev) {
+          if (it.completed && it.activeDate === target.activeDate) {
+            maxDone = Math.max(maxDone, completedOrderKey(it))
           }
-          nextCompletedAt = Math.max(now, maxDone + 1000)
         }
-        const next = prev.map((it) => {
-          if (it.id !== id) return it
-          return {
-            ...it,
-            completed: nextCompleted,
-            completedAt: nextCompletedAt,
-            // 若在往日历史视图里把某条取消完成，自动顺延归入今日，避免遗留在历史日期不可见
-            activeDate: !nextCompleted && it.activeDate < currToday ? currToday : it.activeDate
-          }
-        })
-        persistNow(next)
-        return next
+        nextCompletedAt = Math.max(now, maxDone + 1000)
+      }
+      const next = prev.map((it) => {
+        if (it.id !== id) return it
+        return {
+          ...it,
+          completed: nextCompleted,
+          completedAt: nextCompleted ? now : null,
+          sortOrder: nextCompletedAt ?? now,
+          // 若在往日历史视图里把某条取消完成，自动顺延归入今日，避免遗留在历史日期不可见
+          activeDate: !nextCompleted && it.activeDate < currToday ? currToday : it.activeDate
+        }
       })
-    },
-    [persistNow]
-  )
+      return next
+    })
+  }, [])
 
-  const handleDeleteTodo = useCallback(
-    (id: string) => {
-      setItems((prev) => {
-        const next = prev.filter((it) => it.id !== id)
-        persistNow(next)
-        return next
-      })
-    },
-    [persistNow]
-  )
+  const handleDeleteTodo = useCallback((id: string) => {
+    setItems((prev) => {
+      const next = prev.filter((it) => it.id !== id)
+      return next
+    })
+  }, [])
 
   const commitInlineEdit = useCallback(() => {
     if (!editingId) return
@@ -520,10 +479,9 @@ export const TodoPanel = memo(function TodoPanel({
     if (!trimmed) return
     setItems((prev) => {
       const next = prev.map((it) => (it.id === targetId ? { ...it, text: trimmed } : it))
-      persistNow(next)
       return next
     })
-  }, [editingId, editingText, persistNow])
+  }, [editingId, editingText])
 
   const toggleDateMenu = useCallback(() => {
     setTodoCtxMenu(null)
@@ -624,9 +582,7 @@ export const TodoPanel = memo(function TodoPanel({
         reordered.splice(targetIdx, 0, moved)
 
         const baseKey = Math.min(
-          ...reordered.map((it) =>
-            sourceCompleted ? completedOrderKey(it) : pendingOrderKey(it)
-          )
+          ...reordered.map((it) => (sourceCompleted ? completedOrderKey(it) : pendingOrderKey(it)))
         )
         const nextOrderById = new Map<string, number>()
         reordered.forEach((it, idx) => {
@@ -646,9 +602,7 @@ export const TodoPanel = memo(function TodoPanel({
             if (it.activeDate !== targetDate || it.completed !== sourceCompleted) return it
             const assigned = nextOrderById.get(it.id)
             if (assigned === undefined) return it
-            return sourceCompleted
-              ? { ...it, completedAt: assigned }
-              : { ...it, sortOrder: assigned }
+            return { ...it, sortOrder: assigned }
           })
         )
       }
@@ -747,7 +701,6 @@ export const TodoPanel = memo(function TodoPanel({
         cleanup()
         if (wasDragging) {
           suppressRowClickUntilRef.current = Date.now() + 240
-          persistNow()
         }
       }
 
@@ -775,14 +728,49 @@ export const TodoPanel = memo(function TodoPanel({
       window.addEventListener('blur', onCancel)
       window.addEventListener('keydown', onKeyDown, true)
     },
-    [editingId, persistNow]
+    [editingId]
   )
+
+  if (!ready) {
+    return (
+      <section data-sm-todo-zone="" className="h-full overflow-auto p-3 text-xs">
+        {!readError ? (
+          '正在读取待办…'
+        ) : (
+          <>
+            <p role="alert" className="break-words">
+              待办读取失败，已暂停保存。{readError}
+            </p>
+            <button className="mt-2 underline" onClick={() => setAttempt((n) => n + 1)}>
+              重试读取待办
+            </button>
+            {items.length > 0 && (
+              <>
+                <p className="mt-3">上次缓存（只读）</p>
+                <pre className="mt-1 whitespace-pre-wrap break-words select-text">
+                  {items.map((it) => (it.completed ? '✓ ' : '□ ') + it.text).join('\n')}
+                </pre>
+              </>
+            )}
+          </>
+        )}
+      </section>
+    )
+  }
 
   return (
     <section
       data-sm-todo-zone=""
       className="flex h-full min-h-0 flex-col bg-[var(--sm-surface)] select-none"
     >
+      {saveError && (
+        <div role="alert" className="shrink-0 break-words bg-red-500/10 px-3 py-2 text-xs">
+          待办暂未保存。{saveError}
+          <button className="ml-2 underline" onClick={() => void flush().catch(() => {})}>
+            重试
+          </button>
+        </div>
+      )}
       {/* 1. 紧凑日期顶栏：按日期分界，支持前后翻日或一键切回今日 */}
       <div className="flex h-[32px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-2">
         <div className="flex min-w-0 items-center gap-0.5">
@@ -834,6 +822,19 @@ export const TodoPanel = memo(function TodoPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
+          <button
+            type="button"
+            title="复制全部待办为 JSON。保留全部未完成项，已完成项按总数 5,000 条上限保留"
+            className="rounded p-1 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)]"
+            onClick={() =>
+              void api
+                .copyText(JSON.stringify(items, null, 2))
+                .then(() => onToast?.('info', '已复制全部待办记录'))
+                .catch((e) => onToast?.('error', String(e)))
+            }
+          >
+            <Copy className="h-3 w-3" />
+          </button>
           {dayItems.length > 0 && (
             <span className="font-mono text-[10.5px] tabular-nums text-[var(--sm-muted)]">
               {completedCount}/{dayItems.length}
@@ -845,7 +846,10 @@ export const TodoPanel = memo(function TodoPanel({
       {/* 2. 今日快速添加输入框（回车直接入列并保持焦点连续添加，长文本自动换行增高） */}
       {isToday ? (
         <div className="flex shrink-0 items-start gap-2 border-b border-[var(--sm-border)] px-3 py-1.5">
-          <Plus className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]" strokeWidth={1.9} />
+          <Plus
+            className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]"
+            strokeWidth={1.9}
+          />
           <div className="grid max-h-[96px] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-y-auto">
             <div
               aria-hidden="true"
@@ -1065,10 +1069,8 @@ export const TodoPanel = memo(function TodoPanel({
                 ? year >= todayYm.year
                 : yearPageEnd >= todayYm.year
 
-          const prevTitle =
-            mode === 'day' ? '上个月' : mode === 'month' ? '上一年' : '前 12 年'
-          const nextTitle =
-            mode === 'day' ? '下个月' : mode === 'month' ? '下一年' : '后 12 年'
+          const prevTitle = mode === 'day' ? '上个月' : mode === 'month' ? '上一年' : '前 12 年'
+          const nextTitle = mode === 'day' ? '下个月' : mode === 'month' ? '下一年' : '后 12 年'
 
           const handleStepPrev = () => {
             setDateMenuPos((prev) => {

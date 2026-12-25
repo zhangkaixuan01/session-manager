@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { sessionKey } from '../utils'
+import {
+  lazy,
+  Suspense,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { createPortal } from 'react-dom'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
@@ -25,7 +36,10 @@ import {
   resolvePaneMoveZone
 } from './splitTree'
 import { LaunchpadView } from './LaunchpadView'
-import { TerminalPaneCard, type PaneRect } from './TerminalPaneCard'
+import type { PaneRect } from './TerminalPaneCard'
+const TerminalPaneCard = lazy(() =>
+  import('./TerminalPaneCard').then((m) => ({ default: m.TerminalPaneCard }))
+)
 
 /** 清晰高辨识度的项目组边框色盘（亮/暗色独立校准对比度，既一眼区分项目组又不显廉价荧光） */
 const PROJECT_GROUP_PALETTE = [
@@ -109,6 +123,7 @@ export const TerminalStage = memo(function TerminalStage({
   hoveredDropTarget,
   attentionNeedsInputCount,
   attentionDoneCount,
+  attentionErrorCount,
   onPickDirectory,
   onSelectRecentDir,
   onLaunchFromEmpty,
@@ -152,6 +167,7 @@ export const TerminalStage = memo(function TerminalStage({
   hoveredDropTarget: HoveredPaneDropTarget | null
   attentionNeedsInputCount: number
   attentionDoneCount: number
+  attentionErrorCount: number
   onPickDirectory: () => void
   onSelectRecentDir: (dir: string) => void
   onLaunchFromEmpty: (kind: PtyLaunchKind, worktreeName?: string) => void
@@ -179,13 +195,17 @@ export const TerminalStage = memo(function TerminalStage({
   onSessionAutoDetected: (
     paneId: string,
     detected: {
+      incarnation: number
       providerId: ProviderId
       sessionId: string
       sourcePath: string
       title: string | null
     }
   ) => void
-  onSpawnMeta: (paneId: string, meta: { cwd: string; shellLabel: string; cwdFallback: boolean }) => void
+  onSpawnMeta: (
+    paneId: string,
+    meta: { cwd: string; shellLabel: string; cwdFallback: boolean }
+  ) => void
   onStatusChange: (
     paneId: string,
     status: PaneRuntimeStatus,
@@ -278,7 +298,11 @@ export const TerminalStage = memo(function TerminalStage({
   const allClaimedSessionIds = useMemo(
     () =>
       paneList
-        .map((p) => p.boundSessionId)
+        .map((p) =>
+          p.boundSessionId && p.boundProviderId && p.status !== 'exited'
+            ? sessionKey({ providerId: p.boundProviderId, sessionId: p.boundSessionId })
+            : null
+        )
         .filter((id): id is string => typeof id === 'string' && id.length > 0),
     [paneList]
   )
@@ -289,7 +313,9 @@ export const TerminalStage = memo(function TerminalStage({
     const stageBox = stage.getBoundingClientRect()
     const nextW = Math.round(stageBox.width)
     const nextH = Math.round(stageBox.height)
-    setStageSize((prev) => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }))
+    setStageSize((prev) =>
+      prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }
+    )
 
     const next: Record<string, PaneRect> = {}
     for (const [paneId, el] of slotElsRef.current.entries()) {
@@ -423,7 +449,12 @@ export const TerminalStage = memo(function TerminalStage({
         const relY = cy - stageBox.top
         const currentRects = latestDropState.current.rects
         for (const [id, r] of Object.entries(currentRects)) {
-          if (relX >= r.left && relX <= r.left + r.width && relY >= r.top && relY <= r.top + r.height) {
+          if (
+            relX >= r.left &&
+            relX <= r.left + r.width &&
+            relY >= r.top &&
+            relY <= r.top + r.height
+          ) {
             if (id === sourcePaneId) return null
             const zone = resolvePaneMoveZone(
               {
@@ -542,7 +573,12 @@ export const TerminalStage = memo(function TerminalStage({
       const relX = clientX - stageBox.left
       const relY = clientY - stageBox.top
       for (const [id, r] of Object.entries(currentRects)) {
-        if (relX >= r.left && relX <= r.left + r.width && relY >= r.top && relY <= r.top + r.height) {
+        if (
+          relX >= r.left &&
+          relX <= r.left + r.width &&
+          relY >= r.top &&
+          relY <= r.top + r.height
+        ) {
           return id
         }
       }
@@ -610,7 +646,8 @@ export const TerminalStage = memo(function TerminalStage({
           {sessionDrag && hoveredDropTarget && hoveredDropTarget.paneId === null && (
             <div className="pointer-events-none absolute inset-4 rounded-2xl border-2 border-dashed border-sky-400/80 bg-sky-500/15 flex items-center justify-center">
               <span className="rounded-lg bg-[#12161f]/90 px-4 py-2 text-xs font-medium text-sky-200 shadow-lg">
-                松手在此开启「{sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 8)}」
+                松手在此开启「
+                {sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 8)}」
               </span>
             </div>
           )}
@@ -630,9 +667,7 @@ export const TerminalStage = memo(function TerminalStage({
           {paneList.map((pane) => {
             const isZoomed = zoomedPaneId === pane.id
             const visible = zoomedPaneId === null || isZoomed
-            const effectiveRect: PaneRect | null = isZoomed
-              ? zoomedRect
-              : (rects[pane.id] ?? null)
+            const effectiveRect: PaneRect | null = isZoomed ? zoomedRect : (rects[pane.id] ?? null)
             const isPaneDropHere = Boolean(paneDragSource && paneDropTarget?.paneId === pane.id)
             const dropZone =
               sessionDrag && hoveredDropTarget?.paneId === pane.id
@@ -643,48 +678,50 @@ export const TerminalStage = memo(function TerminalStage({
             const dropIsSwap = isPaneDropHere && paneDropTarget?.zone === 'center'
 
             return (
-              <TerminalPaneCard
-                key={pane.id}
-                pane={pane}
-                rect={effectiveRect}
-                visible={visible}
-                isFocused={activePaneId === pane.id}
-                isZoomed={isZoomed}
-                canZoom={paneList.length > 1}
-                hasScatteredProjects={hasScatteredProjects}
-                isFlashing={flashingPaneId === pane.id}
-                focusSeq={focusPulse?.paneId === pane.id ? focusPulse.seq : null}
-                fontSize={pane.fontSize ?? 13.5}
-                useDarkSurface={useDarkSurface}
-                isMac={isMac}
-                externalDropActive={externalDropPaneId === pane.id}
-                sessionDropZone={dropZone}
-                dropIsSwap={dropIsSwap}
-                isDraggingSelf={paneDragSource?.paneId === pane.id}
-                allClaimedSessionIds={allClaimedSessionIds}
-                availability={availability}
-                onFocus={onFocusPane}
-                onStartHeaderDrag={handleStartPaneHeaderDrag}
-                onFocusDirection={onFocusDirection}
-                onJumpAttention={onJumpAttention}
-                onAdjustFontSize={onAdjustFontSize}
-                onRestartPane={onRestartPane}
-                onCwdChanged={onCwdChanged}
-                onSplit={onSplitPane}
-                onToggleZoom={onToggleZoom}
-                onEqualize={onEqualize}
-                onGroupByProject={onGroupByProject}
-                onCloseConfirmed={onClosePane}
-                onRenamePane={onRenamePane}
-                onConvertCrossEngine={onConvertCrossEngine}
-                onSessionAutoDetected={onSessionAutoDetected}
-                onSpawnMeta={onSpawnMeta}
-                onStatusChange={onStatusChange}
-                onOpenQuickPalette={onOpenQuickPalette}
-                onToggleSidebar={onToggleSidebar}
-                onOpenDocPath={onOpenDocPath}
-                onToast={onToast}
-              />
+              <Suspense key={pane.id} fallback={null}>
+                <TerminalPaneCard
+                  key={pane.id}
+                  pane={pane}
+                  rect={effectiveRect}
+                  visible={visible}
+                  isFocused={activePaneId === pane.id}
+                  isZoomed={isZoomed}
+                  canZoom={paneList.length > 1}
+                  hasScatteredProjects={hasScatteredProjects}
+                  isFlashing={flashingPaneId === pane.id}
+                  focusSeq={focusPulse?.paneId === pane.id ? focusPulse.seq : null}
+                  fontSize={pane.fontSize ?? 13.5}
+                  useDarkSurface={useDarkSurface}
+                  isMac={isMac}
+                  externalDropActive={externalDropPaneId === pane.id}
+                  sessionDropZone={dropZone}
+                  dropIsSwap={dropIsSwap}
+                  isDraggingSelf={paneDragSource?.paneId === pane.id}
+                  allClaimedSessionIds={allClaimedSessionIds}
+                  availability={availability}
+                  onFocus={onFocusPane}
+                  onStartHeaderDrag={handleStartPaneHeaderDrag}
+                  onFocusDirection={onFocusDirection}
+                  onJumpAttention={onJumpAttention}
+                  onAdjustFontSize={onAdjustFontSize}
+                  onRestartPane={onRestartPane}
+                  onCwdChanged={onCwdChanged}
+                  onSplit={onSplitPane}
+                  onToggleZoom={onToggleZoom}
+                  onEqualize={onEqualize}
+                  onGroupByProject={onGroupByProject}
+                  onCloseConfirmed={onClosePane}
+                  onRenamePane={onRenamePane}
+                  onConvertCrossEngine={onConvertCrossEngine}
+                  onSessionAutoDetected={onSessionAutoDetected}
+                  onSpawnMeta={onSpawnMeta}
+                  onStatusChange={onStatusChange}
+                  onOpenQuickPalette={onOpenQuickPalette}
+                  onToggleSidebar={onToggleSidebar}
+                  onOpenDocPath={onOpenDocPath}
+                  onToast={onToast}
+                />
+              </Suspense>
             )
           })}
 
@@ -715,32 +752,39 @@ export const TerminalStage = memo(function TerminalStage({
           })}
 
           {/* 4. 多开并发「注意力雷达」悬浮跳转胶囊：仅当存在后台待确认或未读完成窗格时浮现，平时 0 占用 */}
-          {(attentionNeedsInputCount > 0 || attentionDoneCount > 0) && paneList.length > 1 && (
-            <button
-              type="button"
-              onClick={onJumpAttention}
-              title={`一键跳转到待处理终端 (${isMac ? '⌘⇧U / ⌥U' : 'Alt+U'})`}
-              className={`absolute right-3 bottom-3 z-30 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 ${
-                attentionNeedsInputCount > 0
-                  ? 'border-amber-500/45 bg-[var(--sm-surface-elevated)]/95 text-amber-600 dark:text-amber-300'
-                  : 'border-emerald-500/35 bg-[var(--sm-surface-elevated)]/95 text-emerald-600 dark:text-emerald-300'
-              }`}
-            >
-              {attentionNeedsInputCount > 0 ? (
-                <Bell className="h-3.5 w-3.5 animate-pulse" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {attentionNeedsInputCount > 0 && `${attentionNeedsInputCount} 待确认`}
-                {attentionNeedsInputCount > 0 && attentionDoneCount > 0 && ' · '}
-                {attentionDoneCount > 0 && `${attentionDoneCount} 已完成`}
-              </span>
-              <span className="rounded bg-[var(--sm-inset)] px-1.5 py-px font-mono text-[10px] text-[var(--sm-muted)]">
-                {isMac ? '⌥U' : 'Alt+U'}
-              </span>
-            </button>
-          )}
+          {(attentionNeedsInputCount > 0 || attentionDoneCount > 0 || attentionErrorCount > 0) &&
+            paneList.length > 1 && (
+              <button
+                type="button"
+                onClick={onJumpAttention}
+                title={`一键跳转到待处理终端 (${isMac ? '⌘⇧U / ⌥U' : 'Alt+U'})`}
+                className={`absolute right-3 bottom-3 z-30 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 ${
+                  attentionErrorCount > 0
+                    ? 'border-red-500/45 bg-[var(--sm-surface-elevated)] text-red-500'
+                    : attentionNeedsInputCount > 0
+                      ? 'border-amber-500/45 bg-[var(--sm-surface-elevated)]/95 text-amber-600 dark:text-amber-300'
+                      : 'border-emerald-500/35 bg-[var(--sm-surface-elevated)]/95 text-emerald-600 dark:text-emerald-300'
+                }`}
+              >
+                {attentionNeedsInputCount > 0 || attentionErrorCount > 0 ? (
+                  <Bell className="h-3.5 w-3.5 animate-pulse" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {[
+                    attentionNeedsInputCount && `${attentionNeedsInputCount} 待确认`,
+                    attentionErrorCount && `${attentionErrorCount} 失败`,
+                    attentionDoneCount && `${attentionDoneCount} 已完成`
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <span className="rounded bg-[var(--sm-inset)] px-1.5 py-px font-mono text-[10px] text-[var(--sm-muted)]">
+                  {isMac ? '⌥U' : 'Alt+U'}
+                </span>
+              </button>
+            )}
 
           {/* 5. 窗格拖拽互换/重排时的跟随胶囊（Portal + GPU translate3d 直驱） */}
           {paneDragSource &&

@@ -47,7 +47,7 @@ export function UpdateDialog({
   onClose: () => void
   onSkipVersion?: (version: string) => void
   onOpenReleasePage: (url: string) => void
-  onSetForceExit: (allow: boolean) => void
+  onSetForceExit: (allow: boolean) => Promise<void>
 }) {
   const targetVersion = result.latestVersion ?? ''
   const installKind = result.installKind ?? 'windows-installer'
@@ -68,15 +68,15 @@ export function UpdateDialog({
     async (ver: string) => {
       setPhase('applying')
       // 三种安装类型都会退出当前进程完成替换并自动重启；macOS 无写权限时后端退回打开 DMG
-      onSetForceExit(true)
       try {
+        await onSetForceExit(true)
         const res = await api.applyUpdate(ver)
         if (!res.exiting) {
-          onSetForceExit(false)
+          await onSetForceExit(false)
           setPhase('dmg-opened')
         }
       } catch (err) {
-        onSetForceExit(false)
+        await onSetForceExit(false)
         setPhase('error')
         setErrorMsg(err instanceof Error ? err.message : String(err))
       }
@@ -115,7 +115,8 @@ export function UpdateDialog({
           return
         }
       } catch {
-        // proceed if inspection fails
+        setPhase('confirm-busy')
+        return
       }
 
       await executeApply(info.version)
@@ -191,10 +192,10 @@ export function UpdateDialog({
           <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>安装包已下载并通过 SHA-256 校验，检测到仍有运行中的终端命令</span>
+              <span>安装包已校验。仍有终端任务在运行或无法确认运行状态。</span>
             </div>
             <p className="leading-relaxed text-[var(--sm-fg-subtle)]">
-              立即重启更新将结束当前运行的子进程；您的分屏布局、目录及已绑定的 Claude / Codex /
+              立即重启更新将结束当前运行的子进程。您的分屏布局、目录及已绑定的 Claude / Codex /
               Gemini 会话快照将自动保存并在新版打开后继续恢复。
             </p>
           </div>
@@ -205,7 +206,9 @@ export function UpdateDialog({
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="leading-relaxed">
-              <div className="font-semibold">当前安装位置无法自动覆盖，已在 Finder 中打开新版本 DMG</div>
+              <div className="font-semibold">
+                当前安装位置无法自动覆盖，已在 Finder 中打开新版本 DMG
+              </div>
               <div className="mt-0.5 opacity-90">
                 请将新版 Session Manager 拖入「应用程序 (Applications)」覆盖后重新打开即可。
               </div>
@@ -217,7 +220,9 @@ export function UpdateDialog({
         {phase === 'error' && errorMsg && (
           <div className="space-y-1.5 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-300">
             <div className="font-medium">内置下载遇到问题：{errorMsg}</div>
-            <div className="opacity-85">您可以点击下方「重试」或直接通过系统浏览器前往发布页下载。</div>
+            <div className="opacity-85">
+              您可以点击下方「重试」或直接通过系统浏览器前往发布页下载。
+            </div>
           </div>
         )}
 
@@ -225,7 +230,8 @@ export function UpdateDialog({
           <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--sm-muted)]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
             <span>
-              下载并校验官方 <code className="font-mono">SHA256SUMS.txt</code> 后自动安装、重启，当前分屏与会话重启后自动恢复
+              下载并校验官方 <code className="font-mono">SHA256SUMS.txt</code>{' '}
+              后自动安装、重启，当前分屏与会话重启后自动恢复
             </span>
           </div>
         )}

@@ -24,85 +24,27 @@ import {
   Terminal,
   X
 } from 'lucide-react'
-import type { DocOpenRequest, ProjectDocEntry } from '@shared/types'
+import type { DocOpenRequest, DocWorkspace, ProjectDocEntry } from '@shared/types'
 import { api, isTauriRuntime } from '../api'
 import { baseName, isImeComposing } from '../utils'
 import { TodoPanel } from './TodoPanel'
+import {
+  applyDiskRead,
+  isTabDirty,
+  loadWorkspace,
+  makeUntitledTab,
+  normalizeDocId,
+  restoreTabs,
+  saveWorkspace,
+  type DocTab
+} from './docWorkspace'
+import { useSnapshotWriter, type SnapshotFlusher } from './useSnapshotWriter'
 
-const DOC_WORKSPACE_KEY = 'sm-doc-workspace-v1'
-const LEGACY_SCRATCH_KEY = 'sm-doc-scratch-v1'
 const DEFAULT_WIDTH = 440
 const MIN_WIDTH = 310
 const DEFAULT_FONT_SIZE = 13
 const DEFAULT_DOC_SPLIT_RATIO = 0.5
-const MAX_PERSISTED_DRAFT_CHARS = 262_144
 const MAX_RECENT_FILES = 12
-
-interface DocTab {
-  /** 逻辑唯一标识（文件路径归一化 ID 或 untitled 临时 ID） */
-  id: string
-  /** 恒定不变的 React DOM key：即使 untitled 按 Ctrl+S 保存落盘重命名也不会卸载 textarea，100% 保留原生 Ctrl+Z 撤销栈 */
-  domKey: string
-  /** null 表示双击新建、尚未保存到磁盘的 untitled 临时文件 */
-  path: string | null
-  title: string
-  savedContent: string
-  draftContent: string
-  mtimeMs: number | null
-  lineEnding: string
-  hasBom: boolean
-  readOnly: boolean
-  readOnlyReason: string | null
-  externalChanged: boolean
-  missingOnDisk: boolean
-  loading?: boolean
-}
-
-interface PersistedDocTab {
-  id: string
-  path: string | null
-  unsavedDraft?: string | null
-}
-
-interface PersistedDocWorkspace {
-  width?: number
-  fontSize?: number
-  docSplitRatio?: number
-  activeTabId?: string
-  tabs?: Array<Partial<PersistedDocTab> & { kind?: string }>
-  recentPaths?: string[]
-}
-
-function normalizeDocId(filePath: string, isMac: boolean): string {
-  const cleaned = filePath.trim().replace(/[\\/]+$/, '')
-  return isMac ? cleaned : cleaned.replace(/\//g, '\\').toLowerCase()
-}
-
-let tabDomSeq = 0
-function mintDomKey(): string {
-  tabDomSeq += 1
-  return `doc-dom-${Date.now()}-${tabDomSeq}`
-}
-
-let untitledSeq = 0
-function makeUntitledTab(draftContent = '', fixedId?: string): DocTab {
-  untitledSeq += 1
-  return {
-    id: fixedId ?? `untitled-${Date.now()}-${untitledSeq}`,
-    domKey: mintDomKey(),
-    path: null,
-    title: 'untitled',
-    savedContent: '',
-    draftContent,
-    mtimeMs: null,
-    lineEnding: 'lf',
-    hasBom: false,
-    readOnly: false,
-    readOnlyReason: null,
-    externalChanged: false,
-    missingOnDisk: false
-  }
-}
 
 function suggestUntitledFileName(content: string): string {
   const firstLine = content
@@ -118,18 +60,6 @@ function suggestUntitledFileName(content: string): string {
     .replace(/^[.-]+|[.-]+$/g, '')
   if (!cleaned) return 'untitled.md'
   return /\.[a-z0-9]{1,8}$/i.test(cleaned) ? cleaned : `${cleaned}.md`
-}
-
-function loadPersistedWorkspace(): PersistedDocWorkspace {
-  try {
-    localStorage.removeItem(LEGACY_SCRATCH_KEY)
-    const raw = localStorage.getItem(DOC_WORKSPACE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as PersistedDocWorkspace
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
 }
 
 function clampMenuCoords(
@@ -178,7 +108,58 @@ function replaceTextareaRangeUndoable(
   ta.setSelectionRange(nextSelStart, nextSelEnd)
 }
 
-export const DocDrawer = memo(function DocDrawer({
+interface DrawerProps {
+  visible: boolean
+  activeCwd: string
+  hasActiveTerminal: boolean
+  isMac: boolean
+  externalOpenRequest?: DocOpenRequest | null
+  flushRef?: MutableRefObject<(() => Promise<void>) | null>
+  onClose: () => void
+  onInsertPathToTerminal: (text: string, rawText?: boolean) => void
+  onDirtyCountChange: (count: number) => void
+  onToast: (kind: 'success' | 'error' | 'info', text: string) => void
+}
+
+export const DocDrawer = memo(function DocDrawer(props: DrawerProps) {
+  const [workspace, setWorkspace] = useState<DocWorkspace | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let cancelled = false
+    setError(null)
+    void loadWorkspace()
+      .then((data) => {
+        if (!cancelled) setWorkspace(data)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [attempt])
+
+  if (workspace) return <WorkspaceEditor {...props} initialPersisted={workspace} />
+  if (!props.visible) return null
+  return (
+    <aside className="w-80 shrink-0 border-r border-[var(--sm-border)] p-4 text-xs">
+      {error ? (
+        <div role="alert">
+          <p className="break-words">无法恢复草稿，已暂停写入。{error}</p>
+          <button className="mt-2 underline" onClick={() => setAttempt((n) => n + 1)}>
+            重新读取
+          </button>
+        </div>
+      ) : (
+        '正在读取草稿…'
+      )}
+    </aside>
+  )
+})
+
+function WorkspaceEditor({
+  initialPersisted,
   visible,
   activeCwd,
   hasActiveTerminal,
@@ -189,20 +170,7 @@ export const DocDrawer = memo(function DocDrawer({
   onInsertPathToTerminal,
   onDirtyCountChange,
   onToast
-}: {
-  visible: boolean
-  activeCwd: string
-  hasActiveTerminal: boolean
-  isMac: boolean
-  externalOpenRequest?: DocOpenRequest | null
-  flushRef?: MutableRefObject<(() => void) | null>
-  onClose: () => void
-  onInsertPathToTerminal: (text: string, rawText?: boolean) => void
-  onDirtyCountChange: (count: number) => void
-  onToast: (kind: 'success' | 'error' | 'info', text: string) => void
-}) {
-  const initialPersisted = useMemo(() => loadPersistedWorkspace(), [])
-
+}: DrawerProps & { initialPersisted: DocWorkspace }) {
   const [width, setWidth] = useState<number>(() => {
     const w = initialPersisted.width
     return typeof w === 'number' && w >= MIN_WIDTH && w <= 960 ? w : DEFAULT_WIDTH
@@ -223,47 +191,7 @@ export const DocDrawer = memo(function DocDrawer({
           .slice(0, MAX_RECENT_FILES)
       : []
   )
-  const [tabs, setTabs] = useState<DocTab[]>(() => {
-    const savedTabs = Array.isArray(initialPersisted.tabs) ? initialPersisted.tabs : []
-    const hydrated: DocTab[] = []
-    for (const item of savedTabs) {
-      if (item.kind === 'scratch' || item.id === '__scratch__') continue
-      if (typeof item.path === 'string' && item.path.trim()) {
-        const p = item.path.trim()
-        const id = normalizeDocId(p, isMac)
-        if (hydrated.some((t) => t.id === id)) continue
-        const draft = typeof item.unsavedDraft === 'string' ? item.unsavedDraft : ''
-        hydrated.push({
-          id,
-          domKey: mintDomKey(),
-          path: p,
-          title: baseName(p),
-          savedContent: draft,
-          draftContent: draft,
-          mtimeMs: null,
-          lineEnding: 'lf',
-          hasBom: false,
-          readOnly: false,
-          readOnlyReason: null,
-          externalChanged: false,
-          missingOnDisk: false,
-          loading: true
-        })
-      } else if (
-        item.path === null &&
-        typeof item.unsavedDraft === 'string' &&
-        item.unsavedDraft.length > 0
-      ) {
-        hydrated.push(
-          makeUntitledTab(
-            item.unsavedDraft,
-            typeof item.id === 'string' && item.id.startsWith('untitled-') ? item.id : undefined
-          )
-        )
-      }
-    }
-    return hydrated
-  })
+  const [tabs, setTabs] = useState(() => restoreTabs(initialPersisted, isMac))
   const [activeTabId, setActiveTabId] = useState<string>(() => {
     const target = initialPersisted.activeTabId
     if (target && tabs.some((t) => t.id === target)) return target
@@ -290,7 +218,7 @@ export const DocDrawer = memo(function DocDrawer({
 
   const drawerRef = useRef<HTMLElement | null>(null)
   const docZoneRef = useRef<HTMLDivElement | null>(null)
-  const todoFlushRef = useRef<(() => void) | null>(null)
+  const todoFlushRef = useRef<SnapshotFlusher | null>(null)
   const tabBarRef = useRef<HTMLDivElement | null>(null)
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   const tabGhostRef = useRef<HTMLDivElement | null>(null)
@@ -307,6 +235,9 @@ export const DocDrawer = memo(function DocDrawer({
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const pointerInsideRef = useRef(false)
   const savingIdsRef = useRef<Set<string>>(new Set())
+  const savingPathsRef = useRef(new Set<string>())
+  const readRequests = useRef(new Map<string, symbol>())
+  const [overwrite, setOverwrite] = useState<{ tab: DocTab; version: string } | null>(null)
   const handledOpenSeqRef = useRef<number>(0)
 
   const tabsRef = useRef(tabs)
@@ -351,10 +282,6 @@ export const DocDrawer = memo(function DocDrawer({
       }
     })
   }, [])
-
-  // 空的 untitled 不算脏改（可直接点 × 秒关）；一旦输入内容或修改了磁盘文件则亮起未保存圆点
-  const isTabDirty = (t: DocTab) =>
-    !t.loading && (t.path === null ? t.draftContent.length > 0 : t.draftContent !== t.savedContent)
 
   const dirtyCount = useMemo(() => tabs.filter(isTabDirty).length, [tabs])
   useEffect(() => {
@@ -437,9 +364,7 @@ export const DocDrawer = memo(function DocDrawer({
         if (otherBoxes.length === 0) return
 
         // 优先匹配指针当前所在标签行；跨行时匹配垂直距离最近的行
-        let rowMatches = otherBoxes.filter(
-          ({ box }) => cy >= box.top - 4 && cy <= box.bottom + 4
-        )
+        let rowMatches = otherBoxes.filter(({ box }) => cy >= box.top - 4 && cy <= box.bottom + 4)
         if (rowMatches.length === 0) {
           let bestDist = Infinity
           let nearestRowMid = 0
@@ -489,11 +414,7 @@ export const DocDrawer = memo(function DocDrawer({
           const anchorIdx = without.findIndex((t) => t.domKey === anchorDomKey)
           if (anchorIdx === -1) return prev
           const insertIdx = placeAfter ? anchorIdx + 1 : anchorIdx
-          const next = [
-            ...without.slice(0, insertIdx),
-            dragged,
-            ...without.slice(insertIdx)
-          ]
+          const next = [...without.slice(0, insertIdx), dragged, ...without.slice(insertIdx)]
           if (next.every((t, i) => t.domKey === prev[i]?.domKey)) return prev
           return next
         })
@@ -568,7 +489,11 @@ export const DocDrawer = memo(function DocDrawer({
         if (ev.key === 'Escape' && dragging) {
           ev.preventDefault()
           ev.stopPropagation()
-          setTabs(snapshotBeforeDrag)
+          // 只撤销顺序，不回滚拖拽期间的编辑、保存或磁盘回填。
+          const order = snapshotBeforeDrag.map((t) => t.domKey)
+          setTabs((prev) =>
+            [...prev].sort((a, b) => order.indexOf(a.domKey) - order.indexOf(b.domKey))
+          )
           suppressTabClickUntilRef.current = Date.now() + 260
           cleanup()
         }
@@ -583,65 +508,54 @@ export const DocDrawer = memo(function DocDrawer({
     [focusTabEditor]
   )
 
-  // 冷启动异步回填已持久化文件标签的真实磁盘内容（加载完成后再挂载 textarea，避免产生空白首帧撤销记录）
+  // 按标签实例和请求顺序处理回填。自动重读期间发生的编辑必须保留。
+  const readTab = useCallback(async (tab: DocTab, mode: 'restore' | 'auto' | 'discard') => {
+    if (!tab.path || savingIdsRef.current.has(tab.domKey)) return
+    const token = Symbol()
+    readRequests.current.set(tab.domKey, token)
+    const current = () => readRequests.current.get(tab.domKey) === token
+    try {
+      const file = await api.readDocFile(tab.path)
+      if (!current()) return
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.domKey !== tab.domKey || t.path !== tab.path || t.baseVersion !== tab.baseVersion)
+            return t
+          if (mode !== 'restore' && t !== tab) {
+            return isTabDirty(t) ? { ...t, externalChanged: true } : t
+          }
+          return applyDiskRead(t, file, mode === 'restore')
+        })
+      )
+    } catch (err) {
+      const stat = await api.statDocFile(tab.path).catch(() => null)
+      if (!current()) return
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.domKey === tab.domKey && t.path === tab.path
+            ? {
+                ...t,
+                loading: false,
+                loadFailed: true,
+                readOnly: true,
+                missingOnDisk: stat?.exists === false,
+                readOnlyReason:
+                  stat?.exists === false ? '原文件不存在' : '读取失败，已暂停保存。' + String(err)
+              }
+            : t
+        )
+      )
+    } finally {
+      if (current()) readRequests.current.delete(tab.domKey)
+    }
+  }, [])
+
   useEffect(() => {
     if (!isTauriRuntime()) return
-    const savedById = new Map<string, Partial<PersistedDocTab>>()
-    for (const item of initialPersisted.tabs ?? []) {
-      if (item.kind !== 'scratch' && typeof item.path === 'string' && item.path.trim()) {
-        savedById.set(normalizeDocId(item.path, isMac), item)
-      }
-    }
     for (const tab of tabsRef.current) {
-      if (!tab.path || !tab.loading) continue
-      const tabId = tab.id
-      const filePath = tab.path
-      const persisted = savedById.get(tabId)
-      void api
-        .readDocFile(filePath)
-        .then((res) => {
-          setTabs((prev) =>
-            prev.map((t) => {
-              if (t.id !== tabId) return t
-              const hasUnsaved =
-                typeof persisted?.unsavedDraft === 'string' &&
-                persisted.unsavedDraft !== res.content
-              return {
-                ...t,
-                path: res.path,
-                title: baseName(res.path),
-                savedContent: res.content,
-                draftContent: hasUnsaved ? persisted!.unsavedDraft! : res.content,
-                mtimeMs: res.mtimeMs,
-                lineEnding: res.lineEnding,
-                hasBom: Boolean(res.hasBom),
-                readOnly: res.readOnly,
-                readOnlyReason: res.readOnlyReason,
-                missingOnDisk: false,
-                externalChanged: false,
-                loading: false
-              }
-            })
-          )
-        })
-        .catch(() => {
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === tabId
-                ? {
-                    ...t,
-                    loading: false,
-                    missingOnDisk: true,
-                    readOnly: true,
-                    readOnlyReason: '原文件已被移动或删除'
-                  }
-                : t
-            )
-          )
-        })
+      if (tab.loading) void readTab(tab, 'restore')
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [readTab])
 
   // 空状态或切换焦点终端目录时自动拉取当前目录常用文档，方便一键点开
   useEffect(() => {
@@ -656,59 +570,43 @@ export const DocDrawer = memo(function DocDrawer({
       .catch(() => setProjectDocs([]))
   }, [visible, activeCwd, tabs.length])
 
-  // 持久化已打开文件与非空 untitled 草稿（全通过最新 ref 取值，支持主窗口关闭 / 一键更新退出前 0ms 同步落盘）
-  const persistWorkspace = useCallback(() => {
-    todoFlushRef.current?.()
-    try {
-      const currTabs = tabsRef.current.filter((t) => t.path !== null || t.draftContent.length > 0)
-      const {
-        width: currW,
-        fontSize: currFs,
-        docSplitRatio: currRatio,
-        recentPaths: currRecent
-      } = metaRef.current
-      const payload: PersistedDocWorkspace = {
-        width: currW,
-        fontSize: currFs,
-        docSplitRatio: currRatio,
-        activeTabId: activeTabIdRef.current,
-        recentPaths: currRecent,
-        tabs: currTabs.map((t) => ({
+  const snapshot = useMemo<DocWorkspace>(
+    () => ({
+      width,
+      fontSize,
+      docSplitRatio,
+      activeTabId,
+      recentPaths,
+      tabs: tabs
+        .filter((t) => t.path !== null || isTabDirty(t))
+        .map((t) => ({
           id: t.id,
           path: t.path,
-          unsavedDraft:
-            !t.loading &&
-            (t.path === null ? t.draftContent.length > 0 : t.draftContent !== t.savedContent) &&
-            t.draftContent.length <= MAX_PERSISTED_DRAFT_CHARS
-              ? t.draftContent
-              : null
+          baseVersion: t.baseVersion,
+          unsavedDraft: isTabDirty(t) ? t.draftContent : null
         }))
-      }
-      localStorage.setItem(DOC_WORKSPACE_KEY, JSON.stringify(payload))
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [])
+    }),
+    [tabs, activeTabId, width, fontSize, docSplitRatio, recentPaths]
+  )
+  const {
+    flush: flushDrafts,
+    pending: draftsPending,
+    error: draftError
+  } = useSnapshotWriter(snapshot, saveWorkspace, 320)
 
   useEffect(() => {
     if (!flushRef) return
-    flushRef.current = persistWorkspace
-    return () => {
-      if (flushRef.current === persistWorkspace) {
-        flushRef.current = null
-      }
+    flushRef.current = async () => {
+      // 等待待办时可能又有文档输入，反之亦然。
+      do {
+        await Promise.all([flushDrafts(), todoFlushRef.current?.flush()])
+        if (savingIdsRef.current.size) throw new Error('文档正在保存，请稍后再试')
+      } while (draftsPending() || todoFlushRef.current?.pending())
     }
-  }, [flushRef, persistWorkspace])
-
-  useEffect(() => {
-    const timer = setTimeout(persistWorkspace, 320)
-    return () => clearTimeout(timer)
-  }, [tabs, activeTabId, width, fontSize, docSplitRatio, recentPaths, persistWorkspace])
-
-  useEffect(() => {
-    window.addEventListener('beforeunload', persistWorkspace)
-    return () => window.removeEventListener('beforeunload', persistWorkspace)
-  }, [persistWorkspace])
+    return () => {
+      flushRef.current = null
+    }
+  }, [flushRef, flushDrafts, draftsPending])
 
   // 打开本地文档到新标签（已打开则直接激活并按需跳转到指定行号）
   const openFilePath = useCallback(
@@ -733,26 +631,15 @@ export const DocDrawer = memo(function DocDrawer({
           focusTabEditor(raced.domKey, jumpToLine)
           return
         }
-        const domKey = mintDomKey()
-        const nextTab: DocTab = {
-          id: nextId,
-          domKey,
-          path: res.path,
-          title: baseName(res.path),
-          savedContent: res.content,
-          draftContent: res.content,
-          mtimeMs: res.mtimeMs,
-          lineEnding: res.lineEnding,
-          hasBom: Boolean(res.hasBom),
-          readOnly: res.readOnly,
-          readOnlyReason: res.readOnlyReason,
-          externalChanged: false,
-          missingOnDisk: false
+        if (savingPathsRef.current.has(nextId)) {
+          onToast('info', '该文件正在保存，请稍后打开')
+          return
         }
+        const nextTab = applyDiskRead(makeUntitledTab('', nextId), res, false)
         setTabs((prev) => (prev.some((t) => t.id === nextId) ? prev : [...prev, nextTab]))
         setActiveTabId(nextId)
         rememberRecentPath(res.path)
-        focusTabEditor(domKey, jumpToLine)
+        focusTabEditor(nextTab.domKey, jumpToLine)
       } catch (err) {
         onToast('error', err instanceof Error ? err.message : String(err))
       }
@@ -780,195 +667,80 @@ export const DocDrawer = memo(function DocDrawer({
     }
   }, [activeCwd, openFilePath, onToast])
 
-  // 手动 Ctrl+S 保存：若为 untitled 新文件则弹出系统保存框选择位置；保持 domKey 不变以保留 Ctrl+Z 撤销栈
-  const saveTab = useCallback(
-    async (targetId?: string): Promise<string | null> => {
-      const id = targetId ?? activeTabIdRef.current
-      const tab = tabsRef.current.find((t) => t.id === id)
-      if (!tab) return null
-      if (savingIdsRef.current.has(tab.id)) return null
-
-      // 1. untitled 尚未绑定路径 -> 弹出系统保存框决定保存在哪里
-      if (tab.path === null) {
-        if (!isTauriRuntime()) return null
-        savingIdsRef.current.add(tab.id)
-        try {
-          const pickedPath = await api.pickSaveDocFile(
-            activeCwd || null,
-            suggestUntitledFileName(tab.draftContent)
-          )
-          if (!pickedPath) return null
-          const latest = tabsRef.current.find((t) => t.id === id) ?? tab
-          const lineEnding = isMac ? 'lf' : 'crlf'
-          const stat = await api.writeDocFile(pickedPath, latest.draftContent, lineEnding, false)
-          const nextId = normalizeDocId(pickedPath, isMac)
-
-          setTabs((prev) =>
-            prev
-              .filter((t) => t.id === id || t.id !== nextId)
-              .map((t) =>
-                t.id === id
-                  ? {
-                      ...t,
-                      id: nextId,
-                      path: pickedPath,
-                      title: baseName(pickedPath),
-                      savedContent: t.draftContent,
-                      mtimeMs: stat.mtimeMs,
-                      lineEnding,
-                      hasBom: false,
-                      readOnly: false,
-                      readOnlyReason: null,
-                      externalChanged: false,
-                      missingOnDisk: false
-                    }
-                  : t
+  // 不修改保存基线。即使轮询没发现变化，后端写入时也会核对完整内容。
+  useEffect(() => {
+    if (
+      !visible ||
+      !isTauriRuntime() ||
+      !activeTab?.path ||
+      activeTab.loading ||
+      activeTab.loadFailed
+    )
+      return
+    const key = activeTab.domKey
+    let cancelled = false
+    const check = async () => {
+      const tab = activeTabRef.current
+      if (
+        !tab?.path ||
+        tab.domKey !== key ||
+        document.hidden ||
+        savingIdsRef.current.has(key) ||
+        readRequests.current.has(key)
+      )
+        return
+      const stat = await api.statDocFile(tab.path).catch(() => null)
+      if (!stat || cancelled || activeTabRef.current !== tab || savingIdsRef.current.has(key))
+        return
+      if (!stat.exists) {
+        if (!tab.missingOnDisk) {
+          setTabs((prev) => prev.map((t) => (t === tab ? { ...t, missingOnDisk: true } : t)))
+        }
+      } else if (tab.missingOnDisk || stat.mtimeMs !== tab.mtimeMs) {
+        if (isTabDirty(tab)) {
+          if (!tab.externalChanged || tab.missingOnDisk) {
+            setTabs((prev) =>
+              prev.map((t) =>
+                t === tab ? { ...t, externalChanged: true, missingOnDisk: false } : t
               )
-          )
-          if (activeTabIdRef.current === id) {
-            setActiveTabId(nextId)
+            )
           }
-          if (confirmCloseTabId === id) {
-            setConfirmCloseTabId(null)
-          }
-          rememberRecentPath(pickedPath)
-          return nextId
-        } catch (err) {
-          onToast('error', err instanceof Error ? err.message : String(err))
-          return null
-        } finally {
-          savingIdsRef.current.delete(tab.id)
+        } else {
+          void readTab(tab, 'auto')
         }
       }
-
-      // 2. 已有路径的本地文档 -> 按原换行格式与原 BOM 状态落盘
-      if (tab.readOnly && !tab.missingOnDisk) {
-        onToast('info', tab.readOnlyReason ?? '当前文档为只读模式')
-        return null
-      }
-      savingIdsRef.current.add(tab.id)
-      try {
-        const stat = await api.writeDocFile(
-          tab.path,
-          tab.draftContent,
-          tab.lineEnding,
-          tab.hasBom
-        )
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.id === id
-              ? {
-                  ...t,
-                  savedContent: t.draftContent,
-                  mtimeMs: stat.mtimeMs,
-                  externalChanged: false,
-                  missingOnDisk: false,
-                  readOnly: false,
-                  readOnlyReason: null
-                }
-              : t
-          )
-        )
-        return id
-      } catch (err) {
-        onToast('error', err instanceof Error ? err.message : String(err))
-        return null
-      } finally {
-        savingIdsRef.current.delete(tab.id)
-      }
-    },
-    [activeCwd, confirmCloseTabId, isMac, onToast, rememberRecentPath]
-  )
-
-  // 重新从磁盘加载当前标签
-  const reloadFileTab = useCallback(
-    async (tabId: string, silent = false) => {
-      const tab = tabsRef.current.find((t) => t.id === tabId)
-      if (!tab || !tab.path) return
-      try {
-        const res = await api.readDocFile(tab.path)
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.id === tabId
-              ? {
-                  ...t,
-                  savedContent: res.content,
-                  draftContent: res.content,
-                  mtimeMs: res.mtimeMs,
-                  lineEnding: res.lineEnding,
-                  hasBom: Boolean(res.hasBom),
-                  readOnly: res.readOnly,
-                  readOnlyReason: res.readOnlyReason,
-                  externalChanged: false,
-                  missingOnDisk: false
-                }
-              : t
-          )
-        )
-        if (!silent) onToast('info', '已重新加载磁盘最新内容')
-      } catch (err) {
-        if (!silent) onToast('error', String(err))
-      }
-    },
-    [onToast]
-  )
-
-  // 外部修改热感知：当 Claude / Codex 在终端中更新了正在查看的文档时自动静默刷新
-  useEffect(() => {
-    if (!visible || !isTauriRuntime() || !activeTab || !activeTab.path || activeTab.loading) {
-      return
     }
-    const tabId = activeTab.id
-    const filePath = activeTab.path
-
-    const checkExternalChange = () => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      const curr = tabsRef.current.find((t) => t.id === tabId)
-      if (!curr || !curr.path || curr.loading) return
-      void api
-        .statDocFile(filePath)
-        .then((st) => {
-          const latest = tabsRef.current.find((t) => t.id === tabId)
-          if (!latest || !latest.path) return
-          if (!st.exists) {
-            if (!latest.missingOnDisk) {
-              setTabs((prev) =>
-                prev.map((t) => (t.id === tabId ? { ...t, missingOnDisk: true } : t))
-              )
-            }
-            return
-          }
-          if (st.mtimeMs !== null && latest.mtimeMs !== null && st.mtimeMs !== latest.mtimeMs) {
-            if (latest.draftContent === latest.savedContent) {
-              void reloadFileTab(tabId, true)
-            } else if (!latest.externalChanged) {
-              setTabs((prev) =>
-                prev.map((t) =>
-                  t.id === tabId ? { ...t, mtimeMs: st.mtimeMs, externalChanged: true } : t
-                )
-              )
-            }
-          }
-        })
-        .catch(() => {})
-    }
-
-    const timer = setInterval(checkExternalChange, 2500)
-    window.addEventListener('focus', checkExternalChange)
+    const timer = setInterval(check, 2500)
+    window.addEventListener('focus', check)
     return () => {
+      cancelled = true
       clearInterval(timer)
-      window.removeEventListener('focus', checkExternalChange)
+      window.removeEventListener('focus', check)
     }
-  }, [visible, activeTab?.id, activeTab?.path, activeTab?.loading, reloadFileTab])
+  }, [
+    visible,
+    activeTab?.domKey,
+    activeTab?.path,
+    activeTab?.loading,
+    activeTab?.loadFailed,
+    readTab
+  ])
 
   const closeTabImmediate = useCallback(
-    (tabId: string) => {
+    (tabId: string, savedDomKey?: string) => {
+      const current = tabsRef.current.find((t) => t.id === tabId)
+      if (!savedDomKey && current && savingIdsRef.current.has(current.domKey)) return
       setConfirmCloseTabId((curr) => (curr === tabId ? null : curr))
       setTabs((prev) => {
         const idx = prev.findIndex((t) => t.id === tabId)
-        if (idx === -1) return prev
+        if (
+          idx === -1 ||
+          (savedDomKey && (prev[idx].domKey !== savedDomKey || isTabDirty(prev[idx])))
+        )
+          return prev
         const next = prev.filter((t) => t.id !== tabId)
-        if (activeTabIdRef.current === tabId) {
+        // 首次保存会改变路径 ID，关闭时仍应按同一个编辑器定位相邻标签。
+        if (activeTabRef.current?.domKey === prev[idx].domKey) {
           const replacement = next[Math.min(idx, next.length - 1)]
           setActiveTabId(replacement?.id ?? '')
           if (replacement) {
@@ -982,6 +754,127 @@ export const DocDrawer = memo(function DocDrawer({
       })
     },
     [focusTabEditor]
+  )
+
+  const saveTab = useCallback(
+    async (
+      id = activeTabIdRef.current,
+      action: 'save' | 'close' | 'copy' | 'recreate' | 'overwrite' = 'save'
+    ) => {
+      const tab = tabsRef.current.find((t) => t.id === id)
+      if (!tab || tab.loading || savingIdsRef.current.has(tab.domKey)) return
+      const pick = !tab.path || action === 'copy'
+      if (!pick && action !== 'recreate') {
+        if (tab.readOnly || tab.missingOnDisk) {
+          onToast('info', tab.readOnlyReason ?? '原文件不存在，请另存为或明确重新创建')
+          return
+        }
+        if (action === 'overwrite') {
+          if (overwrite?.tab !== tab) return
+        } else if (tab.externalChanged || !tab.baseVersion) {
+          onToast('info', '原文件有变化，请先处理冲突或另存为')
+          return
+        }
+        if (!isTabDirty(tab)) {
+          if (action === 'close') closeTabImmediate(id)
+          return
+        }
+      }
+      if (action === 'recreate' && !tab.missingOnDisk) return
+      // 只读预览可能只有文件开头，只有恢复出的用户草稿可另存或重建。
+      if (tab.readOnly && !isTabDirty(tab)) return
+      savingIdsRef.current.add(tab.domKey)
+      readRequests.current.delete(tab.domKey)
+      let reserved: string | null = null
+      try {
+        const path = pick
+          ? await api.pickSaveDocFile(
+              activeCwd || null,
+              tab.path ? tab.title : suggestUntitledFileName(tab.draftContent)
+            )
+          : tab.path
+        if (!path) return
+        const nextId = normalizeDocId(path, isMac)
+        if (
+          savingPathsRef.current.has(nextId) ||
+          (pick && tabsRef.current.some((t) => t.id === nextId))
+        ) {
+          onToast('error', '目标文件已在标签中打开或正在保存，请选择其他路径')
+          return
+        }
+        reserved = nextId
+        savingPathsRef.current.add(nextId)
+        let expectedVersion = action === 'recreate' ? null : tab.baseVersion
+        if (pick) {
+          expectedVersion = null
+          if ((await api.statDocFile(path)).exists) {
+            const target = await api.readDocFile(path)
+            if (target.readOnly || !target.version)
+              throw new Error('目标为只读文件，请选择其他路径')
+            expectedVersion = target.version
+          }
+        } else if (action === 'overwrite') {
+          expectedVersion = overwrite!.version
+        }
+        const latest = tabsRef.current.find((t) => t.domKey === tab.domKey)
+        if (!latest || latest.id !== id) return
+        const content = latest.draftContent
+        const lineEnding = tab.path ? tab.lineEnding : isMac ? 'lf' : 'crlf'
+        const hasBom = tab.hasBom
+        const protectedPaths = tabsRef.current.flatMap((t) =>
+          t.path && (pick || t.domKey !== tab.domKey) ? [t.path] : []
+        )
+        const result = await api.writeDocFile({
+          path,
+          content,
+          lineEnding,
+          hasBom,
+          expectedVersion,
+          protectedPaths
+        })
+        if (!result.version) throw new Error('保存结果缺少版本信息，请重新检查文件')
+        // 仅确认提交时的内容。写入期间的后续输入继续保留在 draftContent。
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.domKey !== tab.domKey
+              ? t
+              : {
+                  ...t,
+                  id: nextId,
+                  path,
+                  title: baseName(path),
+                  savedContent: content,
+                  baseVersion: result.version,
+                  mtimeMs: result.mtimeMs,
+                  lineEnding,
+                  hasBom,
+                  readOnly: false,
+                  readOnlyReason: null,
+                  missingOnDisk: false,
+                  externalChanged: false,
+                  loadFailed: false
+                }
+          )
+        )
+        if (activeTabIdRef.current === id) setActiveTabId(nextId)
+        setConfirmCloseTabId((curr) => (curr === id ? null : curr))
+        setOverwrite(null)
+        if (pick) rememberRecentPath(path)
+        if (action === 'close') closeTabImmediate(nextId, tab.domKey)
+      } catch (err) {
+        if (!pick && String(err).includes('已被外部修改')) {
+          setTabs((prev) =>
+            prev.map((t) => (t.domKey === tab.domKey ? { ...t, externalChanged: true } : t))
+          )
+        }
+        setOverwrite(null)
+        onToast('error', String(err))
+      } finally {
+        savingIdsRef.current.delete(tab.domKey)
+        if (reserved) savingPathsRef.current.delete(reserved)
+      }
+    },
+    [activeCwd, closeTabImmediate, isMac, onToast, overwrite, rememberRecentPath]
   )
 
   const requestCloseTab = useCallback(
@@ -1000,7 +893,11 @@ export const DocDrawer = memo(function DocDrawer({
 
   const closeCleanOtherTabs = useCallback(
     (keepTabId: string) => {
-      setTabs((prev) => prev.filter((t) => t.id === keepTabId || isTabDirty(t)))
+      setTabs((prev) =>
+        prev.filter(
+          (t) => t.id === keepTabId || isTabDirty(t) || savingIdsRef.current.has(t.domKey)
+        )
+      )
       setActiveTabId(keepTabId)
       const kept = tabsRef.current.find((t) => t.id === keepTabId)
       if (kept) focusTabEditor(kept.domKey)
@@ -1413,17 +1310,10 @@ export const DocDrawer = memo(function DocDrawer({
       const end = ta.selectionEnd
 
       if (!e.shiftKey && start === end) {
-        replaceTextareaRangeUndoable(
-          ta,
-          start,
-          end,
-          '  ',
-          start + 2,
-          start + 2,
-          (nextVal) =>
-            setTabs((prev) =>
-              prev.map((t) => (t.id === tab.id ? { ...t, draftContent: nextVal } : t))
-            )
+        replaceTextareaRangeUndoable(ta, start, end, '  ', start + 2, start + 2, (nextVal) =>
+          setTabs((prev) =>
+            prev.map((t) => (t.id === tab.id ? { ...t, draftContent: nextVal } : t))
+          )
         )
         return
       }
@@ -1470,8 +1360,10 @@ export const DocDrawer = memo(function DocDrawer({
     []
   )
 
-  const confirmTab = confirmCloseTabId ? tabs.find((t) => t.id === confirmCloseTabId) ?? null : null
-  const ctxTab = tabCtxMenu ? tabs.find((t) => t.id === tabCtxMenu.tabId) ?? null : null
+  const confirmTab = confirmCloseTabId
+    ? (tabs.find((t) => t.id === confirmCloseTabId) ?? null)
+    : null
+  const ctxTab = tabCtxMenu ? (tabs.find((t) => t.id === tabCtxMenu.tabId) ?? null) : null
 
   return (
     <aside
@@ -1495,370 +1387,411 @@ export const DocDrawer = memo(function DocDrawer({
         style={{ flex: `${docSplitRatio} 1 0%` }}
         className="flex min-h-[120px] flex-col overflow-hidden outline-none"
       >
-      {/* 1. Sublime 式紧凑多行标签栏：右上按钮仅占首行右侧，第 2、3、4… 排自动铺满全宽；支持按住拖动换位 */}
-      <div
-        ref={tabBarRef}
-        onDoubleClick={createUntitledTab}
-        className="max-h-[42%] min-h-[38px] shrink-0 overflow-y-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
-      >
+        {/* 1. Sublime 式紧凑多行标签栏：右上按钮仅占首行右侧，第 2、3、4… 排自动铺满全宽；支持按住拖动换位 */}
         <div
-          className="float-right mb-1 ml-1 flex h-[26px] items-center gap-0.5 text-xs leading-normal"
-          onPointerDown={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
+          ref={tabBarRef}
+          onDoubleClick={createUntitledTab}
+          className="max-h-[42%] min-h-[38px] shrink-0 overflow-y-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
         >
-          {activeTab?.path && hasActiveTerminal && (
+          <div
+            className="float-right mb-1 ml-1 flex h-[26px] items-center gap-0.5 text-xs leading-normal"
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            {activeTab?.path && hasActiveTerminal && (
+              <button
+                type="button"
+                title="将当前文件路径插入右侧焦点终端"
+                onClick={() => activeTab.path && onInsertPathToTerminal(activeTab.path)}
+                className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+              >
+                <Terminal className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </button>
+            )}
+            <button
+              ref={openBtnRef}
+              type="button"
+              title="新建或打开文件"
+              onClick={toggleOpenMenu}
+              className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            >
+              <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
             <button
               type="button"
-              title="将当前文件路径插入右侧焦点终端"
-              onClick={() => activeTab.path && onInsertPathToTerminal(activeTab.path)}
+              title={`收起文档与待办 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
+              onClick={onClose}
               className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
             >
-              <Terminal className="h-3.5 w-3.5" strokeWidth={1.8} />
-            </button>
-          )}
-          <button
-            ref={openBtnRef}
-            type="button"
-            title="新建或打开文件"
-            onClick={toggleOpenMenu}
-            className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-          >
-            <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.8} />
-            <ChevronDown className="h-3 w-3 opacity-70" />
-          </button>
-          <button
-            type="button"
-            title={`收起文档与待办 (${isMac ? '⌘⇧B' : 'Ctrl+Shift+B'})`}
-            onClick={onClose}
-            className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-          >
-            <X className="h-3.5 w-3.5" strokeWidth={1.85} />
-          </button>
-        </div>
-
-        {tabs.map((tab) => {
-          const active = tab.id === activeTab?.id
-          const dirty = isTabDirty(tab)
-          const isBeingDragged = draggingTab?.domKey === tab.domKey
-          return (
-            <div
-              key={tab.domKey}
-              ref={(el) => {
-                if (el) tabElsRef.current.set(tab.domKey, el)
-                else tabElsRef.current.delete(tab.domKey)
-              }}
-              role="tab"
-              tabIndex={0}
-              aria-selected={active}
-              title={tab.path ?? tab.title}
-              onPointerDown={(e) => handleTabPointerDown(tab, e)}
-              onClick={() => {
-                if (Date.now() < suppressTabClickUntilRef.current) return
-                setActiveTabId(tab.id)
-                focusTabEditor(tab.domKey)
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                setOpenMenuPos(null)
-                const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 208))
-                const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 170))
-                setTabCtxMenu({ tabId: tab.id, x, y })
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault()
-                  requestCloseTab(tab.id)
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  setActiveTabId(tab.id)
-                  focusTabEditor(tab.domKey)
-                }
-              }}
-              className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-[11.5px] leading-none transition-colors ${
-                isBeingDragged
-                  ? 'border-dashed border-[var(--sm-border-strong)] bg-[var(--sm-inset)] text-[var(--sm-muted)] opacity-55'
-                  : active
-                    ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs'
-                    : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
-              }`}
-            >
-              <span className="truncate">{tab.title}</span>
-              <button
-                type="button"
-                title={dirty ? '尚未保存，点击关闭' : '关闭标签'}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  requestCloseTab(tab.id)
-                }}
-                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-              >
-                {dirty ? (
-                  <>
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 group-hover:hidden" />
-                    <X className="hidden h-3 w-3 group-hover:block" />
-                  </>
-                ) : (
-                  <X
-                    className={`h-3 w-3 ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70'}`}
-                  />
-                )}
-              </button>
-            </div>
-          )
-        })}
-        <div className="clear-both" />
-      </div>
-
-      {/* 未保存标签关闭确认条 */}
-      {confirmTab && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px]">
-          <span className="flex items-center gap-1.5 truncate font-medium text-amber-700 dark:text-amber-300">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">「{confirmTab.title}」有未保存内容</span>
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                const savedId = await saveTab(confirmTab.id)
-                if (savedId) closeTabImmediate(savedId)
-              }}
-              className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500"
-            >
-              保存并关闭
-            </button>
-            <button
-              type="button"
-              onClick={() => closeTabImmediate(confirmTab.id)}
-              className="rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2 py-0.5 text-[11px] text-[var(--sm-fg)] hover:bg-[var(--sm-hover)]"
-            >
-              不保存
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmCloseTabId(null)}
-              className="rounded px-1.5 py-0.5 text-[11px] text-[var(--sm-muted)] hover:text-[var(--sm-fg)]"
-            >
-              取消
+              <X className="h-3.5 w-3.5" strokeWidth={1.85} />
             </button>
           </div>
-        </div>
-      )}
 
-      {/* 外部修改冲突提示条 */}
-      {activeTab?.externalChanged && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11.5px]">
-          <span className="flex items-center gap-1.5 truncate text-sky-700 dark:text-sky-300">
-            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">磁盘文件已被外部更新</span>
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void reloadFileTab(activeTab.id)}
-              className="rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
-            >
-              重新加载
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setTabs((prev) =>
-                  prev.map((t) => (t.id === activeTab.id ? { ...t, externalChanged: false } : t))
-                )
-              }
-              className="rounded px-1.5 py-0.5 text-[11px] text-[var(--sm-muted)] hover:text-[var(--sm-fg)]"
-            >
-              保留草稿
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 只读说明条 */}
-      {activeTab?.readOnlyReason && (
-        <div className="shrink-0 border-b border-[var(--sm-border)] bg-[var(--sm-inset)] px-3 py-1 text-[11px] text-[var(--sm-muted)]">
-          {activeTab.readOnlyReason}
-        </div>
-      )}
-
-      {/* 页内查找栏 (Ctrl+F / ⌘F 呼出) */}
-      {searchOpen && activeTab && (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-2.5 py-1.5 text-xs">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]" />
-          <input
-            ref={searchInputRef}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.stopPropagation()
-                closeFindBar()
-              } else if (e.key === 'Enter') {
-                e.preventDefault()
-                jumpToMatch(e.shiftKey ? -1 : 1)
-              }
-            }}
-            placeholder="查找…"
-            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--sm-fg)] outline-none placeholder:text-[var(--sm-faint)]"
-          />
-          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--sm-muted)]">
-            {searchQuery.trim()
-              ? searchMatches.length > 0
-                ? `${Math.min(searchIndex + 1, searchMatches.length)}/${searchMatches.length}`
-                : '无匹配'
-              : ''}
-          </span>
-          <button
-            type="button"
-            title="上一个 (Shift+Enter)"
-            onClick={() => jumpToMatch(-1)}
-            className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-          >
-            <ChevronUp className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="下一个 (Enter)"
-            onClick={() => jumpToMatch(1)}
-            className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-          >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="关闭查找 (Esc)"
-            onClick={closeFindBar}
-            className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* 2. 主编辑/阅读区：每标签独立保留 textarea DOM 实例，切换标签不丢滚动位置、光标与 Ctrl+Z 撤销栈 */}
-      <div className="relative min-h-0 flex-1 select-text">
-        {!activeTab ? (
-          <div
-            onDoubleClick={createUntitledTab}
-            className="flex h-full flex-col items-center justify-center overflow-y-auto px-5 py-4 select-none"
-          >
-            <div className="flex max-w-[260px] flex-col items-center text-center">
-              <div className="mb-2.5 flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--sm-border)] bg-[var(--sm-inset)] text-[var(--sm-muted)]">
-                <FileText className="h-4 w-4" strokeWidth={1.75} />
-              </div>
-              <p className="text-xs font-medium text-[var(--sm-fg)]">双击空白处新建文件</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--sm-muted)]">
-                也可拖入或选择本地文件
-              </p>
-              <button
-                type="button"
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={() => void handlePickFiles()}
-                className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--sm-fg)] shadow-2xs transition-colors hover:bg-[var(--sm-hover-strong)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
-                <span>打开本地文件…</span>
-              </button>
-            </div>
-
-            {projectDocs.length > 0 ? (
-              <div
-                onDoubleClick={(e) => e.stopPropagation()}
-                className="mt-4 w-full max-w-[260px]"
-              >
-                <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--sm-faint)]">
-                  <SendToBack className="h-3 w-3 shrink-0" />
-                  <span className="truncate">当前终端目录 · {baseName(activeCwd)}</span>
-                </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border border-[var(--sm-border)] bg-[var(--sm-sidebar)]/60 p-1">
-                  {projectDocs.slice(0, 6).map((doc) => (
-                    <button
-                      key={doc.path}
-                      type="button"
-                      title={doc.path}
-                      onClick={() => void openFilePath(doc.path)}
-                      className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[var(--sm-fg-subtle)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
-                    >
-                      <FileText className="h-3 w-3 shrink-0 text-[var(--sm-muted)]" />
-                      <span className="truncate font-mono">{doc.relName}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : recentPaths.length > 0 ? (
-              <div
-                onDoubleClick={(e) => e.stopPropagation()}
-                className="mt-6 w-full max-w-[280px]"
-              >
-                <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--sm-faint)]">
-                  <History className="h-3 w-3 shrink-0" />
-                  <span>最近打开</span>
-                </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border border-[var(--sm-border)] bg-[var(--sm-sidebar)]/60 p-1">
-                  {recentPaths.slice(0, 5).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      title={p}
-                      onClick={() => void openFilePath(p)}
-                      className="flex flex-col rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
-                    >
-                      <span className="truncate text-[11.5px] font-medium text-[var(--sm-fg-subtle)]">
-                        {baseName(p)}
-                      </span>
-                      <span className="truncate font-mono text-[10px] text-[var(--sm-faint)]">
-                        {p}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          stableEditorTabs.map((tab) => {
-            if (tab.loading) return null
-            const isActive = tab.id === activeTab.id
+          {tabs.map((tab) => {
+            const active = tab.id === activeTab?.id
+            const dirty = isTabDirty(tab)
+            const isBeingDragged = draggingTab?.domKey === tab.domKey
             return (
-              <textarea
+              <div
                 key={tab.domKey}
                 ref={(el) => {
-                  if (el) textareaMapRef.current.set(tab.domKey, el)
-                  else textareaMapRef.current.delete(tab.domKey)
+                  if (el) tabElsRef.current.set(tab.domKey, el)
+                  else tabElsRef.current.delete(tab.domKey)
                 }}
-                value={tab.draftContent}
-                readOnly={tab.readOnly}
-                spellCheck={false}
-                onChange={(e) => {
-                  const val = e.target.value
-                  setTabs((prev) =>
-                    prev.map((t) => (t.id === tab.id ? { ...t, draftContent: val } : t))
-                  )
+                role="tab"
+                tabIndex={0}
+                aria-selected={active}
+                title={tab.path ?? tab.title}
+                onPointerDown={(e) => handleTabPointerDown(tab, e)}
+                onClick={() => {
+                  if (Date.now() < suppressTabClickUntilRef.current) return
+                  setActiveTabId(tab.id)
+                  focusTabEditor(tab.domKey)
                 }}
-                onKeyDown={(e) => handleEditorKeyDown(tab, e)}
-                style={{ fontSize: `${fontSize}px` }}
-                className={`${
-                  isActive ? 'block' : 'hidden'
-                } h-full w-full resize-none bg-transparent px-4 py-3 font-mono leading-[1.62] text-[var(--sm-fg)] outline-none`}
-              />
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setOpenMenuPos(null)
+                  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 208))
+                  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 210))
+                  setTabCtxMenu({ tabId: tab.id, x, y })
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    requestCloseTab(tab.id)
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setActiveTabId(tab.id)
+                    focusTabEditor(tab.domKey)
+                  }
+                }}
+                className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-[11.5px] leading-none transition-colors ${
+                  isBeingDragged
+                    ? 'border-dashed border-[var(--sm-border-strong)] bg-[var(--sm-inset)] text-[var(--sm-muted)] opacity-55'
+                    : active
+                      ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs'
+                      : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
+                }`}
+              >
+                <span className="truncate">{tab.title}</span>
+                <button
+                  type="button"
+                  title={dirty ? '尚未保存，点击关闭' : '关闭标签'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    requestCloseTab(tab.id)
+                  }}
+                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+                >
+                  {dirty ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500 group-hover:hidden" />
+                      <X className="hidden h-3 w-3 group-hover:block" />
+                    </>
+                  ) : (
+                    <X
+                      className={`h-3 w-3 ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70'}`}
+                    />
+                  )}
+                </button>
+              </div>
             )
-          })
-        )}
+          })}
+          <div className="clear-both" />
+        </div>
 
-        {externalDropActive && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-sky-500/10 backdrop-blur-[1px]">
-            <div className="rounded-lg border border-sky-400/60 bg-[#12161f]/90 px-3 py-1.5 text-xs font-medium text-sky-200 shadow-lg">
-              松手在文档栏中打开文件
+        {/* 未保存标签关闭确认条 */}
+        {confirmTab && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px]">
+            <span className="flex items-center gap-1.5 truncate font-medium text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">「{confirmTab.title}」有未保存内容</span>
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void saveTab(confirmTab.id, 'close')}
+                disabled={
+                  confirmTab.readOnly ||
+                  confirmTab.loading ||
+                  confirmTab.externalChanged ||
+                  confirmTab.missingOnDisk
+                }
+                className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                保存并关闭
+              </button>
+              <button
+                type="button"
+                onClick={() => closeTabImmediate(confirmTab.id)}
+                className="rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2 py-0.5 text-[11px] text-[var(--sm-fg)] hover:bg-[var(--sm-hover)]"
+              >
+                不保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCloseTabId(null)}
+                className="rounded px-1.5 py-0.5 text-[11px] text-[var(--sm-muted)] hover:text-[var(--sm-fg)]"
+              >
+                取消
+              </button>
             </div>
           </div>
         )}
-      </div>
+
+        {draftError && (
+          <div role="alert" className="shrink-0 break-words bg-red-500/10 px-3 py-2 text-xs">
+            草稿暂未保存。{draftError}
+            <button className="ml-2 underline" onClick={() => void flushDrafts().catch(() => {})}>
+              重试
+            </button>
+          </div>
+        )}
+        {activeTab &&
+          (activeTab.externalChanged || activeTab.missingOnDisk || activeTab.readOnlyReason) && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px]">
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="break-words">
+                {activeTab.missingOnDisk
+                  ? '原文件不存在'
+                  : activeTab.readOnlyReason || '磁盘文件已被外部更新'}
+              </span>
+              {activeTab.loadFailed ? (
+                <button className="underline" onClick={() => void readTab(activeTab, 'restore')}>
+                  重试读取
+                </button>
+              ) : (
+                activeTab.externalChanged &&
+                !activeTab.missingOnDisk && (
+                  <button className="underline" onClick={() => void readTab(activeTab, 'discard')}>
+                    放弃草稿并重载
+                  </button>
+                )
+              )}
+              {(!activeTab.readOnly || isTabDirty(activeTab)) && (
+                <button className="underline" onClick={() => void saveTab(activeTab.id, 'copy')}>
+                  另存为…
+                </button>
+              )}
+              {activeTab.missingOnDisk && (!activeTab.readOnly || isTabDirty(activeTab)) && (
+                <button
+                  className="underline"
+                  onClick={() => void saveTab(activeTab.id, 'recreate')}
+                >
+                  重新创建
+                </button>
+              )}
+              {activeTab.externalChanged &&
+                !activeTab.missingOnDisk &&
+                !activeTab.readOnly &&
+                (overwrite?.tab === activeTab ? (
+                  <>
+                    <button
+                      className="font-semibold text-red-600"
+                      onClick={() => void saveTab(activeTab.id, 'overwrite')}
+                    >
+                      确认覆盖磁盘文件
+                    </button>
+                    <button onClick={() => setOverwrite(null)}>取消</button>
+                  </>
+                ) : (
+                  <button
+                    className="underline"
+                    onClick={async () => {
+                      if (!activeTab.path) return
+                      try {
+                        const file = await api.readDocFile(activeTab.path)
+                        if (file.readOnly || !file.version) throw new Error('无法覆盖只读文件')
+                        setOverwrite({ tab: activeTab, version: file.version })
+                      } catch (err) {
+                        onToast('error', String(err))
+                      }
+                    }}
+                  >
+                    用草稿覆盖…
+                  </button>
+                ))}
+            </div>
+          )}
+
+        {/* 页内查找栏 (Ctrl+F / ⌘F 呼出) */}
+        {searchOpen && activeTab && (
+          <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-2.5 py-1.5 text-xs">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]" />
+            <input
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  closeFindBar()
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  jumpToMatch(e.shiftKey ? -1 : 1)
+                }
+              }}
+              placeholder="查找…"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--sm-fg)] outline-none placeholder:text-[var(--sm-faint)]"
+            />
+            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--sm-muted)]">
+              {searchQuery.trim()
+                ? searchMatches.length > 0
+                  ? `${Math.min(searchIndex + 1, searchMatches.length)}/${searchMatches.length}`
+                  : '无匹配'
+                : ''}
+            </span>
+            <button
+              type="button"
+              title="上一个 (Shift+Enter)"
+              onClick={() => jumpToMatch(-1)}
+              className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="下一个 (Enter)"
+              onClick={() => jumpToMatch(1)}
+              className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="关闭查找 (Esc)"
+              onClick={closeFindBar}
+              className="rounded p-0.5 text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* 2. 主编辑/阅读区：每标签独立保留 textarea DOM 实例，切换标签不丢滚动位置、光标与 Ctrl+Z 撤销栈 */}
+        <div className="relative min-h-0 flex-1 select-text">
+          {!activeTab ? (
+            <div
+              onDoubleClick={createUntitledTab}
+              className="flex h-full flex-col items-center justify-center overflow-y-auto px-5 py-4 select-none"
+            >
+              <div className="flex max-w-[260px] flex-col items-center text-center">
+                <div className="mb-2.5 flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--sm-border)] bg-[var(--sm-inset)] text-[var(--sm-muted)]">
+                  <FileText className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <p className="text-xs font-medium text-[var(--sm-fg)]">双击空白处新建文件</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--sm-muted)]">
+                  也可拖入或选择本地文件
+                </p>
+                <button
+                  type="button"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => void handlePickFiles()}
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--sm-fg)] shadow-2xs transition-colors hover:bg-[var(--sm-hover-strong)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
+                  <span>打开本地文件…</span>
+                </button>
+              </div>
+
+              {projectDocs.length > 0 ? (
+                <div
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="mt-4 w-full max-w-[260px]"
+                >
+                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--sm-faint)]">
+                    <SendToBack className="h-3 w-3 shrink-0" />
+                    <span className="truncate">当前终端目录 · {baseName(activeCwd)}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-lg border border-[var(--sm-border)] bg-[var(--sm-sidebar)]/60 p-1">
+                    {projectDocs.slice(0, 6).map((doc) => (
+                      <button
+                        key={doc.path}
+                        type="button"
+                        title={doc.path}
+                        onClick={() => void openFilePath(doc.path)}
+                        className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[var(--sm-fg-subtle)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+                      >
+                        <FileText className="h-3 w-3 shrink-0 text-[var(--sm-muted)]" />
+                        <span className="truncate font-mono">{doc.relName}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : recentPaths.length > 0 ? (
+                <div
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="mt-6 w-full max-w-[280px]"
+                >
+                  <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--sm-faint)]">
+                    <History className="h-3 w-3 shrink-0" />
+                    <span>最近打开</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-lg border border-[var(--sm-border)] bg-[var(--sm-sidebar)]/60 p-1">
+                    {recentPaths.slice(0, 5).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        title={p}
+                        onClick={() => void openFilePath(p)}
+                        className="flex flex-col rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
+                      >
+                        <span className="truncate text-[11.5px] font-medium text-[var(--sm-fg-subtle)]">
+                          {baseName(p)}
+                        </span>
+                        <span className="truncate font-mono text-[10px] text-[var(--sm-faint)]">
+                          {p}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            stableEditorTabs.map((tab) => {
+              if (tab.loading) return null
+              const isActive = tab.id === activeTab.id
+              return (
+                <textarea
+                  key={tab.domKey}
+                  ref={(el) => {
+                    if (el) textareaMapRef.current.set(tab.domKey, el)
+                    else textareaMapRef.current.delete(tab.domKey)
+                  }}
+                  value={tab.draftContent}
+                  readOnly={tab.readOnly}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setTabs((prev) =>
+                      prev.map((t) => (t.id === tab.id ? { ...t, draftContent: val } : t))
+                    )
+                  }}
+                  onKeyDown={(e) => handleEditorKeyDown(tab, e)}
+                  style={{ fontSize: `${fontSize}px` }}
+                  className={`${
+                    isActive ? 'block' : 'hidden'
+                  } h-full w-full resize-none bg-transparent px-4 py-3 font-mono leading-[1.62] text-[var(--sm-fg)] outline-none`}
+                />
+              )
+            })
+          )}
+
+          {externalDropActive && (
+            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-sky-500/10 backdrop-blur-[1px]">
+              <div className="rounded-lg border border-sky-400/60 bg-[#12161f]/90 px-3 py-1.5 text-xs font-medium text-sky-200 shadow-lg">
+                松手在文档栏中打开文件
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 上下分区可拖拽调节手柄（默认 50% / 50%，双击恢复对半） */}
@@ -1928,6 +1861,19 @@ export const DocDrawer = memo(function DocDrawer({
             style={{ left: `${tabCtxMenu.x}px`, top: `${tabCtxMenu.y}px` }}
             className="fixed z-50 w-[200px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
+            {!ctxTab.loading && (!ctxTab.readOnly || isTabDirty(ctxTab)) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTabCtxMenu(null)
+                  void saveTab(ctxTab.id, 'copy')
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--sm-hover-strong)]"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
+                另存为…
+              </button>
+            )}
             {ctxTab.path && (
               <>
                 <button
@@ -2087,4 +2033,4 @@ export const DocDrawer = memo(function DocDrawer({
         )}
     </aside>
   )
-})
+}

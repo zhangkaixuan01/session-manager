@@ -8,6 +8,7 @@ import type {
   DetectedSession,
   DocFilePayload,
   DocFileStat,
+  DocWorkspace,
   PreparedUpdateInfo,
   PreviewResult,
   ProjectDocEntry,
@@ -29,21 +30,42 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
+async function inspectWithTimeout<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('检查终端状态超时')), 3000)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export const api = {
-  listSessions: (providerId: ProviderId) =>
-    invoke<SessionMeta[]>('list_sessions', { providerId }),
+  listSessions: (providerId: ProviderId) => invoke<SessionMeta[]>('list_sessions', { providerId }),
 
   renameSession: (args: FileArgs & { sessionId: string; newTitle: string }) =>
     invoke<RenameResult>('rename_session', { args }),
 
-  deleteSession: (args: FileArgs) =>
-    invoke<DeleteResult>('delete_session', { args }),
+  deleteSession: (args: FileArgs, confirmed?: string) =>
+    invoke<DeleteResult>('delete_session', { args, confirmed }),
 
-  previewSession: (args: FileArgs) =>
-    invoke<PreviewResult>('preview_session', { args }),
+  previewSession: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args }),
 
-  searchSessionContents: (query: string) =>
-    invoke<Record<string, string>>('search_session_contents', { query }),
+  exportSession: (args: FileArgs) => invoke<number | null>('export_session', { args }),
+
+  searchSessionContents: (
+    query: string,
+    scope: 'sidebar' | 'palette',
+    provider: ProviderId | 'all' = 'all'
+  ) =>
+    invoke<{ hits: Record<string, string>; incomplete: number; limited: boolean }>(
+      'search_session_contents',
+      { query, scope, provider: provider === 'all' ? null : provider }
+    ),
 
   convertSession: (
     args: FileArgs & { sessionId: string; targetProvider?: ProviderId; title?: string }
@@ -65,18 +87,17 @@ export const api = {
 
   statDocFile: (path: string) => invoke<DocFileStat>('stat_doc_file', { path }),
 
-  writeDocFile: (
-    path: string,
-    content: string,
-    lineEnding?: string | null,
-    hasBom?: boolean | null
-  ) =>
-    invoke<DocFileStat>('write_doc_file', {
-      path,
-      content,
-      lineEnding: lineEnding ?? null,
-      hasBom: hasBom ?? null
-    }),
+  writeDocFile: (args: {
+    path: string
+    content: string
+    lineEnding: string
+    hasBom: boolean
+    expectedVersion: string | null
+    protectedPaths: string[]
+  }) => invoke<DocFileStat>('write_doc_file', args),
+
+  loadDocWorkspace: () => invoke<DocWorkspace | null>('load_doc_workspace'),
+  saveDocWorkspace: (workspace: DocWorkspace) => invoke<void>('save_doc_workspace', { workspace }),
 
   listProjectDocs: (dir: string) => invoke<ProjectDocEntry[]>('list_project_docs', { dir }),
 
@@ -85,49 +106,41 @@ export const api = {
 
   revealDocInFolder: (path: string) => invoke<void>('reveal_doc_in_folder', { path }),
 
-  loadTodos: () => invoke<TodoItem[]>('load_todos'),
+  loadTodos: () => invoke<TodoItem[] | null>('load_todos'),
 
   saveTodos: (items: TodoItem[]) => invoke<void>('save_todos', { items }),
 
-  saveClipboardImage: () =>
-    invoke<string | null>('save_clipboard_image'),
+  saveClipboardImage: () => invoke<string | null>('save_clipboard_image'),
 
   ptySpawn: (args: PtySpawnArgs, onEvent: (ev: PtyEvent) => void) => {
     const channel = new Channel<PtyEvent>(onEvent)
     return invoke<PtySpawnResult>('pty_spawn', { args, onEvent: channel })
   },
 
-  ptyWrite: (paneId: string, data: string) =>
-    invoke<void>('pty_write', { paneId, data }),
+  ptyWrite: (paneId: string, data: string) => invoke<void>('pty_write', { paneId, data }),
 
   ptyResize: (paneId: string, cols: number, rows: number) =>
     invoke<void>('pty_resize', { paneId, cols, rows }),
 
-  ptyKill: (paneId: string) =>
-    invoke<void>('pty_kill', { paneId }),
+  ptyKill: (paneId: string) => invoke<void>('pty_kill', { paneId }),
 
-  ptyKillAll: () =>
-    invoke<void>('pty_kill_all'),
+  ptyKillAll: () => invoke<void>('pty_kill_all'),
 
-  ptySyncCwd: (paneId: string, cwd: string) =>
-    invoke<void>('pty_sync_cwd', { paneId, cwd }),
+  ptySyncCwd: (paneId: string, cwd: string) => invoke<void>('pty_sync_cwd', { paneId, cwd }),
 
-  ptyPollCwd: (paneId: string) =>
-    invoke<string | null>('pty_poll_cwd', { paneId }),
+  ptyPollCwd: (paneId: string) => invoke<string | null>('pty_poll_cwd', { paneId }),
 
   ptyInspect: (paneId: string) =>
-    invoke<PtyInspectResult>('pty_inspect', { paneId }),
+    inspectWithTimeout(invoke<PtyInspectResult>('pty_inspect', { paneId })),
 
-  ptyHasAnyBusy: () =>
-    invoke<boolean>('pty_has_any_busy'),
+  ptyHasAnyBusy: () => inspectWithTimeout(invoke<boolean>('pty_has_any_busy')),
 
   ptyDetectSession: (paneId: string, claimedIds: string[]) =>
     invoke<DetectedSession | null>('pty_detect_session', { paneId, claimedIds }),
 
   resolveGitBranch: (cwd: string) => invoke<string | null>('resolve_git_branch', { cwd }),
 
-  setTheme: (theme: 'light' | 'dark') =>
-    invoke<void>('set_theme', { theme }),
+  setTheme: (theme: 'light' | 'dark') => invoke<void>('set_theme', { theme }),
 
   setWindowAttention: (title: string, requestAttention: boolean) =>
     invoke<void>('set_window_attention', { title, requestAttention }),
@@ -139,25 +152,20 @@ export const api = {
   onNotificationActivated: (handler: (paneId: string) => void): Promise<() => void> =>
     listen<{ paneId: string }>('notification-activated', (ev) => handler(ev.payload.paneId)),
 
-  checkUpdates: () =>
-    invoke<UpdateCheckResult>('check_updates'),
+  checkUpdates: () => invoke<UpdateCheckResult>('check_updates'),
 
   prepareUpdate: (version: string, onProgress: (ev: UpdateProgressEvent) => void) => {
     const channel = new Channel<UpdateProgressEvent>(onProgress)
     return invoke<PreparedUpdateInfo>('prepare_update', { version, onProgress: channel })
   },
 
-  applyUpdate: (version: string) =>
-    invoke<{ exiting: boolean }>('apply_update', { version }),
+  applyUpdate: (version: string) => invoke<{ exiting: boolean }>('apply_update', { version }),
 
-  openExternal: (url: string) =>
-    invoke<void>('open_external', { url }),
+  openExternal: (url: string) => invoke<void>('open_external', { url }),
 
-  openWebLink: (url: string) =>
-    invoke<void>('open_web_link', { url }),
+  openWebLink: (url: string) => invoke<void>('open_web_link', { url }),
 
-  appInfo: () =>
-    invoke<AppInfo>('app_info'),
+  appInfo: () => invoke<AppInfo>('app_info'),
 
   copyText: (text: string) => writeText(text),
 

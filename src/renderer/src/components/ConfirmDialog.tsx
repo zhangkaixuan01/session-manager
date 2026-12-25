@@ -32,7 +32,12 @@ export function ConfirmDialog({
   }, [busy])
 
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal
+      title={title}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+    >
       <div className="space-y-3 px-5 py-4">{children}</div>
       <div className="flex justify-end gap-2 border-t border-[var(--sm-border)] px-5 py-3">
         <button
@@ -49,9 +54,7 @@ export function ConfirmDialog({
           onClick={onConfirm}
           disabled={busy}
           className={`inline-flex min-w-24 items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${
-            danger
-              ? 'bg-red-600 text-white'
-              : 'bg-[var(--sm-fg)] text-[var(--sm-surface)]'
+            danger ? 'bg-red-600 text-white' : 'bg-[var(--sm-fg)] text-[var(--sm-surface)]'
           }`}
         >
           {showSpinner && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -63,11 +66,13 @@ export function ConfirmDialog({
 }
 
 export function DeleteConfirmDialog({
+  checkPaths,
   session,
   onClose,
   onConfirm,
   busy
 }: {
+  checkPaths?: string[]
   session: { title: string | null; sessionId: string; sourcePath: string }
   onClose: () => void
   onConfirm: () => void
@@ -76,7 +81,7 @@ export function DeleteConfirmDialog({
   return (
     <ConfirmDialog
       title="移入回收站"
-      confirmText="移入回收站"
+      confirmText={checkPaths ? '仍然移入回收站' : '移入回收站'}
       danger
       onClose={onClose}
       onConfirm={onConfirm}
@@ -88,10 +93,18 @@ export function DeleteConfirmDialog({
         吗？
       </p>
       <p className="break-all rounded-lg border border-[var(--sm-border)] bg-[var(--sm-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--sm-muted)]">
-        {session.sourcePath}
+        {checkPaths
+          ? checkPaths.map((p) => (
+              <span key={p} className="block">
+                {p}
+              </span>
+            ))
+          : session.sourcePath}
       </p>
       <p className="text-xs leading-relaxed text-[var(--sm-muted)]">
-        会话及同名关联文件将移入系统回收站，可随时恢复。
+        {checkPaths
+          ? '检测到可能使用该会话的外部 CLI，无法确认是否仍在运行。请先核对以上路径，继续可能中断会话记录。'
+          : '会话及同名关联文件将移入系统回收站。'}
       </p>
     </ConfirmDialog>
   )

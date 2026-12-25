@@ -1,3 +1,4 @@
+import { cleanDirectory, TITLE_LIMIT, titleBytes } from '../utils'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Terminal } from '@xterm/xterm'
@@ -14,7 +15,6 @@ import {
   ChevronDown,
   ChevronUp,
   Columns2,
-  Compass,
   Eraser,
   GitBranch,
   Maximize2,
@@ -24,9 +24,7 @@ import {
   RotateCcw,
   Rows2,
   Search,
-  Sparkles,
   SquareTerminal,
-  Terminal as TerminalIcon,
   X
 } from 'lucide-react'
 import type {
@@ -41,11 +39,14 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
+import { ProviderLogo } from '../components/ProviderLogo'
 import {
   baseName,
   conversionTargetsFor,
   formatPastedPath,
   isImeComposing,
+  providerDotClass,
+  providerLabel,
   providerShortLabel
 } from '../utils'
 import {
@@ -98,11 +99,7 @@ export interface TerminalPaneCardProps {
   onAdjustFontSize: (paneId: string, delta: number | 'reset') => void
   onRestartPane: (paneId: string) => void
   onCwdChanged: (paneId: string, nextCwd: string) => void
-  onSplit: (
-    targetPaneId: string,
-    direction: SplitDirection,
-    launchKind: PtyLaunchKind
-  ) => void
+  onSplit: (targetPaneId: string, direction: SplitDirection, launchKind: PtyLaunchKind) => void
   onToggleZoom: (paneId: string) => void
   onEqualize: () => void
   onGroupByProject: () => void
@@ -116,13 +113,17 @@ export interface TerminalPaneCardProps {
   onSessionAutoDetected: (
     paneId: string,
     detected: {
+      incarnation: number
       providerId: ProviderId
       sessionId: string
       sourcePath: string
       title: string | null
     }
   ) => void
-  onSpawnMeta: (paneId: string, meta: { cwd: string; shellLabel: string; cwdFallback: boolean }) => void
+  onSpawnMeta: (
+    paneId: string,
+    meta: { cwd: string; shellLabel: string; cwdFallback: boolean }
+  ) => void
   onStatusChange: (
     paneId: string,
     status: PaneRuntimeStatus,
@@ -189,34 +190,6 @@ const FONT_FAMILY =
   '"Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco, "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace'
 
 const pendingPtyKills = new Map<string, ReturnType<typeof setTimeout>>()
-
-function accentForAgent(kind: TerminalPaneModel['agentKind']): {
-  bar: string
-  icon: string
-} {
-  if (kind === 'claude') {
-    return {
-      bar: 'bg-[#c66a4b]',
-      icon: 'text-[#c66a4b]'
-    }
-  }
-  if (kind === 'codex') {
-    return {
-      bar: 'bg-[#1d8f6e]',
-      icon: 'text-[#1d8f6e]'
-    }
-  }
-  if (kind === 'gemini') {
-    return {
-      bar: 'bg-[#3b82f6]',
-      icon: 'text-[#3b82f6]'
-    }
-  }
-  return {
-    bar: 'bg-[var(--sm-fg)]/60',
-    icon: 'text-[var(--sm-muted)]'
-  }
-}
 
 export const TerminalPaneCard = memo(function TerminalPaneCard({
   pane,
@@ -306,7 +279,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         return
       }
     } catch {
-      // fallback to immediate close if inspection unavailable
+      setBusyCloseChildren([])
+      return
     }
     onCloseConfirmed(pane.id)
   }, [pane.id, onCloseConfirmed])
@@ -472,7 +446,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     }
 
     let disposed = false
+    let phase: 'starting' | 'running' | 'exited' | 'failed' = 'starting'
     let spawned = false
+    let bindingEpoch = 0
+    let detecting = false
     let oscOwnedStatus = false
     let outputIdleTimer: ReturnType<typeof setTimeout> | null = null
     let promptCheckTimer: ReturnType<typeof setTimeout> | null = null
@@ -626,7 +603,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     const unregisterPaster = registerPanePaster(pane.id, (text) => term.paste(text))
 
     const syncLiveCwd = (rawDir: string) => {
-      const cleaned = rawDir.trim().replace(/[\\/]+$/, '')
+      const cleaned = cleanDirectory(rawDir)
       if (!cleaned || cleaned === latestRef.current.pane.cwd) return
       void api.ptySyncCwd(pane.id, cleaned).catch(() => {})
       latestRef.current.onCwdChanged(pane.id, cleaned)
@@ -656,6 +633,23 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     }
 
     const handleOuterShellPrompt = (dir: string) => {
+      syncLiveCwd(dir)
+      const epoch = ++bindingEpoch
+      const current = latestRef.current.pane
+      if (current.agentKind === 'shell' && !current.boundSessionId) {
+        resetShell()
+        return
+      }
+      // An agent may publish its own OSC 7 cwd. It is still bound while its process is alive.
+      void api
+        .ptyInspect(pane.id)
+        .then((info) => {
+          if (!disposed && epoch === bindingEpoch && info.alive && !info.hasRunningChildren)
+            resetShell()
+        })
+        .catch(() => {})
+    }
+    const resetShell = () => {
       releaseProgramStatus()
       oscOwnedStatus = false
       atShellPrompt = true
@@ -672,12 +666,18 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         clearTimeout(titleRestTimer)
         titleRestTimer = null
       }
+      bindingEpoch++
       const curr = latestRef.current.pane
-      if (curr.status === 'working' || curr.attention === 'needs-input') {
+      if (
+        curr.status !== 'exited' &&
+        (curr.agentKind !== 'shell' ||
+          curr.boundSessionId ||
+          curr.status === 'working' ||
+          curr.attention)
+      ) {
         latestRef.current.onStatusChange(pane.id, 'idle', null, false, 'shell', turnSeq)
       }
       gitRefreshRef.current()
-      syncLiveCwd(dir)
     }
 
     // Windows Terminal OSC 9;9;<cwd> 实时目录跟踪；其余 OSC 9;<文本> 是 CLI 发出的桌面通知
@@ -734,7 +734,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         latestRef.current.onStatusChange(pane.id, 'idle', agent, true, undefined, turnSeq)
       } else if (report.state === 'done' || report.state === 'error') {
         if (turnSeq > 0 && doneSettledAt === 0) doneSettledAt = Date.now()
-        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, 'done', turnSeq)
+        latestRef.current.onStatusChange(pane.id, 'idle', agent, false, report.state, turnSeq)
       } else {
         if (turnSeq > 0 && doneSettledAt === 0 && latestRef.current.pane.status === 'working') {
           doneSettledAt = Date.now()
@@ -821,7 +821,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       }
       // 纯键盘方向切换相邻分屏焦点：Alt + 方向键（macOS 同时兼容 Cmd+Option+方向键）
       if (
-        (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (!ev.metaKey || mac)) &&
+        ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.shiftKey &&
+        (!ev.metaKey || mac) &&
         (ev.key === 'ArrowLeft' ||
           ev.key === 'ArrowRight' ||
           ev.key === 'ArrowUp' ||
@@ -908,11 +911,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     })
 
     const dataSub = term.onData((input) => {
-      if (!spawned || disposed) return
+      if (phase !== 'running' || disposed) return
       // 兜底：丢弃仍可能漏过来的右键鼠标上报（右键只用于菜单，不写入 PTY）
       if (isRightButtonMouseReport(input)) return
-      const activeUserAction =
-        !isAutomaticTerminalReply(input) && !isPassiveMouseReport(input)
+      const activeUserAction = !isAutomaticTerminalReply(input) && !isPassiveMouseReport(input)
       if (activeUserAction) {
         const now = Date.now()
         lastActivityAt = now
@@ -943,7 +945,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           )
         }
       }
-      void api.ptyWrite(pane.id, input).catch(() => {})
+      void api.ptyWrite(pane.id, input).catch((err) => {
+        if (!disposed) latestRef.current.onToast('error', String(err))
+      })
       if (
         latestRef.current.isMac &&
         latestRef.current.pane.agentKind === 'shell' &&
@@ -998,8 +1002,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             turnSeq
           )
         } else {
-          const needsInput =
-            Boolean(forceNeedsInput) || detectNeedsInputPrompt(recentOutputTail)
+          const needsInput = Boolean(forceNeedsInput) || detectNeedsInputPrompt(recentOutputTail)
           if (
             !needsInput &&
             turnSeq > 0 &&
@@ -1051,14 +1054,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             if (!needsInput && turnSeq > 0 && doneSettledAt === 0) {
               doneSettledAt = Date.now()
             }
-            latestRef.current.onStatusChange(
-              pane.id,
-              'idle',
-              null,
-              needsInput,
-              undefined,
-              turnSeq
-            )
+            latestRef.current.onStatusChange(pane.id, 'idle', null, needsInput, undefined, turnSeq)
           }, 1500)
         }
       }
@@ -1097,7 +1093,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
             rows
           },
           (ev) => {
-            if (disposed) return
+            if (disposed || phase === 'exited') return
             if (ev.type === 'output') {
               lastActivityAt = Date.now()
               const chunkStr = ev.text
@@ -1193,13 +1189,16 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 term.write(pendingWriteBuf)
                 pendingWriteBuf = ''
               }
+              phase = 'exited'
+              bindingEpoch++
               latestRef.current.onStatusChange(pane.id, 'exited', null, false, undefined, turnSeq)
               term.writeln('\r\n\x1b[90m[终端进程已结束 — 按 Enter 键可原地重新启动]\x1b[0m')
             }
           }
         )
         .then((res) => {
-          if (disposed) return
+          if (disposed || phase !== 'starting') return
+          phase = 'running'
           latestRef.current.onSpawnMeta(pane.id, {
             cwd: res.effectiveCwd,
             shellLabel: res.shellLabel,
@@ -1229,6 +1228,9 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         })
         .catch((err) => {
           if (!disposed) {
+            phase = 'failed'
+            latestRef.current.onStatusChange(pane.id, 'exited', null, false, undefined, turnSeq)
+            if (latestRef.current.isFocused) term.focus()
             term.writeln(`\r\n\x1b[31m启动终端失败：${String(err)}\x1b[0m`)
           }
         })
@@ -1247,20 +1249,30 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
 
     // Auto-detect newly started Claude / Codex sessionId in unbound panes
     const detectTimer = setInterval(() => {
-      if (disposed || !spawned) return
+      if (disposed || phase !== 'running' || detecting) return
       if (typeof document !== 'undefined' && document.hidden) return
       const curr = latestRef.current.pane
       if (curr.status === 'exited' || curr.boundSessionId) return
       if (Date.now() - lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000) return
 
+      detecting = true
+      const epoch = bindingEpoch
       void api
         .ptyDetectSession(pane.id, latestRef.current.allClaimedSessionIds)
         .then((found) => {
-          if (!disposed && found) {
-            latestRef.current.onSessionAutoDetected(pane.id, found)
+          if (!disposed && epoch === bindingEpoch && found) {
+            const live = latestRef.current.pane
+            if (live.agentKind !== 'shell' && live.agentKind !== found.providerId) return
+            latestRef.current.onSessionAutoDetected(pane.id, {
+              ...found,
+              incarnation: pane.incarnation
+            })
           }
         })
         .catch(() => {})
+        .finally(() => {
+          detecting = false
+        })
     }, 3000)
 
     return () => {
@@ -1372,10 +1384,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     term.clearTextureAtlas()
     try {
       fitRef.current?.fit()
-      if (
-        term.cols !== lastPtySizeRef.current.cols ||
-        term.rows !== lastPtySizeRef.current.rows
-      ) {
+      if (term.cols !== lastPtySizeRef.current.cols || term.rows !== lastPtySizeRef.current.rows) {
         lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
         void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
       }
@@ -1419,10 +1428,13 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     if (resizeThrottleRef.current.timer) {
       clearTimeout(resizeThrottleRef.current.timer)
     }
-    resizeThrottleRef.current.timer = setTimeout(() => {
-      resizeThrottleRef.current.timer = null
-      applyFit()
-    }, Math.max(8, 32 - elapsed))
+    resizeThrottleRef.current.timer = setTimeout(
+      () => {
+        resizeThrottleRef.current.timer = null
+        applyFit()
+      },
+      Math.max(8, 32 - elapsed)
+    )
     return () => {
       if (resizeThrottleRef.current.timer) {
         clearTimeout(resizeThrottleRef.current.timer)
@@ -1469,8 +1481,12 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
   }, [moreMenuPos, ctxMenu])
 
   const submitRename = useCallback(() => {
-    setRenaming(false)
     const trimmed = renameDraft.trim()
+    if (titleBytes(trimmed) > TITLE_LIMIT) {
+      latestRef.current.onToast('error', '标题超过 512 字节，请缩短后再保存')
+      return
+    }
+    setRenaming(false)
     onRenamePane(pane, trimmed === '' ? null : trimmed)
     restoreTerminalFocus()
   }, [pane, renameDraft, onRenamePane, restoreTerminalFocus])
@@ -1485,7 +1501,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
     }
   }, [])
 
-  const accent = accentForAgent(pane.agentKind)
+  const accentBar =
+    pane.agentKind === 'shell' ? 'bg-[var(--sm-fg)]/60' : providerDotClass(pane.agentKind)
   const dirShort = pane.cwd ? baseName(pane.cwd) : '~'
   const mod = isMac ? '⌘' : 'Ctrl+'
   const canSessionForkOrConvert = Boolean(
@@ -1578,7 +1595,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
       {/* 多分屏激活态顶部 2px 焦点指示线（单屏不画多余线条） */}
       {canZoom && isFocused && (
         <div
-          className={`pointer-events-none absolute inset-x-1.5 top-0 z-20 h-[2px] rounded-b-full ${accent.bar}`}
+          className={`pointer-events-none absolute inset-x-1.5 top-0 z-20 h-[2px] rounded-b-full ${accentBar}`}
         />
       )}
 
@@ -1615,23 +1632,21 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         {/* 终端 / Agent 类型图标（超窄屏 <135px 自动让位给任务标题） */}
         {showLeadIcon && (
           <span
-            className={`flex shrink-0 items-center ${
+            className={`flex shrink-0 items-center ${pane.status === 'working' ? 'animate-pulse' : ''}`}
+            title={
               pane.agentKind === 'shell'
-                ? isFocused
-                  ? 'text-[var(--sm-fg)]'
-                  : 'text-[var(--sm-muted)]'
-                : accent.icon
-            } ${pane.status === 'working' ? 'animate-pulse' : ''}`}
-            title={pane.cwd}
+                ? pane.cwd
+                : `${providerLabel(pane.agentKind)} · ${pane.cwd}`
+            }
           >
-            {pane.agentKind === 'claude' ? (
-              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
-            ) : pane.agentKind === 'codex' ? (
-              <TerminalIcon className="h-3.5 w-3.5" strokeWidth={1.85} />
-            ) : pane.agentKind === 'gemini' ? (
-              <Compass className="h-3.5 w-3.5" strokeWidth={1.85} />
+            {pane.agentKind === 'shell' ? (
+              <SquareTerminal
+                size={14}
+                strokeWidth={1.85}
+                className={isFocused ? 'text-[var(--sm-fg)]' : 'text-[var(--sm-muted)]'}
+              />
             ) : (
-              <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.85} />
+              <ProviderLogo provider={pane.agentKind} size={16} />
             )}
           </span>
         )}
@@ -1662,7 +1677,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
                 }
                 submitRename()
               }}
-              maxLength={160}
+              aria-invalid={titleBytes(renameDraft) > TITLE_LIMIT}
+              title={titleBytes(renameDraft) + ' / ' + TITLE_LIMIT + ' 字节'}
               placeholder="输入任务/会话名称…"
               className="h-[22px] w-full max-w-52 min-w-0 rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1.5 text-xs font-medium text-[var(--sm-fg)] outline-none"
             />
@@ -1727,6 +1743,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
               <Bell className="h-2.5 w-2.5" />
               {paneWidth >= 210 && <span>待确认</span>}
             </span>
+          ) : !isFocused && pane.attention === 'error' ? (
+            <span className="shrink-0 text-xs text-red-500">失败</span>
           ) : (
             !isFocused &&
             (pane.attention === 'done' || pane.unreadDone) && (
@@ -1745,9 +1763,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
         <div
           data-no-pane-drag=""
           className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
-            isFocused || moreMenuOpen
-              ? 'opacity-100'
-              : 'opacity-0 group-hover/pane:opacity-100'
+            isFocused || moreMenuOpen ? 'opacity-100' : 'opacity-0 group-hover/pane:opacity-100'
           }`}
         >
           {showInlineSplitActions && (
@@ -1824,7 +1840,10 @@ export const TerminalPaneCard = memo(function TerminalPaneCard({
           }`}
         >
           <span className="truncate">
-            正在运行 <strong className="font-mono">{busyCloseChildren.slice(0, 2).join(', ')}</strong>，确定终止并关闭？
+            {busyCloseChildren.length
+              ? '正在运行 ' + busyCloseChildren.slice(0, 2).join(', ')
+              : '无法确认终端运行状态'}
+            ，确定终止并关闭？
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button

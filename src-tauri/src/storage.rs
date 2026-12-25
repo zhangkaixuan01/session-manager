@@ -217,6 +217,101 @@ pub fn read_lines(p: &Path, max_lines: usize, max_bytes: u64) -> Result<Vec<Valu
     Ok(out)
 }
 
+/// A bounded JSONL reader. Oversized rows are drained without retaining their contents.
+pub struct Records {
+    reader: Box<dyn BufRead>,
+    line: Vec<u8>,
+    number: usize,
+    read: u64,
+    strict: bool,
+    skipped: usize,
+    exhausted: bool,
+}
+impl Records {
+    pub fn open(path: &Path, strict: bool) -> Result<Self> {
+        Ok(Self {
+            reader: reader(path)?,
+            line: Vec::new(),
+            number: 0,
+            read: 0,
+            strict,
+            skipped: 0,
+            exhausted: false,
+        })
+    }
+    pub fn warning(&self) -> Option<String> {
+        if self.exhausted {
+            Some(format!(
+                "已达到 64 MiB 读取上限，可能缺少最新消息。另跳过 {} 条记录",
+                self.skipped
+            ))
+        } else if self.skipped > 0 {
+            Some(format!(
+                "已跳过 {} 条损坏或超过 8 MiB 的记录，内容可能不完整",
+                self.skipped
+            ))
+        } else {
+            None
+        }
+    }
+    pub fn next_record(&mut self) -> Result<Option<Value>> {
+        while !self.exhausted {
+            self.number += 1;
+            self.line.clear();
+            let mut count = self
+                .reader
+                .by_ref()
+                .take((MAX_HISTORY - self.read + 1).min(MAX_LINE + 1))
+                .read_until(b'\n', &mut self.line)
+                .map_err(|e| e.to_string())? as u64;
+            if count == 0 {
+                return Ok(None);
+            }
+            if count > MAX_LINE && !self.line.ends_with(b"\n") {
+                count += self
+                    .reader
+                    .by_ref()
+                    .take(MAX_HISTORY - self.read - count + 1)
+                    .skip_until(b'\n')
+                    .map_err(|e| e.to_string())? as u64;
+            }
+            self.read += count;
+            if self.read > MAX_HISTORY {
+                self.exhausted = true;
+                if self.strict {
+                    return Err("会话超过安全读取上限，未生成不完整副本".into());
+                }
+                break;
+            }
+            if count <= MAX_LINE {
+                if self.line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                if let Ok(v @ Value::Object(_)) = serde_json::from_slice(&self.line) {
+                    return Ok(Some(v));
+                }
+            }
+            if self.strict {
+                return Err(format!(
+                    "第 {} 行记录无效或超过 8 MiB，已取消转换",
+                    self.number
+                ));
+            }
+            self.skipped += 1;
+        }
+        Ok(None)
+    }
+}
+
+pub fn strict_history(path: &Path) -> Result<Vec<Value>> {
+    let mut records = Records::open(path, true)?;
+    let mut out = Vec::new();
+    while let Some(row) = records.next_record()? {
+        out.push(row);
+    }
+    Ok(out)
+}
+
 pub fn head(p: &Path, count: usize) -> Result<Vec<Value>> {
     read_lines(p, count, MAX_HISTORY)
 }
@@ -403,7 +498,13 @@ pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
 }
 
 pub fn normalize_dir_key(dir: &str) -> String {
-    let trimmed = dir.trim().trim_end_matches(['/', '\\']);
+    let raw = dir.trim();
+    let mut trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() && !raw.is_empty() {
+        trimmed = &raw[..1];
+    } else if trimmed.len() == 2 && trimmed.ends_with(':') && raw.len() > 2 {
+        trimmed = &raw[..3];
+    }
     if cfg!(windows) {
         trimmed.replace('/', "\\").to_lowercase()
     } else {
@@ -467,14 +568,24 @@ pub fn append(p: &Path, value: &Value) -> Result<()> {
 
 pub fn write_new(p: &Path, lines: &[Value]) -> Result<()> {
     fs::create_dir_all(p.parent().ok_or("无效目标目录")?).map_err(|e| e.to_string())?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(p)
+    let mut file = tempfile::NamedTempFile::new_in(p.parent().ok_or("无效目录")?)
         .map_err(|e| e.to_string())?;
-    for line in lines {
-        serde_json::to_writer(&mut file, line).map_err(|e| e.to_string())?;
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
+    {
+        let mut output = std::io::BufWriter::new(&mut file);
+        for line in lines {
+            serde_json::to_writer(&mut output, line).map_err(|e| e.to_string())?;
+            output.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        output.flush().map_err(|e| e.to_string())?;
     }
-    file.sync_all().map_err(|e| e.to_string())
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    let mut check = Records::open(file.path(), true)?;
+    for line in lines {
+        if check.next_record()?.as_ref() != Some(line) {
+            return Err("副本校验未通过".into());
+        }
+    }
+    drop(check);
+    file.persist_noclobber(p).map_err(|e| e.error.to_string())?;
+    Ok(())
 }

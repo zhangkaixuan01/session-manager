@@ -42,6 +42,7 @@ export interface PreviewMessage {
 }
 
 export interface PreviewResult {
+  warning?: string | null
   messages: PreviewMessage[]
   truncated: boolean
 }
@@ -55,6 +56,8 @@ export interface RenameResult {
 }
 
 export interface DeleteResult {
+  confirmation?: string
+  paths?: string[]
   ok: boolean
   error?: string
   /** 一并移入回收站的关联文件数（Claude sidecar / Codex 兄弟形态） */
@@ -91,10 +94,7 @@ export interface AppInfo {
 }
 
 export type UpdateInstallKind =
-  | 'windows-installer'
-  | 'windows-portable'
-  | 'macos-dmg'
-  | 'browser-only'
+  'windows-installer' | 'windows-portable' | 'macos-dmg' | 'browser-only'
 
 /** 检查更新结果（GitHub Releases latest） */
 export interface UpdateCheckResult {
@@ -137,9 +137,9 @@ export interface PreparedUpdateInfo {
 export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex' | 'gemini'
 export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
-export type PaneAttentionKind = 'needs-input' | 'done' | null
+export type PaneAttentionKind = 'error' | 'needs-input' | 'done' | null
 /** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入；shell = 已退回外层交互式 Shell 提示符 */
-export type PaneStatusSignal = 'done' | 'ack' | 'shell'
+export type PaneStatusSignal = 'error' | 'done' | 'ack' | 'shell'
 
 export interface BoundSessionLiveState {
   paneId: string
@@ -166,9 +166,7 @@ export interface PtySpawnResult {
   spawnedAtMs: number
 }
 
-export type PtyEvent =
-  | { type: 'output'; text: string }
-  | { type: 'exit'; code: number | null }
+export type PtyEvent = { type: 'output'; text: string } | { type: 'exit'; code: number | null }
 
 export interface PtyInspectResult {
   alive: boolean
@@ -237,6 +235,7 @@ export interface TerminalPaneModel {
 export interface DocFilePayload {
   path: string
   content: string
+  version: string
   mtimeMs: number | null
   sizeBytes: number
   readOnly: boolean
@@ -254,8 +253,24 @@ export interface DocOpenRequest {
 
 export interface DocFileStat {
   exists: boolean
+  version: string | null
   mtimeMs: number | null
   sizeBytes: number
+}
+
+export interface DocWorkspace {
+  width?: number
+  fontSize?: number
+  docSplitRatio?: number
+  activeTabId?: string
+  tabs: Array<{
+    id: string
+    path: string | null
+    unsavedDraft?: string | null
+    baseVersion?: string | null
+    kind?: string
+  }>
+  recentPaths?: string[]
 }
 
 export interface ProjectDocEntry {

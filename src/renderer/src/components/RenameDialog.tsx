@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { SessionMeta } from '@shared/types'
-import { isImeComposing } from '../utils'
+import { isImeComposing, TITLE_LIMIT, titleBytes } from '../utils'
 import { Modal } from './Modal'
 
 /** 重命名对话框：预填当前生效标题，中文输入法 IME 安全回车提交 */
@@ -22,7 +22,7 @@ export function RenameDialog({
   }, [session.sessionId])
 
   const submit = () => {
-    if (title.trim() === '') return
+    if (title.trim() === '' || titleBytes(title) > TITLE_LIMIT) return
     onSubmit(title.trim())
   }
 
@@ -35,7 +35,9 @@ export function RenameDialog({
           </div>
         )}
         <div className="space-y-1.5">
-          <label className="text-xs text-[var(--sm-muted)]">会话标题</label>
+          <label className="text-xs text-[var(--sm-muted)]">
+            会话标题 · {titleBytes(title)} / {TITLE_LIMIT} 字节
+          </label>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -45,12 +47,15 @@ export function RenameDialog({
                 submit()
               }
             }}
-            maxLength={200}
+            aria-invalid={titleBytes(title) > TITLE_LIMIT}
             placeholder="输入会话标题"
             className="w-full rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-canvas)] px-3 py-2 text-sm text-[var(--sm-fg)] outline-none focus:border-sky-500/60 focus:ring-1 focus:ring-sky-500/30"
           />
         </div>
-        <div className="truncate font-mono text-[11px] text-[var(--sm-muted)]" title={session.sourcePath}>
+        <div
+          className="truncate font-mono text-[11px] text-[var(--sm-muted)]"
+          title={session.sourcePath}
+        >
           {session.sourcePath}
         </div>
       </div>
@@ -66,7 +71,7 @@ export function RenameDialog({
           type="button"
           data-primary="true"
           onClick={submit}
-          disabled={title.trim() === ''}
+          disabled={title.trim() === '' || titleBytes(title) > TITLE_LIMIT}
           className="rounded-lg bg-[var(--sm-fg)] px-4 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           保存名称

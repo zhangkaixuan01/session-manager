@@ -5,25 +5,19 @@ import {
   ArrowRightLeft,
   ArrowUp,
   Check,
-  Compass,
   Copy,
+  Download,
   Loader2,
   Play,
-  Sparkles,
-  Terminal,
   TriangleAlert,
   User,
   X
 } from 'lucide-react'
-import type {
-  PreviewMessage,
-  ProviderAvailability,
-  ProviderId,
-  SessionMeta
-} from '@shared/types'
+import type { PreviewMessage, ProviderAvailability, ProviderId, SessionMeta } from '@shared/types'
 import { api } from '../api'
 import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
 import { MarkdownContent } from './MarkdownRenderer'
+import { ProviderLogo } from './ProviderLogo'
 
 interface MessageTurnGroup {
   role: 'user' | 'assistant'
@@ -83,6 +77,7 @@ export function PreviewDrawer({
     [q.data?.messages]
   )
 
+  const [exportNote, setExportNote] = useState('')
   const [copiedAll, setCopiedAll] = useState(false)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
@@ -92,7 +87,8 @@ export function PreviewDrawer({
   }, [])
   useEffect(() => {
     setCopiedAll(false)
-  }, [session?.sessionId])
+    setExportNote('')
+  }, [session?.sourcePath])
 
   const copyConversationMarkdown = useCallback(async () => {
     if (!session || turnGroups.length === 0) return
@@ -114,8 +110,8 @@ export function PreviewDrawer({
       setCopiedAll(true)
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = setTimeout(() => setCopiedAll(false), 1500)
-    } catch {
-      // 剪贴板不可用时保持静默
+    } catch (e) {
+      setExportNote('复制失败，' + String(e))
     }
   }, [session, turnGroups])
 
@@ -138,15 +134,21 @@ export function PreviewDrawer({
     }
   }, [])
 
-  // 加载完成后默认滚动到底部最新消息处
+  const viewed = useRef<string | null>(null)
+  const scrollAnchor = useRef({ bottom: true, top: 0 })
+  // 同一文件刷新正文时保留正在阅读的位置。
   useEffect(() => {
     if (!q.data || !scrollRef.current) return
     const el = scrollRef.current
     requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight
+      el.scrollTop =
+        viewed.current !== session?.sourcePath || scrollAnchor.current.bottom
+          ? el.scrollHeight
+          : scrollAnchor.current.top
+      viewed.current = session?.sourcePath ?? null
       syncScrollEdgeState()
     })
-  }, [session?.sessionId, q.data, syncScrollEdgeState])
+  }, [session?.sourcePath, q.data, syncScrollEdgeState])
 
   const scrollToTop = useCallback(() => {
     const el = scrollRef.current
@@ -220,13 +222,7 @@ export function PreviewDrawer({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              {session.providerId === 'claude' ? (
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#c66a4b]" />
-              ) : session.providerId === 'codex' ? (
-                <Terminal className="h-3.5 w-3.5 shrink-0 text-[#1d8f6e]" />
-              ) : (
-                <Compass className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />
-              )}
+              <ProviderLogo provider={session.providerId} />
               <span
                 className="truncate text-[13px] font-semibold text-[var(--sm-fg)]"
                 title={session.title ?? undefined}
@@ -247,13 +243,33 @@ export function PreviewDrawer({
                 {session.sessionId.slice(0, 8)}
               </span>
               <span>·</span>
-              <span className="shrink-0">{formatTime(session.lastActiveAt ?? session.createdAt)}</span>
+              <span className="shrink-0">
+                {formatTime(session.lastActiveAt ?? session.createdAt)}
+              </span>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              title={copiedAll ? '已复制' : '复制对话为 Markdown'}
+              title="导出完整对话为 Markdown"
+              className="rounded p-1 hover:bg-[var(--sm-hover)]"
+              onClick={async () => {
+                try {
+                  const count = await api.exportSession({
+                    providerId: session.providerId,
+                    sourcePath: session.sourcePath
+                  })
+                  if (count != null) setExportNote(`已导出 ${count} 条消息`)
+                } catch (e) {
+                  setExportNote(String(e))
+                }
+              }}
+            >
+              <Download className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              title={copiedAll ? '已复制' : '复制当前预览为 Markdown'}
               disabled={!hasMessages}
               onClick={() => void copyConversationMarkdown()}
               className="rounded-md p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -307,17 +323,27 @@ export function PreviewDrawer({
       </header>
 
       {/* 对话内容流 + 右下角悬浮置顶 / 置底圆钮 */}
+      {(exportNote || q.data?.warning || q.data?.truncated) && (
+        <div role="status" className="px-4 py-1 text-xs text-[var(--sm-muted)]">
+          {exportNote ||
+            q.data?.warning ||
+            '预览最多显示 500 条、1 MiB。复制仅包含当前预览，可导出完整对话。'}
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
-          onScroll={syncScrollEdgeState}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            if (q.data)
+              scrollAnchor.current = {
+                top: el.scrollTop,
+                bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 20
+              }
+            syncScrollEdgeState()
+          }}
           className="h-full space-y-5 overflow-y-auto px-3.5 pt-3.5 pb-16"
         >
-          {q.data?.truncated && (
-            <div className="rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-3 py-1.5 text-center text-[11px] text-[var(--sm-muted)]">
-              已截取最近 500 条 / 1MB 内的最新对话
-            </div>
-          )}
           {q.isLoading && (
             <div className="flex items-center justify-center gap-2 p-8 text-xs text-[var(--sm-muted)]">
               <Loader2 className="h-4 w-4 animate-spin" /> 正在读取最近对话…
@@ -421,13 +447,7 @@ const TurnGroupView = memo(function TurnGroupView({
                 : 'bg-[#3b82f6]/14 text-[#1d4ed8] dark:bg-[#3b82f6]/18 dark:text-[#7aa2f7]'
           }`}
         >
-          {providerId === 'claude' ? (
-            <Sparkles className="h-2.5 w-2.5" strokeWidth={2.1} />
-          ) : providerId === 'codex' ? (
-            <Terminal className="h-2.5 w-2.5" strokeWidth={2.1} />
-          ) : (
-            <Compass className="h-2.5 w-2.5" strokeWidth={2.1} />
-          )}
+          <ProviderLogo provider={providerId} size={12} decorative />
           <span>{providerShortLabel(providerId)}</span>
         </span>
         {endTs !== null && (
