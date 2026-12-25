@@ -46,13 +46,14 @@ async function setup(browser, scenario) {
     }
     window.state = state
     if (s.startsWith('term')) {
+      const two = s === 'term-collision' || s === 'term-split'
       const pane = (id) => ({
         id,
         cwd: '/demo',
         launchKind: 'codex',
         agentKind: 'codex',
         customTitle: 'pane ' + id,
-        ...(s === 'term-collision' || s === 'term-split'
+        ...(two || s === 'term-controls'
           ? {}
           : {
               boundProviderId: 'codex',
@@ -61,7 +62,6 @@ async function setup(browser, scenario) {
             })
       })
       const leaf = (paneId) => ({ type: 'leaf', paneId })
-      const two = s === 'term-collision' || s === 'term-split'
       const layout = two
         ? {
             type: 'split',
@@ -95,7 +95,7 @@ async function setup(browser, scenario) {
         }
         if (cmd === 'app_info')
           return {
-            version: '0.8.0',
+            version: '0.8.1',
             os: 'macos',
             homeDir: '/demo',
             installedProviders: { claude: true, codex: true, gemini: true }
@@ -261,4 +261,29 @@ test('term-cwd', async (p) => {
   const [tab] = await savedPanes(p)
   assert.equal(tab.cwd, '/changed')
   assert.equal(tab.boundSessionId, 'abcd')
+})
+
+test('term-controls', async (p) => {
+  await p.waitForFunction(() => !!state.channels.a)
+  const input = pane(p).locator('.xterm-helper-textarea')
+  const edit = pane(p).getByPlaceholder('输入任务/会话名称…')
+  await input.press('F2')
+  await edit.fill('新标题')
+  await edit.press('Enter')
+  await pane(p).getByText('新标题', { exact: true }).waitFor()
+
+  // The handlers installed during boot must use the current title even after a layout change.
+  await p.setViewportSize({ width: 1060, height: 720 })
+  await input.press('F2')
+  assert.equal(await edit.inputValue(), '新标题')
+  await edit.press('Escape')
+  await input.press('Meta+f')
+  const find = pane(p).getByPlaceholder('查找终端输出…')
+  await find.fill('query')
+  await find.press('Escape')
+  await find.waitFor({ state: 'hidden' })
+  await input.press('Enter')
+  await p.waitForFunction(() => state.inputs.includes('\r'))
+  assert.equal(await p.evaluate(() => state.starts), 1)
+  assert.deepEqual(await p.evaluate(() => state.renames), [])
 })

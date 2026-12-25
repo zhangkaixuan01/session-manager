@@ -1,0 +1,381 @@
+import { useEffect } from 'react'
+import type { Terminal } from '@xterm/xterm'
+import type { FitAddon } from '@xterm/addon-fit'
+import type { SearchAddon } from '@xterm/addon-search'
+import type { TerminalPaneModel } from '@shared/types'
+import { api } from '../../api'
+import { appendVisibleOutputTail, detectNeedsInputPrompt } from '../agentStatus'
+import { registerPanePaster } from '../terminalRuntime'
+import type { LivePaneRef } from './paneTypes'
+import { TerminalActivity } from './terminalActivity'
+import { mountXterm } from './xtermView'
+import { registerTerminalSignals } from './terminalSignals'
+import { registerTerminalInput } from './terminalInput'
+
+const pendingPtyKills = new Map<string, ReturnType<typeof setTimeout>>()
+
+export function useTerminalSession({
+  pane,
+  fontSize,
+  useDarkSurface,
+  hostRef,
+  termRef,
+  fitRef,
+  searchRef,
+  lastPtySizeRef,
+  resizeThrottleRef,
+  gitRefreshRef,
+  setSearchOpen,
+  canBoot,
+  latestRef,
+  handleSmartPaste,
+  handleCopySelection
+}: {
+  pane: TerminalPaneModel
+  fontSize: number
+  useDarkSurface: boolean
+  hostRef: React.RefObject<HTMLDivElement | null>
+  termRef: React.RefObject<Terminal | null>
+  fitRef: React.RefObject<FitAddon | null>
+  searchRef: React.RefObject<SearchAddon | null>
+  lastPtySizeRef: React.RefObject<{ cols: number; rows: number }>
+  resizeThrottleRef: React.RefObject<{
+    lastFitAt: number
+    timer: ReturnType<typeof setTimeout> | null
+  }>
+  gitRefreshRef: React.RefObject<() => void>
+  setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>
+  canBoot: boolean
+  latestRef: LivePaneRef
+  handleSmartPaste: () => Promise<void>
+  handleCopySelection: () => Promise<boolean>
+}) {
+  // Mount xterm.js + spawn PTY once real slot dimensions are latched (re-runs only on pane.id / pane.incarnation)
+  useEffect(() => {
+    if (!canBoot) return
+    const container = hostRef.current
+    if (!container) return
+
+    const pendingKill = pendingPtyKills.get(pane.id)
+    if (pendingKill !== undefined) {
+      clearTimeout(pendingKill)
+      pendingPtyKills.delete(pane.id)
+    }
+
+    const activity = new TerminalActivity(latestRef)
+
+    let detecting = false
+
+    let bootTimer: ReturnType<typeof setTimeout> | null = null
+    let raf = 0
+    let writeFlushRaf: number | null = null
+    let pendingWriteBuf = ''
+    lastPtySizeRef.current = { cols: 0, rows: 0 }
+
+    const MAX_FRAME_WRITE_CHARS = 131_072 // 128K chars per 16ms frame keeps UI 60/120fps responsive under multi-MB floods
+    // TUI（Claude / Gemini 等）每次按键会重绘整块输入区，回显常达数 KB；无排队时直接写入，省掉一帧等待。
+    // xterm 自身的 WriteBuffer 会按时间片解析大块数据，只有排队时才走动画帧合并。
+    const DIRECT_WRITE_MAX_CHARS = 32_768
+    const flushPendingWrites = () => {
+      writeFlushRaf = null
+      if (activity.disposed || !pendingWriteBuf) return
+      if (pendingWriteBuf.length <= MAX_FRAME_WRITE_CHARS) {
+        const chunk = pendingWriteBuf
+        pendingWriteBuf = ''
+        term.write(chunk)
+      } else {
+        const slice = pendingWriteBuf.slice(0, MAX_FRAME_WRITE_CHARS)
+        pendingWriteBuf = pendingWriteBuf.slice(MAX_FRAME_WRITE_CHARS)
+        term.write(slice)
+        writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+      }
+    }
+
+    const view = mountXterm(container, fontSize, useDarkSurface, latestRef)
+    const { term, fitAddon, searchAddon } = view
+    termRef.current = term
+    fitRef.current = fitAddon
+    searchRef.current = searchAddon
+    const unregisterPaster = registerPanePaster(pane.id, (text) => term.paste(text))
+
+    const events = { term, pane, latestRef, activity }
+    const signals = registerTerminalSignals(events, gitRefreshRef)
+    const input = registerTerminalInput(events, {
+      syncLiveCwd: signals.syncLiveCwd,
+      handleCopySelection,
+      handleSmartPaste,
+      setSearchOpen
+    })
+    const bootPty = () => {
+      if (activity.disposed || activity.spawned) return
+      try {
+        fitAddon.fit()
+      } catch {
+        // Container may still be measuring; fallback dimensions apply
+      }
+      if (
+        latestRef.current.isFocused &&
+        latestRef.current.visible &&
+        !latestRef.current.renaming &&
+        !latestRef.current.searchOpen
+      ) {
+        term.focus()
+      }
+      const cols = Math.max(20, term.cols || 90)
+      const rows = Math.max(6, term.rows || 26)
+      lastPtySizeRef.current = { cols, rows }
+      activity.spawned = true
+      activity.bootedAt = Date.now()
+      const currentPane = latestRef.current.pane
+      void api
+        .ptySpawn(
+          {
+            paneId: pane.id,
+            cwd: currentPane.cwd || null,
+            launchKind: currentPane.launchKind,
+            resumeSessionId: currentPane.boundSessionId,
+            worktreeName: currentPane.worktreeName,
+            cols,
+            rows
+          },
+          (ev) => {
+            if (activity.disposed || activity.phase === 'exited') return
+            if (ev.type === 'output') {
+              activity.lastActivityAt = Date.now()
+              const chunkStr = ev.text
+              if (!chunkStr) return
+              // 快慢分流：按键回显 / TUI 局部重绘（无排队且 ≤32K）0ms 直写；海量日志流按动画帧合并节流防主线程卡顿
+              if (
+                writeFlushRaf === null &&
+                pendingWriteBuf.length === 0 &&
+                chunkStr.length <= DIRECT_WRITE_MAX_CHARS
+              ) {
+                term.write(chunkStr)
+              } else {
+                pendingWriteBuf += chunkStr
+                if (writeFlushRaf === null) {
+                  writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+                }
+              }
+              activity.recentOutputTail = appendVisibleOutputTail(
+                activity.recentOutputTail,
+                chunkStr
+              )
+
+              const currPane = latestRef.current.pane
+              // 交互式权限询问雷达：仅在当前轮次仍在进行（或刚结束 2s 内）且尚未触发过待确认时检测，避免空闲重绘反复运行
+              if (activity.promptCheckTimer) clearTimeout(activity.promptCheckTimer)
+              const withinTurnWindow =
+                activity.turnSeq > 0 &&
+                (currPane.settledNeedsInputTurnSeq ?? 0) < activity.turnSeq &&
+                ((currPane.settledDoneTurnSeq ?? 0) < activity.turnSeq ||
+                  (activity.doneSettledAt > 0 && Date.now() - activity.doneSettledAt <= 2_000))
+              if (
+                currPane.agentKind !== 'shell' &&
+                !activity.programStatusOwned &&
+                !activity.atShellPrompt &&
+                withinTurnWindow
+              ) {
+                activity.promptCheckTimer = setTimeout(() => {
+                  if (
+                    !activity.disposed &&
+                    !activity.atShellPrompt &&
+                    detectNeedsInputPrompt(activity.recentOutputTail)
+                  ) {
+                    latestRef.current.onStatusChange(
+                      pane.id,
+                      latestRef.current.pane.status,
+                      null,
+                      true,
+                      undefined,
+                      activity.turnSeq
+                    )
+                  }
+                }, 900)
+              }
+
+              // 输出突增回退追踪（仅当 CLI 无 OSC 7501 / 标题动画，且用户确已回车提交新一轮任务时生效；失焦/缩放 TUI 重绘不误触发）
+              if (
+                !activity.oscOwnedStatus &&
+                !activity.programStatusOwned &&
+                !activity.atShellPrompt &&
+                currPane.agentKind !== 'shell' &&
+                activity.fallbackTurnArmed
+              ) {
+                if (chunkStr.length > 20) {
+                  latestRef.current.onStatusChange(
+                    pane.id,
+                    'working',
+                    null,
+                    false,
+                    undefined,
+                    activity.turnSeq
+                  )
+                }
+                if (activity.outputIdleTimer) clearTimeout(activity.outputIdleTimer)
+                activity.outputIdleTimer = setTimeout(() => {
+                  if (
+                    !activity.disposed &&
+                    !activity.oscOwnedStatus &&
+                    !activity.programStatusOwned
+                  ) {
+                    activity.fallbackTurnArmed = false
+                    const needsInput = detectNeedsInputPrompt(activity.recentOutputTail)
+                    if (!needsInput && activity.turnSeq > 0 && activity.doneSettledAt === 0) {
+                      activity.doneSettledAt = Date.now()
+                    }
+                    latestRef.current.onStatusChange(
+                      pane.id,
+                      'idle',
+                      null,
+                      needsInput,
+                      undefined,
+                      activity.turnSeq
+                    )
+                  }
+                }, 2200)
+              }
+            } else if (ev.type === 'exit') {
+              activity.releaseProgramStatus()
+              activity.fallbackTurnArmed = false
+              if (writeFlushRaf !== null) {
+                cancelAnimationFrame(writeFlushRaf)
+                writeFlushRaf = null
+              }
+              if (pendingWriteBuf) {
+                term.write(pendingWriteBuf)
+                pendingWriteBuf = ''
+              }
+              activity.phase = 'exited'
+              activity.bindingEpoch++
+              latestRef.current.onStatusChange(
+                pane.id,
+                'exited',
+                null,
+                false,
+                undefined,
+                activity.turnSeq
+              )
+              term.writeln('\r\n\x1b[90m[终端进程已结束 — 按 Enter 键可原地重新启动]\x1b[0m')
+            }
+          }
+        )
+        .then((res) => {
+          if (activity.disposed || activity.phase !== 'starting') return
+          activity.phase = 'running'
+          latestRef.current.onSpawnMeta(pane.id, {
+            cwd: res.effectiveCwd,
+            shellLabel: res.shellLabel,
+            cwdFallback: res.cwdFallback
+          })
+          // Sync post-mount fit if dimensions settled after first frame
+          try {
+            fitAddon.fit()
+            if (
+              term.cols !== lastPtySizeRef.current.cols ||
+              term.rows !== lastPtySizeRef.current.rows
+            ) {
+              lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
+              void api.ptyResize(pane.id, term.cols, term.rows)
+            }
+          } catch {
+            // ignore
+          }
+          if (
+            latestRef.current.isFocused &&
+            latestRef.current.visible &&
+            !latestRef.current.renaming &&
+            !latestRef.current.searchOpen
+          ) {
+            term.focus()
+          }
+        })
+        .catch((err) => {
+          if (!activity.disposed) {
+            activity.phase = 'failed'
+            latestRef.current.onStatusChange(
+              pane.id,
+              'exited',
+              null,
+              false,
+              undefined,
+              activity.turnSeq
+            )
+            if (latestRef.current.isFocused) term.focus()
+            term.writeln(`\r\n\x1b[31m启动终端失败：${String(err)}\x1b[0m`)
+          }
+        })
+    }
+
+    const bootDelay =
+      !latestRef.current.isFocused && (pane.bootDelayMs ?? 0) > 0 ? (pane.bootDelayMs ?? 0) : 0
+    if (bootDelay > 0) {
+      bootTimer = setTimeout(() => {
+        bootTimer = null
+        raf = requestAnimationFrame(bootPty)
+      }, bootDelay)
+    } else {
+      raf = requestAnimationFrame(bootPty)
+    }
+
+    // Auto-detect newly started Claude / Codex sessionId in unbound panes
+    const detectTimer = setInterval(() => {
+      if (activity.disposed || activity.phase !== 'running' || detecting) return
+      if (typeof document !== 'undefined' && document.hidden) return
+      const curr = latestRef.current.pane
+      if (curr.status === 'exited' || curr.boundSessionId) return
+      if (Date.now() - activity.lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000)
+        return
+
+      detecting = true
+      const epoch = activity.bindingEpoch
+      void api
+        .ptyDetectSession(pane.id, latestRef.current.allClaimedSessionIds)
+        .then((found) => {
+          if (!activity.disposed && epoch === activity.bindingEpoch && found) {
+            const live = latestRef.current.pane
+            if (live.agentKind !== 'shell' && live.agentKind !== found.providerId) return
+            latestRef.current.onSessionAutoDetected(pane.id, {
+              ...found,
+              incarnation: pane.incarnation
+            })
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          detecting = false
+        })
+    }, 3000)
+
+    return () => {
+      activity.dispose()
+      if (bootTimer) clearTimeout(bootTimer)
+      if (raf) cancelAnimationFrame(raf)
+
+      if (writeFlushRaf !== null) cancelAnimationFrame(writeFlushRaf)
+      pendingWriteBuf = ''
+      if (resizeThrottleRef.current.timer) {
+        clearTimeout(resizeThrottleRef.current.timer)
+        resizeThrottleRef.current.timer = null
+      }
+      clearInterval(detectTimer)
+      view.detach()
+      unregisterPaster()
+      signals.dispose()
+      input.dispose()
+      termRef.current = null
+      fitRef.current = null
+      searchRef.current = null
+      view.dispose()
+      if (activity.spawned) {
+        const killTimer = setTimeout(() => {
+          pendingPtyKills.delete(pane.id)
+          void api.ptyKill(pane.id).catch(() => {})
+        }, 80)
+        pendingPtyKills.set(pane.id, killTimer)
+      }
+    }
+    // Note: useDarkSurface is synced dynamically in the separate effect below so theme changes never restart PTY!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canBoot, pane.id, pane.incarnation])
+}

@@ -1,0 +1,350 @@
+import type { SessionDrawerProps } from './drawerTypes'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  ArrowRightLeft,
+  ArrowUpCircle,
+  Bell,
+  BellOff,
+  Check,
+  Copy,
+  FolderOpen,
+  GitBranch,
+  Pencil,
+  Pin,
+  PinOff,
+  RefreshCw,
+  SquareTerminal,
+  Trash2
+} from 'lucide-react'
+import type { SessionMeta } from '@shared/types'
+import { baseName, conversionTargetsFor, providerShortLabel } from '../../utils'
+import { ProviderLogo } from '../ProviderLogo'
+import { clampMenuCoords } from './drawerPosition'
+
+function DrawerMenuRow({
+  icon,
+  label,
+  danger,
+  onClick
+}: {
+  icon: React.ReactNode
+  label: string
+  danger?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors ${
+        danger ? 'text-red-500 hover:bg-red-500/10' : 'hover:bg-[var(--sm-hover-strong)]'
+      }`}
+    >
+      <span className="opacity-75">{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
+  )
+}
+
+export function useSessionMenus({
+  availability,
+  onCreateTerminal,
+  onPickDirAndLaunch,
+  onSwitchDefaultDir,
+  onSelectRecentDir,
+  selectedDir,
+  recentDirs,
+  version,
+  availableUpdateVersion,
+  checkingUpdate,
+  onCheckUpdates,
+  desktopNotifyEnabled,
+  onToggleDesktopNotify,
+  isMac,
+  actions
+}: SessionDrawerProps) {
+  const [rowMenu, setRowMenu] = useState<{
+    key: string
+    session: SessionMeta
+    x: number
+    y: number
+  } | null>(null)
+  const [newMenuPos, setNewMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [dirMenuPos, setDirMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const dirBtnRef = useRef<HTMLButtonElement | null>(null)
+  const newGroupRef = useRef<HTMLDivElement | null>(null)
+
+  const newMenuEstHeight =
+    148 +
+    ((availability.installed.claude ? 2 : 0) +
+      (availability.installed.codex ? 1 : 0) +
+      (availability.installed.gemini ? 1 : 0)) *
+      30
+
+  useEffect(() => {
+    if (!rowMenu && !newMenuPos && !dirMenuPos) return
+    const close = () => {
+      setRowMenu(null)
+      setNewMenuPos(null)
+      setDirMenuPos(null)
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [rowMenu, newMenuPos, dirMenuPos])
+
+  const renderNewDropdown = () =>
+    newMenuPos
+      ? createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ left: `${newMenuPos.x}px`, top: `${newMenuPos.y}px` }}
+            className="fixed z-50 w-52 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          >
+            <DrawerMenuRow
+              icon={<SquareTerminal className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label={isMac ? '打开终端 (zsh)' : '打开 PowerShell'}
+              onClick={() => {
+                setNewMenuPos(null)
+                onCreateTerminal('shell')
+              }}
+            />
+            {availability.installed.claude && (
+              <>
+                <DrawerMenuRow
+                  icon={<ProviderLogo provider="claude" decorative />}
+                  label="新建 Claude Code"
+                  onClick={() => {
+                    setNewMenuPos(null)
+                    onCreateTerminal('claude')
+                  }}
+                />
+                <DrawerMenuRow
+                  icon={<GitBranch className="h-3.5 w-3.5 text-[#c66a4b]" />}
+                  label="新建 Claude (-w Worktree)"
+                  onClick={() => {
+                    setNewMenuPos(null)
+                    onCreateTerminal('claude-worktree')
+                  }}
+                />
+              </>
+            )}
+            {availability.installed.codex && (
+              <DrawerMenuRow
+                icon={<ProviderLogo provider="codex" decorative />}
+                label="新建 Codex"
+                onClick={() => {
+                  setNewMenuPos(null)
+                  onCreateTerminal('codex')
+                }}
+              />
+            )}
+            {availability.installed.gemini && (
+              <DrawerMenuRow
+                icon={<ProviderLogo provider="gemini" decorative />}
+                label="新建 Gemini CLI"
+                onClick={() => {
+                  setNewMenuPos(null)
+                  onCreateTerminal('gemini')
+                }}
+              />
+            )}
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label="选择文件夹并打开终端…"
+              onClick={() => {
+                setNewMenuPos(null)
+                onPickDirAndLaunch()
+              }}
+            />
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={
+                desktopNotifyEnabled ? (
+                  <Bell className="h-3.5 w-3.5 text-[var(--sm-muted)]" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5 text-[var(--sm-faint)]" />
+                )
+              }
+              label={desktopNotifyEnabled ? '系统通知：已开启' : '系统通知：已关闭'}
+              onClick={() => {
+                setNewMenuPos(null)
+                onToggleDesktopNotify()
+              }}
+            />
+            <DrawerMenuRow
+              icon={
+                availableUpdateVersion ? (
+                  <ArrowUpCircle className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[var(--sm-faint)] ${checkingUpdate ? 'animate-spin' : ''}`}
+                  />
+                )
+              }
+              label={
+                checkingUpdate
+                  ? '正在检查更新…'
+                  : availableUpdateVersion
+                    ? `发现新版本 v${availableUpdateVersion}（点击更新）`
+                    : `检查版本更新 (v${version})`
+              }
+              onClick={() => {
+                setNewMenuPos(null)
+                onCheckUpdates()
+              }}
+            />
+          </div>,
+          document.body
+        )
+      : null
+
+  const renderDirDropdown = () =>
+    dirMenuPos
+      ? createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ left: `${dirMenuPos.x}px`, top: `${dirMenuPos.y}px` }}
+            className="fixed z-50 w-56 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          >
+            <div className="px-3 py-1 text-[10.5px] text-[var(--sm-faint)]">新建终端默认目录</div>
+            {recentDirs.slice(0, 6).map((dir) => {
+              const active = dir.toLowerCase() === selectedDir.toLowerCase()
+              return (
+                <button
+                  key={dir}
+                  type="button"
+                  title={dir}
+                  onClick={() => {
+                    setDirMenuPos(null)
+                    onSelectRecentDir(dir)
+                  }}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
+                >
+                  <span className="truncate font-mono text-[11.5px]">{baseName(dir)}</span>
+                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--sm-fg)]" />}
+                </button>
+              )
+            })}
+            <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={<FolderOpen className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
+              label="选择其他文件夹…"
+              onClick={() => {
+                setDirMenuPos(null)
+                onSwitchDefaultDir()
+              }}
+            />
+          </div>,
+          document.body
+        )
+      : null
+
+  const renderRowDropdown = () => {
+    if (!rowMenu) return null
+    const convertTargets = conversionTargetsFor(rowMenu.session.providerId, availability)
+    return createPortal(
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        style={{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }}
+        className="fixed z-50 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+      >
+        {convertTargets.map((tp) => (
+          <DrawerMenuRow
+            key={tp}
+            icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+            label={`转为 ${providerShortLabel(tp)} 打开`}
+            onClick={() => {
+              const target = rowMenu.session
+              setRowMenu(null)
+              actions.onConvertToSplit(target, tp)
+            }}
+          />
+        ))}
+        <DrawerMenuRow
+          icon={
+            actions.isPinned(rowMenu.session) ? (
+              <PinOff className="h-3.5 w-3.5" />
+            ) : (
+              <Pin className="h-3.5 w-3.5" />
+            )
+          }
+          label={actions.isPinned(rowMenu.session) ? '取消置顶' : '置顶会话'}
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onTogglePin(target)
+          }}
+        />
+        <DrawerMenuRow
+          icon={<Pencil className="h-3.5 w-3.5" />}
+          label="重命名"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onRename(target)
+          }}
+        />
+        <DrawerMenuRow
+          icon={<Copy className="h-3.5 w-3.5" />}
+          label="复制恢复命令"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onCopyResumeCommand(target)
+          }}
+        />
+        <div className="my-1 border-t border-[var(--sm-border)]" />
+        <DrawerMenuRow
+          danger
+          icon={<Trash2 className="h-3.5 w-3.5" />}
+          label="删除"
+          onClick={() => {
+            const target = rowMenu.session
+            setRowMenu(null)
+            actions.onDelete(target)
+          }}
+        />
+      </div>,
+      document.body
+    )
+  }
+
+  const toggleRowMenu = useCallback(
+    (
+      rowKey: string,
+      session: SessionMeta,
+      anchorRect: { left: number; right: number; top: number; bottom: number }
+    ) => {
+      setDirMenuPos(null)
+      setNewMenuPos(null)
+      setRowMenu((curr) => {
+        if (curr?.key === rowKey) return null
+        const targetCount = conversionTargetsFor(session.providerId, availability).length
+        const pos = clampMenuCoords(anchorRect, 176, 156 + targetCount * 30, false)
+        return { key: rowKey, session, x: pos.x, y: pos.y }
+      })
+    },
+    [availability]
+  )
+
+  return {
+    rowMenu,
+    setRowMenu,
+    setNewMenuPos,
+    setDirMenuPos,
+    dirBtnRef,
+    newGroupRef,
+    newMenuEstHeight,
+    renderNewDropdown,
+    renderDirDropdown,
+    renderRowDropdown,
+    toggleRowMenu
+  }
+}

@@ -1,0 +1,358 @@
+use crate::storage;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct GeminiToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+    pub result_text: Option<String>,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiToolOutput {
+    pub id: String,
+    pub text: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiMessage {
+    pub id: String,
+    pub role: String, // "user" | "gemini" | "info" | "error" | "warning"
+    pub timestamp: Option<i64>,
+    pub text: String,
+    pub image_count: usize,
+    pub thought_count: usize,
+    pub tool_calls: Vec<GeminiToolCall>,
+    pub standalone_outputs: Vec<GeminiToolOutput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedGeminiConversation {
+    pub session_id: String,
+    pub project_hash: Option<String>,
+    pub cwd: Option<String>,
+    pub start_time: Option<i64>,
+    pub last_updated: Option<i64>,
+    pub custom_summary: Option<String>,
+    pub kind: Option<String>,
+    pub messages: Vec<GeminiMessage>,
+}
+
+pub fn extract_parts_text(content: &Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.to_owned();
+    }
+    let Some(arr) = content.as_array() else {
+        if let Some(s) = content.get("text").and_then(Value::as_str) {
+            return s.to_owned();
+        }
+        return String::new();
+    };
+    let mut out = String::new();
+    for part in arr {
+        if let Some(s) = part.as_str() {
+            out.push_str(s);
+        } else if part.get("thought") != Some(&Value::Bool(true)) {
+            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+pub fn extract_tool_result_text(result: &Value) -> Option<String> {
+    if result.is_null() {
+        return None;
+    }
+    if let Some(s) = result.as_str() {
+        return Some(s.to_owned());
+    }
+    if let Some(arr) = result.as_array() {
+        let mut chunks = Vec::new();
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                chunks.push(s.to_owned());
+            } else if let Some(t) = item.get("text").and_then(Value::as_str) {
+                chunks.push(t.to_owned());
+            } else if let Some(fr) = item.get("functionResponse") {
+                let resp = &fr["response"];
+                if let Some(out) = resp.get("output").and_then(Value::as_str) {
+                    chunks.push(out.to_owned());
+                } else if let Some(err) = resp.get("error").and_then(Value::as_str) {
+                    chunks.push(err.to_owned());
+                } else if !resp.is_null() {
+                    chunks.push(resp.to_string());
+                }
+            }
+        }
+        if !chunks.is_empty() {
+            return Some(chunks.join("\n"));
+        }
+    }
+    if let Some(fr) = result.get("functionResponse") {
+        let resp = &fr["response"];
+        if let Some(out) = resp.get("output").and_then(Value::as_str) {
+            return Some(out.to_owned());
+        }
+        if let Some(err) = resp.get("error").and_then(Value::as_str) {
+            return Some(err.to_owned());
+        }
+        if !resp.is_null() {
+            return Some(resp.to_string());
+        }
+    }
+    Some(result.to_string())
+}
+
+pub fn is_internal_gemini_context(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<session_context>") || t.starts_with("<hook_context>")
+}
+
+pub fn is_internal_gemini_slash_cmd(role: &str, text: &str) -> bool {
+    if role != "user" {
+        return false;
+    }
+    let t = text.trim();
+    t.starts_with("/chat ") || t == "/resume" || t == "/quit" || t == "/exit"
+}
+
+fn count_media_and_thoughts(content: &Value) -> (usize, usize) {
+    let Some(arr) = content.as_array() else {
+        return (0, 0);
+    };
+    let mut images = 0usize;
+    let mut thoughts = 0usize;
+    for part in arr {
+        if part.get("thought") == Some(&Value::Bool(true)) {
+            thoughts += 1;
+        }
+        let inline_mime = part
+            .get("inlineData")
+            .and_then(|d| d.get("mimeType"))
+            .and_then(Value::as_str);
+        let file_mime = part
+            .get("fileData")
+            .and_then(|d| d.get("mimeType"))
+            .and_then(Value::as_str);
+        if inline_mime
+            .or(file_mime)
+            .is_some_and(|m| m.starts_with("image/"))
+        {
+            images += 1;
+        }
+    }
+    (images, thoughts)
+}
+
+pub(super) fn extract_workspace_from_context(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with("<session_context>") {
+        return None;
+    }
+    let marker = "**Workspace Directories:**";
+    let idx = trimmed.find(marker)?;
+    let after = &trimmed[idx + marker.len()..];
+    for line in after.lines() {
+        let clean = line.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(dir) = clean.strip_prefix("- ") {
+            let d = dir.trim();
+            if !d.is_empty() {
+                return Some(d.to_owned());
+            }
+        }
+        if clean.starts_with("- **") || clean.starts_with("</session_context>") {
+            break;
+        }
+    }
+    None
+}
+
+fn parse_tool_calls(v: &Value) -> Vec<GeminiToolCall> {
+    let mut calls = Vec::new();
+    if let Some(arr) = v.get("toolCalls").and_then(Value::as_array) {
+        for tc in arr {
+            let Some(name) = tc
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("call_{}", Uuid::new_v4().simple()));
+            let args = tc.get("args").cloned().unwrap_or_else(|| json!({}));
+            let result_text = tc.get("result").and_then(extract_tool_result_text);
+            let is_error = tc.get("status").and_then(Value::as_str) == Some("error")
+                || tc
+                    .get("result")
+                    .and_then(|r| r.as_array())
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|it| !it["functionResponse"]["response"]["error"].is_null())
+                    });
+            calls.push(GeminiToolCall {
+                id,
+                name: name.to_owned(),
+                args,
+                result_text,
+                is_error,
+            });
+        }
+    }
+    if let Some(parts) = v.get("content").and_then(Value::as_array) {
+        for part in parts {
+            let Some(fc) = part.get("functionCall") else {
+                continue;
+            };
+            let Some(name) = fc
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id_opt = fc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(existing_id) = id_opt {
+                if calls.iter().any(|c| c.id == existing_id) {
+                    continue;
+                }
+            } else if calls.iter().any(|c| c.name == name) {
+                continue;
+            }
+            let id = id_opt
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("call_{}", Uuid::new_v4().simple()));
+            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+            calls.push(GeminiToolCall {
+                id,
+                name: name.to_owned(),
+                args,
+                result_text: None,
+                is_error: false,
+            });
+        }
+    }
+    calls
+}
+
+fn parse_standalone_outputs(v: &Value) -> Vec<GeminiToolOutput> {
+    let mut outputs = Vec::new();
+    let Some(parts) = v.get("content").and_then(Value::as_array) else {
+        return outputs;
+    };
+    for part in parts {
+        let Some(fr) = part.get("functionResponse") else {
+            continue;
+        };
+        let id = fr
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| fr.get("name").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tool_response")
+            .to_owned();
+        let resp = &fr["response"];
+        let is_error = !resp["error"].is_null();
+        if let Some(text) = extract_tool_result_text(part) {
+            outputs.push(GeminiToolOutput { id, text, is_error });
+        }
+    }
+    outputs
+}
+
+pub(super) fn parse_message_record(v: &Value) -> Option<GeminiMessage> {
+    let id = v.get("id")?.as_str()?.to_owned();
+    if v.get("$patch").is_some() || v.get("sessionId").is_some() {
+        return None;
+    }
+    let role = match v.get("type").and_then(Value::as_str)? {
+        r @ ("user" | "gemini" | "info" | "error" | "warning") => r.to_owned(),
+        _ => return None,
+    };
+    let display = v
+        .get("displayContent")
+        .map(extract_parts_text)
+        .filter(|s| !s.trim().is_empty());
+    let text = display.unwrap_or_else(|| extract_parts_text(&v["content"]));
+    let (image_count, thought_count) = count_media_and_thoughts(&v["content"]);
+    let timestamp = storage::timestamp(&v["timestamp"]);
+    let tool_calls = parse_tool_calls(v);
+    let standalone_outputs = if role == "user" {
+        parse_standalone_outputs(v)
+    } else {
+        Vec::new()
+    };
+    Some(GeminiMessage {
+        id,
+        role,
+        timestamp,
+        text,
+        image_count,
+        thought_count,
+        tool_calls,
+        standalone_outputs,
+    })
+}
+
+pub(super) fn apply_message_patch(
+    messages: &mut [GeminiMessage],
+    index_by_id: &HashMap<String, usize>,
+    patch: &Value,
+) {
+    let Some(id) = patch.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(&idx) = index_by_id.get(id) else {
+        return;
+    };
+    let Some(msg) = messages.get_mut(idx) else {
+        return;
+    };
+    if let Some(content) = patch.get("content") {
+        msg.text = extract_parts_text(content);
+        let (images, thoughts) = count_media_and_thoughts(content);
+        msg.image_count = images;
+        msg.thought_count = thoughts;
+    }
+    if let Some(tc_patches) = patch.get("toolCalls").and_then(Value::as_array) {
+        for tcp in tc_patches {
+            let Some(tc_id) = tcp.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(existing) = msg.tool_calls.iter_mut().find(|c| c.id == tc_id) {
+                if let Some(res) = tcp.get("result") {
+                    existing.result_text = extract_tool_result_text(res);
+                }
+                if let Some(st) = tcp.get("status").and_then(Value::as_str) {
+                    existing.is_error = st == "error";
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn rebuild_index(messages: &[GeminiMessage]) -> HashMap<String, usize> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id.clone(), i))
+        .collect()
+}

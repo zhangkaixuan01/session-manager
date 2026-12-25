@@ -1,4 +1,8 @@
-use super::{dialog, mtime, storage, Provider, Result, Roots, UUID_RE};
+use super::{dialog, mtime, UUID_RE};
+use crate::{
+    model::{Provider, Result},
+    storage::{self, Roots},
+};
 use regex::RegexBuilder;
 use serde::Serialize;
 use std::{

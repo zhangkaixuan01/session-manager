@@ -1,0 +1,350 @@
+import { ownerOf, findSlot, restoreSlot, type Slot } from '../paneIdentity'
+import { useCallback, useRef } from 'react'
+import type {
+  ProviderId,
+  PtyLaunchKind,
+  SessionMeta,
+  SplitDirection,
+  SplitLayoutNode,
+  TerminalPaneModel
+} from '@shared/types'
+import { pickReplacementFocus, removeLeaf, splitLeaf } from '../splitTree'
+import { splitProjectAware } from '../projectLayout'
+import { normalizeProjectKey, projectRootFromCwd, providerToLaunchKind } from '../../utils'
+import { DEFAULT_TERMINAL_FONT_SIZE, mintPaneId, launchKindToAgent } from './workspaceStorage'
+
+const MAX_CLOSED_PANES = 10
+
+/** 最近关闭的窗格快照（仅内存），供 Ctrl+Shift+T / ⌘⇧T 原位恢复 */
+interface ClosedPaneSnapshot {
+  slot: Slot | null
+  cwd: string
+  launchKind: PtyLaunchKind
+  customTitle: string | null
+  boundSessionId: string | null
+  boundProviderId: ProviderId | null
+  boundSourcePath: string | null
+  fontSize?: number
+  anchorPaneId: string | null
+}
+
+export interface CreatePaneInput {
+  slot?: Slot | null
+  cwd?: string | null
+  launchKind: PtyLaunchKind
+  /** 新建会话默认传 null（无名字，后续可随时改名）；从历史恢复时带入已有标题 */
+  customTitle?: string | null
+  boundSessionId?: string | null
+  boundProviderId?: ProviderId | null
+  boundSourcePath?: string | null
+  worktreeName?: string | null
+  preferredAnchorPaneId?: string | null
+  split?: {
+    targetPaneId?: string | null
+    direction: SplitDirection
+    placeFirst?: boolean
+  }
+}
+
+export function usePaneLifecycle({
+  isMac,
+  setLayout,
+  setPanes,
+  setActivePaneIdState,
+  setZoomedPaneId,
+  panesRef,
+  layoutRef,
+  activePaneIdRef,
+  paneRectsRef,
+  focusRequestSeq,
+  setFocusPulse,
+  effectiveDefaultDirRef,
+  rememberDir,
+  focusPane
+}: {
+  isMac: boolean
+  setLayout: React.Dispatch<React.SetStateAction<SplitLayoutNode | null>>
+  setPanes: React.Dispatch<React.SetStateAction<Record<string, TerminalPaneModel>>>
+  setActivePaneIdState: React.Dispatch<React.SetStateAction<string | null>>
+  setZoomedPaneId: React.Dispatch<React.SetStateAction<string | null>>
+  panesRef: React.RefObject<Record<string, TerminalPaneModel>>
+  layoutRef: React.RefObject<SplitLayoutNode | null>
+  activePaneIdRef: React.RefObject<string | null>
+  paneRectsRef: React.RefObject<
+    Record<string, { left: number; top: number; width: number; height: number }>
+  >
+  focusRequestSeq: React.RefObject<number>
+  setFocusPulse: React.Dispatch<React.SetStateAction<{ paneId: string; seq: number } | null>>
+  effectiveDefaultDirRef: React.RefObject<string>
+  rememberDir: (dir: string | null | undefined) => void
+  focusPane: (paneId: string, withFlash?: boolean) => void
+}) {
+  const closedPanesRef = useRef<ClosedPaneSnapshot[]>([])
+
+  const createPane = useCallback(
+    (input: CreatePaneInput): string => {
+      const owner = ownerOf(panesRef.current, input.boundProviderId, input.boundSessionId)
+      if (owner) {
+        focusPane(owner.id, true)
+        return owner.id
+      }
+      const id = mintPaneId()
+      const cwd = (input.cwd ?? effectiveDefaultDirRef.current).trim()
+      if (cwd) rememberDir(cwd)
+      const newPane: TerminalPaneModel = {
+        id,
+        cwd,
+        agentKind: launchKindToAgent(input.launchKind),
+        launchKind: input.launchKind,
+        customTitle:
+          input.customTitle && input.customTitle.trim() !== '' ? input.customTitle.trim() : null,
+        boundSessionId: input.boundSessionId ?? null,
+        boundProviderId: input.boundProviderId ?? null,
+        boundSourcePath: input.boundSourcePath ?? null,
+        worktreeName: input.worktreeName ?? null,
+        fontSize: DEFAULT_TERMINAL_FONT_SIZE,
+        bootDelayMs: 0,
+        status: 'idle',
+        attention: null,
+        unreadDone: false,
+        turnSeq: 0,
+        settledDoneTurnSeq: 0,
+        settledNeedsInputTurnSeq: 0,
+        incarnation: 1,
+        createdAt: Date.now()
+      }
+
+      panesRef.current = { ...panesRef.current, [id]: newPane }
+      setPanes((prev) => ({ ...prev, [id]: newPane }))
+      setLayout((prevLayout) => {
+        if (input.slot && prevLayout) {
+          const restored = restoreSlot(prevLayout, input.slot, id)
+          if (restored) return restored
+        }
+        if (input.split?.targetPaneId) {
+          return splitLeaf(
+            prevLayout,
+            input.split.targetPaneId,
+            id,
+            input.split.direction,
+            input.split.placeFirst ?? false
+          )
+        }
+        const getPaneProject = (paneId: string) => {
+          const rawDir = paneId === id ? cwd : (panesRef.current[paneId]?.cwd ?? '')
+          return {
+            key: normalizeProjectKey(rawDir, isMac),
+            dir: projectRootFromCwd(rawDir)
+          }
+        }
+        return splitProjectAware(
+          prevLayout,
+          id,
+          normalizeProjectKey(cwd, isMac),
+          input.preferredAnchorPaneId ?? activePaneIdRef.current,
+          getPaneProject,
+          paneRectsRef.current
+        )
+      })
+      setZoomedPaneId(null)
+      setActivePaneIdState(id)
+      setFocusPulse({ paneId: id, seq: focusRequestSeq.current++ })
+      return id
+    },
+    [isMac, rememberDir, focusPane]
+  )
+
+  /** 打开历史会话：若已在某个窗格运行则直接聚焦闪烁（防双开写坏同一份会话），否则新建/分屏恢复 */
+  const openSessionInTerminal = useCallback(
+    (
+      session: SessionMeta,
+      split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
+    ): { reused: boolean; paneId: string } => {
+      const existing = ownerOf(panesRef.current, session.providerId, session.sessionId)
+      if (existing) {
+        focusPane(existing.id, true)
+        return { reused: true, paneId: existing.id }
+      }
+      const inheritedTitle = session.title && session.titleSource !== 'dir' ? session.title : null
+      const paneId = createPane({
+        cwd: session.projectDir ?? effectiveDefaultDirRef.current,
+        launchKind: providerToLaunchKind(session.providerId),
+        customTitle: inheritedTitle,
+        boundSessionId: session.sessionId,
+        boundProviderId: session.providerId,
+        boundSourcePath: session.sourcePath,
+        split
+      })
+      return { reused: false, paneId }
+    },
+    [focusPane, createPane]
+  )
+
+  /** 恢复最近一次关闭的窗格；已绑定的会话会自动 resume。没有可恢复的窗格时返回 false */
+  const reopenClosedPane = useCallback((): boolean => {
+    while (closedPanesRef.current.length > 0) {
+      const [snap, ...rest] = closedPanesRef.current
+      closedPanesRef.current = rest
+      if (!snap) break
+      // 同一会话已在别的窗格打开（比如用户已双击重开）时只跳转，不重复开
+      if (snap.boundSessionId) {
+        const existing = ownerOf(panesRef.current, snap.boundProviderId, snap.boundSessionId)
+        if (existing) {
+          focusPane(existing.id, true)
+          return true
+        }
+      }
+      const anchorAlive = snap.anchorPaneId && panesRef.current[snap.anchorPaneId]
+      const id = createPane({
+        slot: snap.slot,
+        cwd: snap.cwd,
+        launchKind: snap.launchKind,
+        customTitle: snap.customTitle,
+        boundSessionId: snap.boundSessionId,
+        boundProviderId: snap.boundProviderId,
+        boundSourcePath: snap.boundSourcePath,
+        split: anchorAlive
+          ? { targetPaneId: snap.anchorPaneId, direction: 'horizontal' }
+          : undefined
+      })
+      if (snap.fontSize && snap.fontSize !== DEFAULT_TERMINAL_FONT_SIZE) {
+        const size = snap.fontSize
+        setPanes((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], fontSize: size } } : prev))
+      }
+      return true
+    }
+    return false
+  }, [createPane, focusPane])
+
+  const removePaneState = useCallback((paneId: string) => {
+    const closing = panesRef.current[paneId]
+    const anchorPaneId = pickReplacementFocus(layoutRef.current, paneId)
+    if (closing) {
+      closedPanesRef.current = [
+        {
+          slot: findSlot(layoutRef.current, paneId),
+          cwd: closing.cwd,
+          launchKind: closing.boundProviderId
+            ? providerToLaunchKind(closing.boundProviderId)
+            : closing.launchKind === 'claude-worktree'
+              ? 'claude'
+              : closing.launchKind,
+          customTitle: closing.customTitle,
+          boundSessionId: closing.boundSessionId,
+          boundProviderId: closing.boundProviderId,
+          boundSourcePath: closing.boundSourcePath,
+          fontSize: closing.fontSize,
+          anchorPaneId
+        },
+        ...closedPanesRef.current
+      ].slice(0, MAX_CLOSED_PANES)
+    }
+    setLayout((prevLayout) => {
+      const nextFocus = pickReplacementFocus(prevLayout, paneId)
+      const nextLayout = removeLeaf(prevLayout, paneId)
+      setActivePaneIdState((curr) => (curr === paneId ? nextFocus : curr))
+      if (nextFocus) {
+        setFocusPulse({ paneId: nextFocus, seq: focusRequestSeq.current++ })
+      }
+      return nextLayout
+    })
+    setZoomedPaneId((curr) => (curr === paneId ? null : curr))
+    setPanes((prev) => {
+      const copy = { ...prev }
+      delete copy[paneId]
+      return copy
+    })
+  }, [])
+
+  const updatePaneMeta = useCallback(
+    (
+      paneId: string,
+      patch: Partial<
+        Pick<
+          TerminalPaneModel,
+          | 'cwd'
+          | 'shellLabel'
+          | 'customTitle'
+          | 'agentKind'
+          | 'launchKind'
+          | 'boundSessionId'
+          | 'boundProviderId'
+          | 'boundSourcePath'
+        >
+      >,
+      incarnation?: number
+    ) => {
+      setPanes((prev) => {
+        const target = prev[paneId]
+        if (!target) return prev
+        if (
+          incarnation !== undefined &&
+          (target.incarnation !== incarnation ||
+            target.status === 'exited' ||
+            target.boundSessionId)
+        )
+          return prev
+        if (
+          patch.boundSessionId &&
+          ownerOf(prev, patch.boundProviderId, patch.boundSessionId, paneId)
+        )
+          return prev
+        return { ...prev, [paneId]: { ...target, ...patch } }
+      })
+    },
+    []
+  )
+
+  const restartPane = useCallback(
+    (paneId: string) => {
+      const current = panesRef.current[paneId]
+      if (!current || current.status !== 'exited') return
+      const owner = ownerOf(
+        panesRef.current,
+        current.boundProviderId,
+        current.boundSessionId,
+        paneId
+      )
+      if (owner) {
+        focusPane(owner.id, true)
+        return
+      }
+      setPanes((prev) => {
+        const target = prev[paneId]
+        if (
+          !target ||
+          target.status !== 'exited' ||
+          ownerOf(prev, target.boundProviderId, target.boundSessionId, paneId)
+        )
+          return prev
+        return {
+          ...prev,
+          [paneId]: {
+            ...target,
+            createdAt: Date.now(),
+            bootDelayMs: 0,
+            status: 'idle',
+            attention: null,
+            unreadDone: false,
+            turnSeq: 0,
+            settledDoneTurnSeq: 0,
+            settledNeedsInputTurnSeq: 0,
+            incarnation: target.incarnation + 1
+          }
+        }
+      })
+      setActivePaneIdState(paneId)
+      setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
+    },
+    [focusPane]
+  )
+
+  return {
+    createPane,
+    openSessionInTerminal,
+    reopenClosedPane,
+    removePaneState,
+    updatePaneMeta,
+    restartPane
+  }
+}

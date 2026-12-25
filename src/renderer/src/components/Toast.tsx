@@ -84,3 +84,5 @@ export function ToastStack({
     </div>
   )
 }
+
+export type PushToast = ReturnType<typeof useToasts>['push']

@@ -103,7 +103,7 @@ function mockDesktop({ name, os }) {
       }
       if (cmd === 'app_info')
         return {
-          version: '0.8.0',
+          version: '0.8.1',
           os,
           homeDir: '/demo',
           installedProviders: { claude: true, codex: true, gemini: true }
@@ -390,4 +390,46 @@ scenario('dialog', async (p, ed) => {
   await dialog.waitFor({ state: 'detached' })
   assert.equal(await p.evaluate(() => state.closed), false)
   assert.equal(await ed.inputValue(), 'draft')
+})
+
+scenario('tab-switch', async (p, ed) => {
+  await ed.fill('alpha beta alpha')
+  await ed.press(`${modifier}+f`)
+  const search = p.getByPlaceholder('查找…', { exact: true })
+  await search.fill('beta')
+  await p.waitForFunction(() => {
+    const input = document.querySelector('textarea.font-mono')
+    return input.value.slice(input.selectionStart, input.selectionEnd) === 'beta'
+  })
+  await search.press('Escape')
+  const original = await ed.elementHandle()
+  await p.getByTitle('新建或打开文件').click()
+  await p.getByText('新建文件', { exact: true }).click()
+  await p.waitForFunction(() => document.querySelectorAll('textarea.font-mono').length === 2)
+  await ed.fill('second tab')
+  await p.getByTitle('/demo/doc.md', { exact: true }).click()
+  assert.equal(await ed.evaluate((el, first) => el === first, original), true)
+  assert.equal(await ed.inputValue(), 'alpha beta alpha')
+  await flush(p)
+  assert.deepEqual((await snapshot(p)).map((t) => t.unsavedDraft), ['alpha beta alpha', 'second tab'])
+})
+
+scenario('todo-calendar', async (p) => {
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.fill('before')
+  await add.press('Enter')
+  await p.getByText('before', { exact: true }).dblclick()
+  const edit = p.locator('[data-sm-todo-zone] textarea:not([placeholder])')
+  await edit.fill('after')
+  await edit.press('Enter')
+  await p.getByTitle('点击标记完成').click()
+  await p.getByTitle('切换查看日期').click()
+  await p.getByTitle('上个月').click()
+  await p.getByTitle('回到今日').click()
+  await p.getByTitle('已完成（点击取消完成）').waitFor()
+  await flush(p)
+  const [item] = await p.evaluate(() => state.saved)
+  assert.equal(item.text, 'after')
+  assert.equal(item.completed, true)
+  assert.ok(item.completedAt)
 })

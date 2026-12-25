@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前版本 **v0.8.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v0.8.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.8.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/session-manager-0.8.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.8.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/session-manager-portable-0.8.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.8.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/Session.Manager_0.8.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.8.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/session-manager-0.8.1-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.8.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/session-manager-portable-0.8.1.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.8.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/Session.Manager_0.8.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -80,7 +80,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 文档与待办恢复
 
-- 首次使用 v0.8.0 打开文档栏时，应用会读取旧版缓存，等磁盘快照写入成功后再移除旧缓存。旧版草稿没有原文件版本信息，如果草稿与磁盘内容不同，会提示处理冲突。可以先右键标签选择「另存为…」保留两份内容。
+- 首次使用 v0.8.0 或更高版本打开文档栏时，应用会读取旧版缓存，等磁盘快照写入成功后再移除旧缓存。旧版草稿没有原文件版本信息，如果草稿与磁盘内容不同，会提示处理冲突。可以先右键标签选择「另存为…」保留两份内容。
 - 原文件读取失败时，普通保存不会改写原路径。文件确实丢失且有可用内容时，可以选择「重新创建」。外部程序修改文件后，可放弃草稿并重载、另存为或明确确认覆盖。
 - 关窗或一键升级前会等待草稿和待办写完。如果保存失败，请取消退出，检查磁盘空间和写入权限后重试。强制结束进程仍可能丢失最后的输入。
 - 待办读取异常时暂停自动保存，可以复制只读缓存或重试读取。需要手工恢复时，先退出应用并备份现有文件，再检查同目录下的 `todos.json.bak`。待办日期栏的复制按钮可复制全部待办为 JSON。未完成项全部保留，已完成项按总量上限 5,000 条保留较新的记录。

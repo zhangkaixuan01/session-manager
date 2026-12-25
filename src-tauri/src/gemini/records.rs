@@ -1,0 +1,286 @@
+use super::messages::{
+    apply_message_patch, extract_workspace_from_context, parse_message_record, rebuild_index,
+};
+use super::{GeminiMessage, LoadedGeminiConversation};
+use crate::model::Result;
+use crate::storage;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::path::Path;
+
+pub fn read_legacy_json(path: &Path) -> Result<Value> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > storage::MAX_HISTORY {
+        return Err("会话超过安全读取上限".into());
+    }
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
+}
+
+struct Accumulator {
+    session_id: Option<String>,
+    project_hash: Option<String>,
+    cwd: Option<String>,
+    start_time: Option<i64>,
+    last_updated: Option<i64>,
+    custom_summary: Option<String>,
+    kind: Option<String>,
+    messages: Vec<GeminiMessage>,
+    index_by_id: HashMap<String, usize>,
+}
+
+impl Accumulator {
+    fn new() -> Self {
+        Self {
+            session_id: None,
+            project_hash: None,
+            cwd: None,
+            start_time: None,
+            last_updated: None,
+            custom_summary: None,
+            kind: None,
+            messages: Vec::new(),
+            index_by_id: HashMap::new(),
+        }
+    }
+
+    fn apply_meta_fields(&mut self, obj: &Value) {
+        if let Some(sid) = obj
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.session_id = Some(sid.to_owned());
+        }
+        if let Some(ph) = obj
+            .get("projectHash")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.project_hash = Some(ph.to_owned());
+        }
+        if let Some(ts) = storage::timestamp(&obj["startTime"]) {
+            self.start_time = Some(ts);
+        }
+        if let Some(ts) = storage::timestamp(&obj["lastUpdated"]) {
+            self.last_updated = Some(ts);
+        }
+        if let Some(k) = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.kind = Some(k.to_owned());
+        }
+        if let Some(sum) = obj.get("summary") {
+            self.custom_summary = sum
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        if self.cwd.is_none() {
+            if let Some(dir) = obj
+                .get("directories")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                self.cwd = Some(dir.to_owned());
+            }
+        }
+    }
+
+    fn push_or_replace_message(&mut self, msg: GeminiMessage) {
+        if self.cwd.is_none() && msg.role == "user" {
+            if let Some(dir) = extract_workspace_from_context(&msg.text) {
+                self.cwd = Some(dir);
+            }
+        }
+        if let Some(ts) = msg.timestamp {
+            self.start_time = Some(self.start_time.map_or(ts, |prev| prev.min(ts)));
+            self.last_updated = Some(self.last_updated.map_or(ts, |prev| prev.max(ts)));
+        }
+        if let Some(&idx) = self.index_by_id.get(&msg.id) {
+            self.messages[idx] = msg;
+        } else {
+            let idx = self.messages.len();
+            self.index_by_id.insert(msg.id.clone(), idx);
+            self.messages.push(msg);
+        }
+    }
+
+    fn process_record(&mut self, v: &Value) {
+        // 1. `$rewindTo`
+        if let Some(rewind_id) = v.get("$rewindTo").and_then(Value::as_str) {
+            if let Some(&idx) = self.index_by_id.get(rewind_id) {
+                self.messages.truncate(idx);
+                self.index_by_id = rebuild_index(&self.messages);
+            } else {
+                self.messages.clear();
+                self.index_by_id.clear();
+            }
+            return;
+        }
+
+        // 2. `$patch`
+        if let Some(patch_obj) = v.get("$patch") {
+            if patch_obj.get("id").and_then(Value::as_str).is_some() {
+                apply_message_patch(&mut self.messages, &self.index_by_id, patch_obj);
+            }
+            if let Some(updates) = patch_obj.get("updates").and_then(Value::as_array) {
+                for upd in updates {
+                    apply_message_patch(&mut self.messages, &self.index_by_id, upd);
+                }
+            }
+            if let Some(rem_ids) = patch_obj.get("removeIds").and_then(Value::as_array) {
+                let to_remove: HashSet<&str> = rem_ids.iter().filter_map(Value::as_str).collect();
+                if !to_remove.is_empty() {
+                    self.messages.retain(|m| !to_remove.contains(m.id.as_str()));
+                    self.index_by_id = rebuild_index(&self.messages);
+                }
+            }
+            if let Some(order_ids) = patch_obj.get("orderIds").and_then(Value::as_array) {
+                let requested: Vec<&str> = order_ids.iter().filter_map(Value::as_str).collect();
+                if !requested.is_empty() {
+                    let order_set: HashSet<&str> = requested.iter().copied().collect();
+                    let mut prefix = Vec::with_capacity(self.messages.len());
+                    let mut ordered_map = HashMap::new();
+                    for m in self.messages.drain(..) {
+                        if order_set.contains(m.id.as_str()) {
+                            ordered_map.insert(m.id.clone(), m);
+                        } else {
+                            prefix.push(m);
+                        }
+                    }
+                    for id in requested {
+                        if let Some(m) = ordered_map.remove(id) {
+                            prefix.push(m);
+                        }
+                    }
+                    self.messages = prefix;
+                    self.index_by_id = rebuild_index(&self.messages);
+                }
+            }
+            return;
+        }
+
+        // 3. `$set`
+        if let Some(set_obj) = v.get("$set") {
+            self.apply_meta_fields(set_obj);
+            if let Some(msgs) = set_obj.get("messages").and_then(Value::as_array) {
+                self.messages.clear();
+                self.index_by_id.clear();
+                for m in msgs {
+                    if let Some(parsed) = parse_message_record(m) {
+                        self.push_or_replace_message(parsed);
+                    }
+                }
+            }
+            return;
+        }
+
+        // 4. `MessageRecord`
+        if let Some(msg) = parse_message_record(v) {
+            self.push_or_replace_message(msg);
+            return;
+        }
+
+        // 5. `PartialMetadataRecord` / full `ConversationRecord`
+        if v.get("sessionId").is_some() {
+            self.apply_meta_fields(v);
+            if let Some(msgs) = v.get("messages").and_then(Value::as_array) {
+                for m in msgs {
+                    if let Some(parsed) = parse_message_record(m) {
+                        self.push_or_replace_message(parsed);
+                    }
+                }
+            }
+        }
+    }
+
+    fn finalize(self) -> Option<LoadedGeminiConversation> {
+        let session_id = self.session_id?;
+        if self.kind.as_deref() == Some("subagent") {
+            return None;
+        }
+        Some(LoadedGeminiConversation {
+            session_id,
+            project_hash: self.project_hash,
+            cwd: self.cwd,
+            start_time: self.start_time,
+            last_updated: self.last_updated,
+            custom_summary: self.custom_summary,
+            kind: self.kind,
+            messages: self.messages,
+        })
+    }
+}
+
+/// Session identity read from the first records only, for hot paths (live detection, pane
+/// auto-binding) that poll active sessions which may grow to tens of MB.
+#[derive(Debug, Clone)]
+pub struct GeminiHeaderMeta {
+    pub session_id: String,
+    pub project_hash: Option<String>,
+    pub cwd: Option<String>,
+    pub start_time: Option<i64>,
+}
+
+pub fn read_header_meta(path: &Path) -> Result<Option<GeminiHeaderMeta>> {
+    let conv = if path.extension().is_some_and(|e| e == "json") {
+        load_conversation(path)?
+    } else {
+        let mut acc = Accumulator::new();
+        for v in &storage::head(path, 16)? {
+            acc.process_record(v);
+        }
+        acc.finalize()
+    };
+    Ok(conv.map(|c| GeminiHeaderMeta {
+        session_id: c.session_id,
+        project_hash: c.project_hash,
+        cwd: c.cwd,
+        start_time: c.start_time,
+    }))
+}
+
+pub fn load_conversation(path: &Path) -> Result<Option<LoadedGeminiConversation>> {
+    load_records(path, false, &mut None)
+}
+
+pub fn load_records(
+    path: &Path,
+    strict: bool,
+    warning: &mut Option<String>,
+) -> Result<Option<LoadedGeminiConversation>> {
+    if path.extension().is_some_and(|e| e == "json") {
+        let doc = read_legacy_json(path)?;
+        let mut acc = Accumulator::new();
+        acc.process_record(&doc);
+        return Ok(acc.finalize());
+    }
+
+    let mut records = storage::Records::open(path, strict)?;
+    let mut acc = Accumulator::new();
+    let mut parsed_any = false;
+    while let Some(v) = records.next_record()? {
+        parsed_any = true;
+        acc.process_record(&v);
+    }
+    *warning = records.warning();
+    if let Some(conv) = acc.finalize() {
+        return Ok(Some(conv));
+    }
+    if !parsed_any {
+        if let Ok(doc) = read_legacy_json(path) {
+            let mut fallback = Accumulator::new();
+            fallback.process_record(&doc);
+            return Ok(fallback.finalize());
+        }
+    }
+    Ok(None)
+}

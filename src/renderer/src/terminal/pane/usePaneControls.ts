@@ -1,0 +1,229 @@
+import { TITLE_LIMIT, titleBytes, conversionTargetsFor } from '../../utils'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Terminal } from '@xterm/xterm'
+import type { ProviderAvailability, TerminalPaneModel } from '@shared/types'
+import { api } from '../../api'
+
+export function usePaneControls({
+  pane,
+  canZoom,
+  hasScatteredProjects,
+  fontSize,
+  availability,
+  onCloseConfirmed,
+  onRenamePane,
+  onToast,
+  termRef,
+  canSessionForkOrConvert,
+  showInlineClose,
+  showInlineSplitActions
+}: {
+  pane: TerminalPaneModel
+  canZoom: boolean
+  hasScatteredProjects: boolean
+  fontSize: number
+  availability: ProviderAvailability
+  onCloseConfirmed: (paneId: string) => void
+  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
+  onToast: (kind: 'success' | 'error' | 'info', text: string) => void
+  termRef: React.RefObject<Terminal | null>
+  canSessionForkOrConvert: boolean
+  showInlineClose: boolean
+  showInlineSplitActions: boolean
+}) {
+  const [renaming, setRenaming] = useState(false)
+  const [gitBranch, setGitBranch] = useState<string | null>(null)
+  const gitRefreshRef = useRef<() => void>(() => {})
+  const [renameDraft, setRenameDraft] = useState('')
+  const renameInputRef = useRef<HTMLInputElement | null>(null)
+  const skipBlurSubmitRef = useRef(false)
+  const suppressTitleClickUntilRef = useRef(0)
+
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [moreMenuPos, setMoreMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const [busyCloseChildren, setBusyCloseChildren] = useState<string[] | null>(null)
+  const moreBtnRef = useRef<HTMLDivElement | null>(null)
+  const moreMenuElRef = useRef<HTMLDivElement | null>(null)
+  const ctxMenuElRef = useRef<HTMLDivElement | null>(null)
+
+  const requestClosePane = useCallback(async () => {
+    setCtxMenu(null)
+    setMoreMenuPos(null)
+    try {
+      const info = await api.ptyInspect(pane.id)
+      if (info.alive && info.hasRunningChildren) {
+        setBusyCloseChildren(info.childNames)
+        return
+      }
+    } catch {
+      setBusyCloseChildren([])
+      return
+    }
+    onCloseConfirmed(pane.id)
+  }, [pane.id, onCloseConfirmed])
+
+  const restoreTerminalFocus = useCallback(() => {
+    requestAnimationFrame(() => {
+      termRef.current?.focus()
+    })
+  }, [])
+
+  const startInlineRename = useCallback(() => {
+    if (Date.now() < suppressTitleClickUntilRef.current) return
+    skipBlurSubmitRef.current = false
+    setRenameDraft(pane.customTitle ?? '')
+    setRenaming(true)
+    setCtxMenu(null)
+    setMoreMenuPos(null)
+  }, [pane.customTitle])
+
+  useEffect(() => {
+    if (renaming) {
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus()
+        renameInputRef.current?.select()
+      })
+    }
+  }, [renaming])
+
+  useEffect(() => {
+    if (searchOpen) {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      })
+    }
+  }, [searchOpen])
+
+  // 当前 Git 分支：纯读 .git/HEAD，目录变化时立即刷新，每次 Shell 提示符出现时去抖刷新（覆盖 git checkout）
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cwd = pane.cwd
+    const fetchBranch = () => {
+      if (!cwd) {
+        setGitBranch(null)
+        return
+      }
+      void api
+        .resolveGitBranch(cwd)
+        .then((branch) => {
+          if (!cancelled) setGitBranch((prev) => (prev === branch ? prev : branch))
+        })
+        .catch(() => {})
+    }
+    fetchBranch()
+    gitRefreshRef.current = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(fetchBranch, 600)
+    }
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      gitRefreshRef.current = () => {}
+    }
+  }, [pane.cwd])
+
+  // Dismiss portal menus on outside pointerdown or window resize
+  useEffect(() => {
+    if (!moreMenuPos && !ctxMenu) return
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null
+      if (
+        target &&
+        (moreMenuElRef.current?.contains(target) ||
+          ctxMenuElRef.current?.contains(target) ||
+          moreBtnRef.current?.contains(target))
+      ) {
+        return
+      }
+      setMoreMenuPos(null)
+      setCtxMenu(null)
+    }
+    const closeImmediate = () => {
+      setMoreMenuPos(null)
+      setCtxMenu(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('resize', closeImmediate)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('resize', closeImmediate)
+    }
+  }, [moreMenuPos, ctxMenu])
+
+  const submitRename = useCallback(() => {
+    const trimmed = renameDraft.trim()
+    if (titleBytes(trimmed) > TITLE_LIMIT) {
+      onToast('error', '标题超过 512 字节，请缩短后再保存')
+      return
+    }
+    setRenaming(false)
+    onRenamePane(pane, trimmed === '' ? null : trimmed)
+    restoreTerminalFocus()
+  }, [onToast, pane, renameDraft, onRenamePane, restoreTerminalFocus])
+
+  const toggleMoreMenu = (anchorEl: HTMLElement) => {
+    setCtxMenu(null)
+    setMoreMenuPos((curr) => {
+      if (curr) return null
+      const box = anchorEl.getBoundingClientRect()
+      const menuW = 212
+      const convertRowCount =
+        canSessionForkOrConvert && pane.boundProviderId
+          ? conversionTargetsFor(pane.boundProviderId, availability).length
+          : 0
+      const estH =
+        104 +
+        (!showInlineSplitActions ? 98 : 0) +
+        (pane.customTitle ? 30 : 0) +
+        (convertRowCount > 0 ? 10 + convertRowCount * 30 : 0) +
+        (canZoom ? 30 + (hasScatteredProjects ? 30 : 0) : 0) +
+        (fontSize !== 13.5 ? 30 : 0) +
+        (!showInlineClose ? 38 : 0)
+      const x = Math.max(8, Math.min(box.right - menuW, window.innerWidth - menuW - 8))
+      const y =
+        box.bottom + 6 + estH > window.innerHeight
+          ? Math.max(8, box.top - estH - 4)
+          : box.bottom + 4
+      return { x, y }
+    })
+  }
+
+  return {
+    renaming,
+    setRenaming,
+    gitBranch,
+    gitRefreshRef,
+    renameDraft,
+    setRenameDraft,
+    renameInputRef,
+    skipBlurSubmitRef,
+    suppressTitleClickUntilRef,
+    searchOpen,
+    setSearchOpen,
+    searchQuery,
+    setSearchQuery,
+    searchInputRef,
+    moreMenuPos,
+    setMoreMenuPos,
+    ctxMenu,
+    setCtxMenu,
+    busyCloseChildren,
+    setBusyCloseChildren,
+    moreBtnRef,
+    moreMenuElRef,
+    ctxMenuElRef,
+    requestClosePane,
+    restoreTerminalFocus,
+    startInlineRename,
+    submitRename,
+    toggleMoreMenu
+  }
+}
+
+export type PaneControls = ReturnType<typeof usePaneControls>
