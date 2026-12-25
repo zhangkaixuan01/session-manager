@@ -2,7 +2,6 @@ use crate::model::Result;
 use crate::release_url;
 use crate::{notify, updater};
 use serde_json::{json, Value};
-use std::fs;
 use std::path::PathBuf;
 use tauri_plugin_opener::OpenerExt;
 
@@ -92,7 +91,7 @@ fn detect_installed_providers() -> Value {
                     .join("bin"),
             );
             let nvm_versions = home.join(".nvm").join("versions").join("node");
-            if let Ok(entries) = fs::read_dir(&nvm_versions) {
+            if let Ok(entries) = nvm_versions.read_dir() {
                 for entry in entries.flatten() {
                     let bin = entry.path().join("bin");
                     if bin.is_dir() {
