@@ -59,7 +59,7 @@ fn desktop_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<ta
     Ok(menu)
 }
 
-pub fn run() {
+pub fn build_app() -> tauri::App<tauri::Wry> {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(desktop_menu).on_menu_event(|app, event| {
@@ -72,7 +72,7 @@ pub fn run() {
             }
         }
     });
-    let app = builder
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -146,9 +146,11 @@ pub fn run() {
             commands::updates::apply_update
         ])
         .build(tauri::generate_context!())
-        .expect("无法构建 Session Manager");
+        .expect("无法构建 Session Manager")
+}
 
-    app.run(|app_handle, event| {
+pub fn run() {
+    build_app().run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             flush_ui_window_state(app_handle.state::<SharedUiState>().inner());
             docs::flush_todos_io_barrier();
