@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
 import { pendingOrderKey, completedOrderKey, mintTodoId } from './todoModel'
 
@@ -35,16 +35,13 @@ export function useTodoEditing({
 
   const editInputRef = useRef<HTMLTextAreaElement | null>(null)
 
-  useEffect(() => {
-    if (editingId) {
-      requestAnimationFrame(() => {
-        const el = editInputRef.current
-        if (!el) return
-        el.focus()
-        const len = el.value.length
-        el.setSelectionRange(len, len)
-      })
-    }
+  // Set the initial caret before the field is interactive. Deferring this to
+  // requestAnimationFrame can collapse a selection made immediately after double-click.
+  useLayoutEffect(() => {
+    const el = editInputRef.current
+    if (!editingId || !el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
   }, [editingId])
 
   const handleAddTodo = useCallback(() => {

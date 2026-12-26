@@ -471,3 +471,27 @@ scenario('export-draft', async (p, ed) => {
   await flush(p)
   assert.equal((await snapshot(p))[0].unsavedDraft, copy.content)
 })
+
+scenario('todo-selection', async (p) => {
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.fill('original')
+  await add.press('Enter')
+  // Select as soon as the field appears, before the next animation frame.
+  await p.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const field = document.querySelector('[data-sm-todo-zone] textarea:not([placeholder])')
+      if (!field) return
+      observer.disconnect()
+      field.focus()
+      field.select()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+  await p.getByText('original', { exact: true }).dblclick()
+  await p.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  )
+  await p.keyboard.insertText('新内容')
+  await flush(p)
+  assert.equal(await p.evaluate(() => state.saved[0].text), '新内容')
+})
