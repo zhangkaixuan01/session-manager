@@ -154,14 +154,14 @@ export function PaneMenus({
               shortcut="F2"
               onClick={startInlineRename}
             />
-            <MenuRow
+            {!pane.structured && <MenuRow
               icon={<Link2 className="h-3.5 w-3.5" />}
               label="管理会话关联"
               onClick={() => {
                 setMoreMenuPos(null)
                 options.onEditBinding(pane.id)
               }}
-            />
+            />}
             {pane.customTitle && (
               <MenuRow
                 label="清除自定义名称"

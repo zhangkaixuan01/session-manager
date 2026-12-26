@@ -98,6 +98,7 @@ pub(super) fn resolve_cwd(requested: Option<&str>) -> Result<(PathBuf, bool)> {
 pub(super) fn build_platform_command(
     cwd: &Path,
     agent_cmd: Option<&str>,
+    agent_only: bool,
 ) -> (CommandBuilder, String, Option<String>) {
     let pwsh_in_path = env::var_os("PATH")
         .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()));
@@ -118,7 +119,11 @@ pub(super) fn build_platform_command(
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.args(["-NoLogo", "-NoExit", "-Command", &startup_script]);
+    if agent_only {
+        cmd.args(["-NoLogo", "-Command", &startup_script]);
+    } else {
+        cmd.args(["-NoLogo", "-NoExit", "-Command", &startup_script]);
+    }
     (cmd, label.to_owned(), None)
 }
 
@@ -126,7 +131,25 @@ pub(super) fn build_platform_command(
 pub(super) fn build_platform_command(
     cwd: &Path,
     agent_cmd: Option<&str>,
+    agent_only: bool,
 ) -> (CommandBuilder, String, Option<String>) {
+    // A GUI launch may not include npm, nvm or bundled CLI bins. Preserve
+    // the user's login shell preference, supplement PATH only if missing.
+    let fallback = agent_cmd
+        .and_then(|cmd| cmd.split_whitespace().next())
+        .filter(|name| matches!(*name, "codex" | "gemini"))
+        .and_then(|name| crate::cli::find(name).map(|path| (name, path)));
+    let configure = |cmd: &mut CommandBuilder, line: String| {
+        if let Some((name, path)) = &fallback {
+            if let Some(dir) = path.parent() {
+                cmd.env("SM_CLI_BIN", dir);
+                return format!(
+                    r#"command -v {name} >/dev/null 2>&1 || export PATH="$SM_CLI_BIN:$PATH"; unset SM_CLI_BIN; {line}"#
+                );
+            }
+        }
+        line
+    };
     let candidates = [
         env::var("SHELL").ok(),
         Some("/bin/zsh".to_owned()),
@@ -138,6 +161,28 @@ pub(super) fn build_platform_command(
         .flatten()
         .find(|p| Path::new(p).is_file())
         .unwrap_or_else(|| "/bin/sh".to_owned());
+    // A remotely writable CLI must never fall back to a shell on failure or exit.
+    if agent_only {
+        let login = if program.ends_with("/zsh") || program.ends_with("/bash") {
+            program.as_str()
+        } else {
+            "/bin/bash"
+        };
+        let mut cmd = CommandBuilder::new(login);
+        cmd.cwd(cwd);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        let line = configure(
+            &mut cmd,
+            format!("{}; exit $?", agent_cmd.unwrap_or_default()),
+        );
+        cmd.args([
+            "-l", "-i", "-c",
+            // Keep the CLI as a child for PID-based session binding and busy checks.
+            &line,
+        ]);
+        return (cmd, "AI".into(), None);
+    }
     let label = Path::new(&program)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -160,7 +205,8 @@ pub(super) fn build_platform_command(
         Some(ac) => {
             if label == "zsh" || label == "bash" {
                 let escaped_prog = program.replace('\'', "'\\''");
-                cmd.args(["-l", "-i", "-c", &format!("{ac}; exec '{escaped_prog}' -l")]);
+                let line = configure(&mut cmd, format!("{ac}; exec '{escaped_prog}' -l"));
+                cmd.args(["-l", "-i", "-c", &line]);
             } else {
                 cmd.arg("-l");
                 deferred_stdin = Some(format!("{ac}\n"));

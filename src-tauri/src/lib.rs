@@ -1,8 +1,10 @@
 mod backend;
+mod cli;
 mod commands;
 pub mod convert;
 pub mod db;
 pub mod docs;
+mod feishu;
 pub mod gemini;
 pub mod model;
 pub mod notify;
@@ -90,6 +92,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
                 None => Backend::new(roots),
             };
             app.manage(Arc::new(backend));
+            app.manage(feishu::Bridge::default());
             app.manage(Arc::new(PtyManager::default()));
             app.manage(Arc::new(UpdateManager::default()));
             window::initialize(app, local_data_dir);
@@ -103,6 +106,15 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            feishu::feishu_connect,
+            feishu::feishu_remember,
+            feishu::feishu_restore,
+            feishu::feishu_disconnect,
+            feishu::feishu_send,
+            feishu::reactions::feishu_react,
+            feishu::feishu_input,
+            commands::terminal::agent_local,
+            feishu::feishu_control,
             commands::history::list_sessions,
             commands::history::rename_session,
             commands::history::delete_session,

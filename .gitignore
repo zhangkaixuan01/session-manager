@@ -7,5 +7,11 @@ dist/
 .env.*
 !.env.example
 *.log
+*.p12
+*.pfx
+*.key
+*.pem
+*.mobileprovision
+trial-signing.sha1
 src-tauri/target/
 src-tauri/gen/

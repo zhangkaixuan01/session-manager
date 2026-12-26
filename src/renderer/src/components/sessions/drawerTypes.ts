@@ -51,6 +51,8 @@ export interface SessionDrawerProps {
   availableUpdateVersion?: string | null
   checkingUpdate: boolean
   onCheckUpdates: () => void
+  onOpenFeishu: () => void
+  feishuStatus: string | null
   desktopNotifyEnabled: boolean
   onToggleDesktopNotify: () => void
   onOpenAvailableUpdate?: () => void

@@ -66,6 +66,16 @@ impl PtyManager {
         }
         let pid = {
             let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+            if map
+                .get(pane_id)
+                .is_some_and(|e| matches!(e.io, super::Endpoint::Agent(_)))
+            {
+                return Ok(PtyInspectResult {
+                    alive: true,
+                    has_running_children: true,
+                    child_names: vec!["AI".into()],
+                });
+            }
             map.get(pane_id)
                 .map(|e| e.pid.ok_or("无法确认进程"))
                 .transpose()?
@@ -107,13 +117,18 @@ impl PtyManager {
         {
             return Err("终端仍在启动".into());
         }
-        let pids = self
-            .entries
-            .lock()
-            .map_err(|_| "终端状态锁异常")?
+        let entries = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        if entries
+            .values()
+            .any(|e| matches!(e.io, super::Endpoint::Agent(_)))
+        {
+            return Ok(true);
+        }
+        let pids = entries
             .values()
             .map(|e| e.pid.ok_or("无法确认进程"))
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(entries);
         if pids.is_empty() {
             return Ok(false);
         }
@@ -139,6 +154,20 @@ impl PtyManager {
         roots: &Roots,
         claimed_ids: &[String],
     ) -> Option<DetectedSession> {
+        // Protocol panes expose an exact id, even with concurrent sessions
+        // in the same directory. Never fall back to a timestamp guess.
+        let exact = {
+            let entries = self.entries.lock().ok()?;
+            let e = entries.get(pane_id)?;
+            if matches!(e.io, super::Endpoint::Agent(_)) {
+                Some(super::agent::identity(e)?)
+            } else {
+                None
+            }
+        };
+        if let Some((provider, id)) = exact {
+            return super::agent::binding(provider, id, roots);
+        }
         let (root_pid, mut pane_cwd, spawned_at_ms, generation) = {
             let map = self.entries.lock().ok()?;
             let entry = map.get(pane_id)?;

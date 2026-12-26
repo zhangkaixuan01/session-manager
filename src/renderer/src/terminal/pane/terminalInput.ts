@@ -164,6 +164,10 @@ export function registerTerminalInput(
     // 兜底：丢弃仍可能漏过来的右键鼠标上报（右键只用于菜单，不写入 PTY）
     if (isRightButtonMouseReport(input)) return
     const activeUserAction = !isAutomaticTerminalReply(input) && !isPassiveMouseReport(input)
+    if (activity.agent) {
+      if (activeUserAction) activity.agent.input(input)
+      return
+    }
     if (activeUserAction) {
       const now = Date.now()
       activity.lastActivityAt = now
@@ -173,6 +177,10 @@ export function registerTerminalInput(
       const wasNeedsInput =
         curr.attention === 'needs-input' ||
         (activity.turnSeq > 0 && (curr.settledNeedsInputTurnSeq ?? 0) >= activity.turnSeq)
+      // Claude 的 Shift+Tab 切换权限模式。保留本机操作时间和已有草稿，不凭空创建草稿。
+      const switchingMode =
+        input === '\x1b[Z' && curr.agentKind === 'claude' && curr.status === 'idle' && !wasNeedsInput
+      if (!switchingMode) activity.hasLocalDraft = true
       let submitted = false
       if (isUserTurnSubmit(input, wasNeedsInput)) {
         if (activity.atShellPrompt) {

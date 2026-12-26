@@ -14,6 +14,7 @@ export const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
 export const DEFAULT_TERMINAL_FONT_SIZE = 13.5
 
 export interface PersistedPaneSnapshot {
+  structured?: boolean
   id: string
   cwd: string
   agentKind: PaneAgentKind
@@ -166,6 +167,7 @@ export function loadInitialWorkspace(): {
         cwd: typeof p.cwd === 'string' ? p.cwd : '',
         agentKind: restoredAgentKind,
         launchKind: restoredLaunchKind,
+        structured: p.structured === true && ['codex', 'gemini'].includes(restoredLaunchKind) || undefined,
         customTitle:
           typeof p.customTitle === 'string' && p.customTitle.trim() !== '' ? p.customTitle : null,
         conversion:

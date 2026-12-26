@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, isTauriRuntime } from '../api'
+import type { PendingNotice } from '../terminal/desktopNotice'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import {
   loadDesktopNotifyEnabled,
@@ -12,10 +13,12 @@ import type { PushToast } from '../components/Toast'
 export function useWindowLifecycle({
   flushDocRef,
   push,
+  remoteDelivery,
   workspace
 }: {
   flushDocRef: React.RefObject<(() => Promise<void>) | null>
   push: PushToast
+  remoteDelivery: (notice: PendingNotice) => Promise<boolean> | undefined
   workspace: TerminalWorkspace
 }) {
   const { activePaneId, clearPaneAttention, flushSnapshot, focusPane } = workspace
@@ -28,7 +31,7 @@ export function useWindowLifecycle({
   const flushSnapshotRef = useRef(flushSnapshot)
   flushSnapshotRef.current = flushSnapshot
   const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(loadDesktopNotifyEnabled)
-  useDesktopNotifications(workspace.panes, desktopNotifyEnabled, focusPane)
+  useDesktopNotifications(workspace.panes, desktopNotifyEnabled, focusPane, remoteDelivery)
   const handleToggleDesktopNotify = useCallback(() => {
     const next = !desktopNotifyEnabled
     setDesktopNotifyEnabled(next)

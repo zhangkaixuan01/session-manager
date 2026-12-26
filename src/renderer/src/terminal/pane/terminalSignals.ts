@@ -52,6 +52,8 @@ export function registerTerminalSignals(
       resetShell()
       return
     }
+    // A dedicated AI process exits instead of returning to an outer shell.
+    if (current.shellLabel === 'AI') return
     // An agent may publish its own OSC 7 cwd. It is still bound while its process is alive.
     void api
       .ptyInspect(pane.id)

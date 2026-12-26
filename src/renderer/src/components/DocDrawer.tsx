@@ -26,8 +26,10 @@ import { DocumentTabs } from './documents/DocumentTabs'
 import { DocumentAlerts } from './documents/DocumentAlerts'
 import { DocumentEditor } from './documents/DocumentEditor'
 import { DocumentMenus } from './documents/DocumentMenus'
+import type { TodoPort } from '../feishu/todos'
 
 interface DrawerProps {
+  remoteTodos?: MutableRefObject<TodoPort | null>
   visible: boolean
   activeCwd: string
   hasActiveTerminal: boolean
@@ -79,6 +81,7 @@ export const DocDrawer = memo(function DocDrawer(props: DrawerProps) {
 
 function WorkspaceEditor({
   initialPersisted,
+  remoteTodos,
   visible,
   activeCwd,
   hasActiveTerminal,
@@ -360,6 +363,7 @@ function WorkspaceEditor({
         className="flex min-h-[120px] flex-col overflow-hidden"
       >
         <TodoPanel
+          remoteTodos={remoteTodos}
           flushRef={todoFlushRef}
           hasActiveTerminal={hasActiveTerminal}
           onSendToTerminal={(txt) => onInsertPathToTerminal(txt, true)}

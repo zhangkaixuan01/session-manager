@@ -139,3 +139,13 @@ pub(crate) async fn pty_detect_session(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[tauri::command]
+pub(crate) fn agent_local(
+    pty_state: State<'_, SharedPty>,
+    pane_id: String,
+    generation: String,
+    action: crate::pty::agent::Local,
+) -> Result<()> {
+    pty_state.local(&pane_id, &generation, action)
+}

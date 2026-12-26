@@ -147,7 +147,7 @@ export function PaneHeader({
           </span>
         )}
 
-        {pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
+        {!pane.structured && pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
           <button
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => options.onEditBinding(pane.id)}

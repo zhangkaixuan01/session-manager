@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
-import { pendingOrderKey, completedOrderKey, mintTodoId } from './todoModel'
+import { addDailyTodo, toggleDailyTodo } from './todoModel'
 
 export function useTodoEditing({
   setSelectedDate,
@@ -49,26 +49,7 @@ export function useTodoEditing({
     if (!trimmed) return
     const targetDate = todayKeyRef.current
     const now = Date.now()
-    setItems((prev) => {
-      let maxOrder = now - 1000
-      for (const it of prev) {
-        if (!it.completed && it.activeDate === targetDate) {
-          maxOrder = Math.max(maxOrder, pendingOrderKey(it))
-        }
-      }
-      const entry: TodoItem = {
-        id: mintTodoId(),
-        text: trimmed,
-        activeDate: targetDate,
-        createdDate: targetDate,
-        completed: false,
-        completedAt: null,
-        createdAt: now,
-        sortOrder: Math.max(now, maxOrder + 1000)
-      }
-      const next = [...prev, entry]
-      return next
-    })
+    setItems((prev) => addDailyTodo(prev, trimmed, targetDate, now))
     setSelectedDate(targetDate)
     setNewText('')
   }, [newText])
@@ -76,33 +57,7 @@ export function useTodoEditing({
   const handleToggleComplete = useCallback((id: string) => {
     const currToday = todayKeyRef.current
     const now = Date.now()
-    setItems((prev) => {
-      const target = prev.find((it) => it.id === id)
-      if (!target) return prev
-      const nextCompleted = !target.completed
-      let nextCompletedAt: number | null = null
-      if (nextCompleted) {
-        let maxDone = now - 1000
-        for (const it of prev) {
-          if (it.completed && it.activeDate === target.activeDate) {
-            maxDone = Math.max(maxDone, completedOrderKey(it))
-          }
-        }
-        nextCompletedAt = Math.max(now, maxDone + 1000)
-      }
-      const next = prev.map((it) => {
-        if (it.id !== id) return it
-        return {
-          ...it,
-          completed: nextCompleted,
-          completedAt: nextCompleted ? now : null,
-          sortOrder: nextCompletedAt ?? now,
-          // 若在往日历史视图里把某条取消完成，自动顺延归入今日，避免遗留在历史日期不可见
-          activeDate: !nextCompleted && it.activeDate < currToday ? currToday : it.activeDate
-        }
-      })
-      return next
-    })
+    setItems((prev) => toggleDailyTodo(prev, id, currToday, now))
   }, [])
 
   const handleDeleteTodo = useCallback((id: string) => {

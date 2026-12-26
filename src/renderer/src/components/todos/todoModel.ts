@@ -162,3 +162,51 @@ export function mintTodoId(): string {
   todoSeq += 1
   return `todo-${Date.now()}-${todoSeq}`
 }
+
+export function addDailyTodo(prev: TodoItem[], trimmed: string, targetDate: string, now: number) {
+  let maxOrder = now - 1000
+  for (const it of prev) {
+    if (!it.completed && it.activeDate === targetDate) {
+      maxOrder = Math.max(maxOrder, pendingOrderKey(it))
+    }
+  }
+  const entry: TodoItem = {
+    id: mintTodoId(),
+    text: trimmed,
+    activeDate: targetDate,
+    createdDate: targetDate,
+    completed: false,
+    completedAt: null,
+    createdAt: now,
+    sortOrder: Math.max(now, maxOrder + 1000)
+  }
+  return [...prev, entry]
+}
+
+export function toggleDailyTodo(prev: TodoItem[], id: string, currToday: string, now: number) {
+  const target = prev.find((it) => it.id === id)
+  if (!target) return prev
+  const nextCompleted = !target.completed
+  let nextCompletedAt: number | null = null
+  if (nextCompleted) {
+    let maxDone = now - 1000
+    for (const it of prev) {
+      if (it.completed && it.activeDate === target.activeDate) {
+        maxDone = Math.max(maxDone, completedOrderKey(it))
+      }
+    }
+    nextCompletedAt = Math.max(now, maxDone + 1000)
+  }
+  const next = prev.map((it) => {
+    if (it.id !== id) return it
+    return {
+      ...it,
+      completed: nextCompleted,
+      completedAt: nextCompleted ? now : null,
+      sortOrder: nextCompletedAt ?? now,
+      // 若在往日历史视图里把某条取消完成，自动顺延归入今日，避免遗留在历史日期不可见
+      activeDate: !nextCompleted && it.activeDate < currToday ? currToday : it.activeDate
+    }
+  })
+  return next
+}

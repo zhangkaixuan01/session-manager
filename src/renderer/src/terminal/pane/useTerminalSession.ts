@@ -1,3 +1,5 @@
+import { AgentSession } from '../../feishu/agentSession'
+import { agentOnly, registerTarget } from '../../feishu/terminal'
 import { useEffect, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
@@ -50,6 +52,7 @@ export function useTerminalSession({
   handleSmartPaste: () => Promise<void>
   handleCopySelection: () => Promise<boolean>
 }) {
+  const [agent, setAgent] = useState<AgentSession>()
   const [starting, setStarting] = useState(true)
   // Mount xterm.js + spawn PTY once real slot dimensions are latched (re-runs only on pane.id / pane.incarnation)
   useEffect(() => {
@@ -67,9 +70,15 @@ export function useTerminalSession({
     const activity = new TerminalActivity(latestRef)
 
     let detecting = false
+    let unregisterRemote: (() => void) | undefined
 
     let bootTimer: ReturnType<typeof setTimeout> | null = null
     let raf = 0
+    // Hidden WKWebViews may suspend animation frames. An authorized pane
+    // must boot and process its terminal output even if Feishu is frontmost.
+    const remoteBoot = agentOnly(pane)
+    const scheduleFlush = (fn: () => void) => remoteBoot ? window.setTimeout(fn, 16) : requestAnimationFrame(fn)
+    const cancelFlush = remoteBoot ? (id: number) => window.clearTimeout(id) : (id: number) => cancelAnimationFrame(id)
     let writeFlushRaf: number | null = null
     let pendingWriteBuf = ''
     lastPtySizeRef.current = { cols: 0, rows: 0 }
@@ -89,7 +98,7 @@ export function useTerminalSession({
         const slice = pendingWriteBuf.slice(0, MAX_FRAME_WRITE_CHARS)
         pendingWriteBuf = pendingWriteBuf.slice(MAX_FRAME_WRITE_CHARS)
         term.write(slice)
-        writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+        writeFlushRaf = scheduleFlush(flushPendingWrites)
       }
     }
 
@@ -101,6 +110,11 @@ export function useTerminalSession({
     const unregisterPaster = registerPanePaster(pane.id, (text) => term.paste(text))
 
     const events = { term, pane, latestRef, activity }
+    if (remoteBoot && pane.structured) {
+      activity.agent = new AgentSession(events)
+      term.write('\x1b[?25l')
+    }
+    setAgent(activity.agent)
     const signals = registerTerminalSignals(events, gitRefreshRef)
     const input = registerTerminalInput(events, {
       syncLiveCwd: signals.syncLiveCwd,
@@ -125,16 +139,21 @@ export function useTerminalSession({
         .ptySpawn(
           {
             paneId: pane.id,
+            structured: !!activity.agent,
+            agentOnly: agentOnly(currentPane),
             cwd: currentPane.cwd || null,
             launchKind: currentPane.launchKind,
             resumeSessionId: currentPane.boundSessionId,
+            forkSessionId: currentPane.incarnation === 1 && !currentPane.boundSessionId ? currentPane.forkSessionId : undefined,
             worktreeName: currentPane.worktreeName,
             cols,
             rows
           },
           (ev) => {
             if (activity.disposed || activity.phase === 'exited') return
-            if (ev.type === 'output') {
+            if (ev.type === 'agent') {
+              activity.agent?.receive(ev.event)
+            } else if (ev.type === 'output') {
               activity.lastActivityAt = Date.now()
               const chunkStr = ev.text
               if (!chunkStr) return
@@ -148,7 +167,7 @@ export function useTerminalSession({
               } else {
                 pendingWriteBuf += chunkStr
                 if (writeFlushRaf === null) {
-                  writeFlushRaf = requestAnimationFrame(flushPendingWrites)
+                  writeFlushRaf = scheduleFlush(flushPendingWrites)
                 }
               }
               activity.recentOutputTail = appendVisibleOutputTail(
@@ -233,7 +252,7 @@ export function useTerminalSession({
               activity.releaseProgramStatus()
               activity.fallbackTurnArmed = false
               if (writeFlushRaf !== null) {
-                cancelAnimationFrame(writeFlushRaf)
+                cancelFlush(writeFlushRaf)
                 writeFlushRaf = null
               }
               if (pendingWriteBuf) {
@@ -257,6 +276,10 @@ export function useTerminalSession({
         .then((res) => {
           if (activity.disposed || activity.phase !== 'starting') return
           activity.phase = 'running'
+          if (res.remoteGeneration) {
+            activity.agent?.attach(res.remoteGeneration)
+            unregisterRemote = registerTarget(events, res.remoteGeneration)
+          }
           latestRef.current.onSpawnMeta(pane.id, {
             cwd: res.effectiveCwd,
             shellLabel: res.shellLabel,
@@ -297,7 +320,9 @@ export function useTerminalSession({
 
     const bootDelay =
       !latestRef.current.isFocused && (pane.bootDelayMs ?? 0) > 0 ? (pane.bootDelayMs ?? 0) : 0
-    if (bootDelay > 0) {
+    if (remoteBoot) {
+      bootTimer = setTimeout(bootPty, bootDelay)
+    } else if (bootDelay > 0) {
       bootTimer = setTimeout(() => {
         bootTimer = null
         raf = requestAnimationFrame(bootPty)
@@ -309,7 +334,7 @@ export function useTerminalSession({
     // Auto-detect newly started Claude / Codex sessionId in unbound panes
     const detectTimer = setInterval(() => {
       if (activity.disposed || activity.phase !== 'running' || detecting) return
-      if (typeof document !== 'undefined' && document.hidden) return
+      if (typeof document !== 'undefined' && document.hidden && !unregisterRemote) return
       const curr = latestRef.current.pane
       if (curr.status === 'exited' || curr.boundSessionId || curr.detectionPaused) return
       if (Date.now() - activity.lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000)
@@ -340,7 +365,7 @@ export function useTerminalSession({
       if (bootTimer) clearTimeout(bootTimer)
       if (raf) cancelAnimationFrame(raf)
 
-      if (writeFlushRaf !== null) cancelAnimationFrame(writeFlushRaf)
+      if (writeFlushRaf !== null) cancelFlush(writeFlushRaf)
       pendingWriteBuf = ''
       if (resizeThrottleRef.current.timer) {
         clearTimeout(resizeThrottleRef.current.timer)
@@ -348,6 +373,7 @@ export function useTerminalSession({
       }
       clearInterval(detectTimer)
       view.detach()
+      unregisterRemote?.()
       unregisterPaster()
       signals.dispose()
       input.dispose()
@@ -366,5 +392,5 @@ export function useTerminalSession({
     // Note: useDarkSurface is synced dynamically in the separate effect below so theme changes never restart PTY!
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canBoot, pane.id, pane.incarnation])
-  return starting
+  return {starting, agent}
 }

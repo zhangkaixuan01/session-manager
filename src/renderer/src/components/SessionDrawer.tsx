@@ -137,6 +137,12 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
     >
       {/* 1. 一体化侧栏顶栏：左侧收起/主题，右侧「当前默认目录 + 新建」紧邻展示，一目了然 */}
       <SessionToolbar mod={mod} options={options} menus={menus} />
+      {options.feishuStatus && (
+        <button className="mx-2 mb-1 flex items-center justify-between rounded-md bg-blue-500/10 px-2 py-1 text-[11px] text-blue-500 hover:bg-blue-500/20" onClick={options.onOpenFeishu}>
+          <span>飞书联动 · {options.feishuStatus}</span>
+          <span>管理</span>
+        </button>
+      )}
 
       {/* 搜索与引擎筛选 */}
       <SessionFilters

@@ -1,9 +1,11 @@
+import type { AgentSession } from '../../feishu/agentSession'
 import type { Terminal } from '@xterm/xterm'
 import type { PaneAgentKind, TerminalPaneModel } from '@shared/types'
 import type { LivePaneRef } from './paneTypes'
 
 // Per PTY incarnation. All terminal event sources share the same turn counters and timers.
 export class TerminalActivity {
+  agent?: AgentSession
   disposed = false
   spawned = false
   phase: 'starting' | 'running' | 'exited' | 'failed' = 'starting'
@@ -18,6 +20,7 @@ export class TerminalActivity {
 
   lastActivityAt = Date.now()
   lastUserInputAt = 0
+  hasLocalDraft = false
   lastUserKeyAt = 0
   lastTurnArmedAt = 0
   doneSettledAt = 0
@@ -49,6 +52,7 @@ export class TerminalActivity {
   advanceTurn(now = Date.now(), armFallback = false) {
     this.turnSeq += 1
     this.lastTurnArmedAt = now
+    this.hasLocalDraft = false
     this.doneSettledAt = 0
     this.recentOutputTail = ''
     if (this.promptCheckTimer) {

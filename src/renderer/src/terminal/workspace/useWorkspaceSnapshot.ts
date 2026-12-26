@@ -42,6 +42,7 @@ export function useWorkspaceSnapshot({
           id: p.id,
           cwd: p.cwd,
           agentKind: p.agentKind,
+          structured: p.structured,
           launchKind: p.launchKind === 'claude-worktree' ? 'claude' : p.launchKind,
           customTitle: p.customTitle,
           conversion: p.conversion,

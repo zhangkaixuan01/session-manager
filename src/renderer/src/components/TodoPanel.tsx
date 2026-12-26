@@ -10,6 +10,7 @@ import {
   Terminal,
   Trash2
 } from 'lucide-react'
+import { useRemoteTodos, type TodoPort } from '../feishu/todos'
 import { api } from '../api'
 import { isImeComposing } from '../utils'
 import type { SnapshotFlusher } from './useSnapshotWriter'
@@ -21,11 +22,13 @@ import { useTodoDrag } from './todos/useTodoDrag'
 import { TodoList, TodoDragPreview } from './todos/TodoList'
 
 export const TodoPanel = memo(function TodoPanel({
+  remoteTodos,
   flushRef,
   hasActiveTerminal = false,
   onSendToTerminal,
   onToast
 }: {
+  remoteTodos?: MutableRefObject<TodoPort | null>
   flushRef?: MutableRefObject<SnapshotFlusher | null>
   hasActiveTerminal?: boolean
   onSendToTerminal?: (text: string) => void
@@ -72,6 +75,8 @@ export const TodoPanel = memo(function TodoPanel({
     handleAddTodo,
     handleDeleteTodo
   } = editing
+
+  useRemoteTodos(remoteTodos, { itemsRef, setItems, ready, editingId, flush })
 
   // A native close request can arrive before the focused field receives blur.
   // Commit through React before asking the snapshot writer for its latest value.

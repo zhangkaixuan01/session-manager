@@ -9,6 +9,8 @@ import type {
 export type NotifyKind = 'error' | 'needs-input' | 'done'
 export interface PendingNotice {
   paneId: string
+  incarnation: number
+  seq: number
   kind: NotifyKind
 }
 export interface DesktopNotice {
@@ -73,7 +75,16 @@ export function reducePaneStatus(
   let settledNeedsInput = target.settledNeedsInputTurnSeq ?? 0
   let nextAttention: PaneAttentionKind = target.attention ?? null
 
-  if (signal === 'ack') {
+  // A live Claude request can arrive on either side of the terminal's idle
+  // signal. Keep the same turn and ignore redraws until its last request closes.
+  const promptPending = signal === 'prompt'
+  if (promptPending || signal === 'resume') {
+    if (!seq || target.turnSeq !== seq || target.status === 'exited') return target
+    if (!promptPending && !target.promptPending) return target
+    settledDone = Math.min(settledDone, seq - 1)
+    settledNeedsInput = promptPending ? seq : seq - 1
+    nextAttention = promptPending && isPaneBackground ? 'needs-input' : null
+  } else if (signal === 'ack') {
     // 用户已在该终端输入：视为已处理当前提醒
     nextAttention = null
   } else if (signal === 'shell') {
@@ -86,6 +97,8 @@ export function reducePaneStatus(
     }
   } else if (nextStatus === 'exited') {
     nextAttention = null
+  } else if (target.promptPending && seq === target.turnSeq) {
+    return target
   } else if (nextStatus === 'working') {
     if (needsInputHint && seq > 0 && settledNeedsInput < seq) {
       settledNeedsInput = seq
@@ -120,6 +133,7 @@ export function reducePaneStatus(
   if (
     signal !== 'shell' &&
     target.status === nextStatus &&
+    !!target.promptPending === promptPending &&
     target.unreadDone === nextUnread &&
     (target.attention ?? null) === nextAttention &&
     target.agentKind === nextAgent &&
@@ -143,6 +157,7 @@ export function reducePaneStatus(
         }
       : {}),
     status: nextStatus,
+    promptPending,
     attention: nextAttention,
     unreadDone: nextUnread,
     agentKind: nextAgent,
@@ -191,7 +206,7 @@ export function collectTurnNotices(
     const key = noticeDedupeKey(pane, kind)
     if (notifiedKeys.has(key)) continue
     notifiedKeys.add(key)
-    out.push({ paneId: id, kind })
+    out.push({ paneId: id, incarnation: pane.incarnation, seq, kind })
   }
   return out
 }
@@ -205,7 +220,13 @@ export function buildDesktopNotice(
   for (const n of notices) {
     const pane = panes[n.paneId]
     // 合并窗口内用户已处理（或窗格已关闭）的提醒直接丢弃
-    if (!pane || attentionOf(pane) !== n.kind) continue
+    if (
+      !pane ||
+      pane.incarnation !== n.incarnation ||
+      pane.turnSeq !== n.seq ||
+      attentionOf(pane) !== n.kind
+    )
+      continue
     if (byPane.get(n.paneId) === 'needs-input') continue
     byPane.set(n.paneId, n.kind)
   }

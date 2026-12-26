@@ -142,7 +142,7 @@ export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
 export type PaneAttentionKind = 'error' | 'needs-input' | 'done' | null
 /** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入；shell = 已退回外层交互式 Shell 提示符 */
-export type PaneStatusSignal = 'error' | 'done' | 'ack' | 'shell'
+export type PaneStatusSignal = 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume'
 
 export interface BoundSessionLiveState {
   paneId: string
@@ -151,6 +151,9 @@ export interface BoundSessionLiveState {
 }
 
 export interface PtySpawnArgs {
+  agentOnly?: boolean
+  structured?: boolean
+  forkSessionId?: string
   paneId: string
   cwd?: string | null
   launchKind: PtyLaunchKind
@@ -161,6 +164,7 @@ export interface PtySpawnArgs {
 }
 
 export interface PtySpawnResult {
+  remoteGeneration?: string | null
   paneId: string
   shellLabel: string
   effectiveCwd: string
@@ -169,7 +173,25 @@ export interface PtySpawnResult {
   spawnedAtMs: number
 }
 
-export type PtyEvent = { type: 'output'; text: string } | { type: 'exit'; code: number | null }
+export type AgentQuestion = {
+  question: string
+  options: { label: string; description?: string }[]
+  multiSelect?: boolean
+  custom?: boolean
+}
+export type AgentPrompt =
+  | { kind: 'permission'; tool: string; cwd: string; details: string }
+  | { kind: 'question'; questions: AgentQuestion[] }
+
+export type AgentEvent =
+  | { kind: 'ready'; sessionId: string }
+  | { kind: 'start'; remote: boolean; text: string; turn: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'prompt'; prompt: AgentPrompt; id: string }
+  | { kind: 'resolve'; id: string }
+  | { kind: 'end'; failed: boolean; body: string }
+
+export type PtyEvent = { type: 'agent'; event: AgentEvent } | { type: 'output'; text: string } | { type: 'exit'; code: number | null }
 
 export interface PtyInspectResult {
   alive: boolean
@@ -201,6 +223,8 @@ export type SplitLayoutNode =
     }
 
 export interface TerminalPaneModel {
+  structured?: boolean
+  forkSessionId?: string
   id: string
   cwd: string
   agentKind: PaneAgentKind
@@ -237,6 +261,8 @@ export interface TerminalPaneModel {
   settledDoneTurnSeq?: number
   /** 已结算过「待确认」提醒的轮次序号 */
   settledNeedsInputTurnSeq?: number
+  /** 当前轮次有尚未处理的结构化确认请求，期间终端的空闲信号不能结算任务。 */
+  promptPending?: boolean
   /** 递增序号，用于原地重启终端实例 */
   incarnation: number
   createdAt: number

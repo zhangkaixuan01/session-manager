@@ -1,0 +1,192 @@
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { button, card, type Card, type Row } from './cards'
+import type { SessionIdentity } from './replies'
+
+import type { AgentPrompt as Prompt } from '@shared/types'
+
+type Result = { failed: boolean; body: string }
+type Event = { id: string; prompt?: Prompt } | { result: Result }
+type Decision = { kind: 'allow' | 'deny' | 'cancel' } | { kind: 'answers'; values: string[] }
+type Pending = {
+  id: string
+  prompt: Prompt
+  until: number
+  posted: boolean
+  answers: string[]
+  marked: Set<number>
+  version: number
+}
+type Address = { link: string; paneId: string; generation: string }
+const expired = '问题已处理、取消或过期，请查看最新提示。'
+
+// Each Enter gets its own native channel. A delayed callback never types into
+// a terminal. Only the still-open native request can receive the decision.
+export class PromptInbox {
+  private requests = new Map<string, Pending>()
+  private turn?: string
+  private closed = false
+  constructor(
+    private address: Address,
+    private current: () => boolean,
+    private onPending: (pending: boolean) => void
+  ) {}
+  result?: Result
+  readonly channel = new Channel<Event>((event) => {
+    if (this.closed || this.result) return
+    if ('result' in event) {
+      this.requests.clear()
+      this.result = event.result
+      return
+    }
+    const { id, prompt } = event
+    if (!prompt) {
+      this.remove(id)
+      return
+    }
+    this.requests.set(id, {
+      id,
+      prompt,
+      until: Date.now() + 300000,
+      posted: false,
+      answers: [],
+      marked: new Set(),
+      version: 0
+    })
+    if (this.turn && this.requests.size === 1 && this.current()) this.onPending(true)
+  })
+  start(turn: string) {
+    this.turn = turn
+    if (this.pending.length) this.onPending(true)
+  }
+  private remove(id: string) {
+    if (this.requests.delete(id) && !this.requests.size) this.onPending(false)
+  }
+  close() {
+    if (this.closed) return
+    this.closed = true
+    if (this.requests.size) this.onPending(false)
+    this.requests.clear()
+    if (this.turn)
+      void invoke('feishu_control', {
+        ...this.address,
+        action: { kind: 'finish', turn: this.turn }
+      }).catch(() => {})
+  }
+  private active(r: Pending) {
+    return (
+      !!this.turn &&
+      !this.closed &&
+      this.current() &&
+      this.requests.get(r.id) === r &&
+      r.until > Date.now()
+    )
+  }
+  get pending() {
+    return Array.from(this.requests.values()).filter((r) => this.active(r))
+  }
+  next(identity: SessionIdentity, manual = false) {
+    const req = this.pending.find((r) => manual || !r.posted)
+    if (!req) return
+    req.posted = true
+    return this.render(req, identity)
+  }
+  private render(r: Pending, identity: SessionIdentity, notice = ''): Card {
+    const { source, destination } = identity()
+    const version = ++r.version
+    const valid = () => {
+      if (!this.active(r) || r.version !== version) throw Error(expired)
+    }
+    const answer = async (decision: Decision, label: string) => {
+      valid()
+      try {
+        await invoke('feishu_control', {
+          ...this.address,
+          action: { kind: 'answer', turn: this.turn, id: r.id, decision }
+        })
+      } catch {
+        throw Error('未能提交，问题可能已在电脑处理或过期。请检查本机。')
+      } finally {
+        // The CLI may close the native request before the IPC result arrives.
+        this.remove(r.id)
+      }
+      const latest = identity()
+      return { ...card(label, latest.source, latest.destination), collapse: true }
+    }
+    const cancel = button('取消本轮', () => answer({ kind: 'cancel' }, '已请求取消'))
+    const prompt = r.prompt
+    if (prompt.kind === 'permission') {
+      return card(
+        '需要确认 · ' + source,
+        destination,
+        prompt.tool + ' · ' + prompt.cwd,
+        prompt.details,
+        [
+          button('允许一次', () => answer({ kind: 'allow' }, '已允许一次')),
+          button('拒绝', () => answer({ kind: 'deny' }, '已拒绝')),
+          cancel
+        ]
+      )
+    }
+    const count = prompt.questions.length
+    const index = r.answers.length
+    const q = prompt.questions[index]
+    const respond = (value: string) => {
+      valid()
+      if (!value.trim() || value.length > 1000 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(value))
+        return this.render(r, identity, '请填写 1 至 1000 字的普通文字。')
+      r.answers.push(value)
+      r.marked.clear()
+      if (r.answers.length < count) return this.render(r, identity)
+      return answer({ kind: 'answers', values: r.answers }, '已回答')
+    }
+    const options: Row[] = q.options.map((opt, i) => ({
+      title: opt.label,
+      detail: opt.description === opt.label ? '' : opt.description || '',
+      control: button(q.multiSelect ? (r.marked.has(i) ? '取消选择' : '选中') : '选择', () => {
+        valid()
+        if (!q.multiSelect) return respond(opt.label)
+        if (r.marked.has(i)) r.marked.delete(i)
+        else r.marked.add(i)
+        return this.render(r, identity)
+      })
+    }))
+    const confirm = q.multiSelect
+      ? [
+          button(
+            index + 1 === count ? '提交选择' : '下一题',
+            () => {
+              valid()
+              if (!r.marked.size) return this.render(r, identity, '请至少选一项。')
+              return respond(
+                q.options
+                  .filter((_, i) => r.marked.has(i))
+                  .map((o) => o.label)
+                  .join(', ')
+              )
+            },
+            true
+          )
+        ]
+      : []
+    return {
+      ...card(
+        '需要回答 · ' + source,
+        destination,
+        (count > 1 ? `${index + 1}/${count} · ` : '') +
+          (q.multiSelect ? '多选 · ' : '') +
+          q.question,
+        notice,
+        ...options,
+        [...confirm, cancel]
+      ),
+      compose:
+        q.custom === false
+          ? undefined
+          : {
+              placeholder: '自定义回答，回车' + (index + 1 === count ? '提交' : '进入下一题'),
+              run: respond,
+              after: true
+            }
+    }
+  }
+}

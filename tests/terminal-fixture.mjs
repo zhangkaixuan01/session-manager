@@ -42,6 +42,7 @@ async function setup(browser, scenario) {
       channels: {},
       version: 1,
       previewReads: 0,
+      notices: [],
       renames: []
     }
     window.state = state
@@ -53,16 +54,17 @@ async function setup(browser, scenario) {
         'term-palette',
         'term-palette-win'
       ].includes(s)
+      const agent = s.startsWith('term-feishu') ? 'claude' : 'codex'
       const pane = (id) => ({
         id,
         cwd: '/demo',
-        launchKind: 'codex',
-        agentKind: 'codex',
+        launchKind: agent,
+        agentKind: agent,
         customTitle: 'pane ' + id,
         ...(two || s === 'term-controls'
           ? {}
           : {
-              boundProviderId: 'codex',
+              boundProviderId: agent,
               boundSessionId: 'abcd',
               boundSourcePath: '/demo/a.jsonl'
             })
@@ -88,7 +90,10 @@ async function setup(browser, scenario) {
         })
       )
     }
-    if (s === 'term-many') {
+    if (s === 'term-feishu-empty' || s === 'term-feishu-single' || s === 'term-feishu-launch-send' || s === 'term-feishu-history') {
+      localStorage.setItem('sm-terminal-workspace-v1',JSON.stringify({panes:[],layout:null,activePaneId:null,selectedDir:'/demo'}))
+    }
+    if (s === 'term-many' || s === 'term-feishu-current-pages') {
       const key = 'sm-terminal-workspace-v1'
       const snapshot = JSON.parse(localStorage.getItem(key))
       const layout = (first, last) =>
@@ -134,6 +139,121 @@ async function setup(browser, scenario) {
       },
       unregisterCallback: () => {},
       invoke: async (cmd, a) => {
+        if (s.startsWith('term-feishu')) {
+          if (cmd === 'feishu_remember') {
+            state.remembered = (state.remembered || 0) + 1
+            if (s === 'term-feishu-save-fails' && !state.allowRetry) throw Error('写入凭证库失败')
+            if (!a.link || Object.keys(a).length !== 1) throw Error('unexpected credential')
+            return
+          }
+          if (cmd === 'feishu_disconnect') {
+            if (a.forget) {
+              if (state.denyForget) throw Error('删除失败')
+              state.forgot = true
+            }
+            return
+          }
+          if (cmd === 'feishu_connect' || cmd === 'feishu_restore') {
+            state.reactions = []
+            state.controls = []
+            state.receipt = 0
+            state.bot = (kind, text = '', input) => a.onEvent.onmessage({
+              kind, text, input, createdAt:state.createdAt ?? Date.now(),
+              receipt:kind==='text'||input!==undefined?'ref-'+(++state.receipt):undefined,
+              update: kind === 'button' ? 'ticket-ref' : undefined
+            })
+            state.messages = []
+            state.sent = []
+            if (cmd === 'feishu_restore') {
+              state.restores = (state.restores || 0) + 1
+              if (s === 'term-feishu-locked' && !state.unlocked) throw Error('请解锁系统凭证库')
+              if (s === 'term-feishu-delayed') {
+                await new Promise((resolve) => (state.unlock = resolve))
+                state.bot('retry', '等待重连')
+              } else {
+                // The socket can come online before the restore IPC returns.
+                state.bot('online')
+              }
+              await new Promise((resolve) => setTimeout(resolve, 110))
+              return { projects: ['/demo'], shareTodos: false, preview: false }
+            }
+            state.settings = a.settings
+            state.bot('online', 'test-code')
+            return
+          }
+          if (cmd === 'feishu_react') {
+            state.reactions.push({receipt:a.receipt,status:a.status})
+            if(state.delayReaction && a.status==='working')await new Promise(resolve=>state.resumeReaction=resolve)
+            if(state.denyReaction)throw Error('飞书接口错误 99991672')
+            return
+          }
+          if (cmd === 'feishu_send') {
+            const outgoing = a.card === null ? a.fallback : a.card
+            if (a.updateOnly && a.card?.header.title.content.startsWith('我的会话')) {
+              state.refreshedList = {update:a.update, card:a.card}
+              return
+            }
+            if (/^(已回复|本轮已结束|终端报错|需要本机确认)/.test(a.card?.header.title.content ?? a.fallback)) {
+              if (state.pauseNotice) await new Promise(resolve => state.releaseNotice = resolve)
+              if (state.rejectNotice) {
+                state.failedNotice = true
+                throw Error('飞书通知发送失败')
+              }
+            }
+            state.delivery = {update:a.update, fallback:a.fallback, updateOnly:a.updateOnly}
+            state.messages.push(outgoing)
+            return
+          }
+          if (cmd === 'feishu_input') {
+            if(state.failPaste)throw Error('终端拒绝输入')
+            state.sent.push(a)
+            if(a.text?.message){
+              const turn='turn-'+state.sent.length
+              const emit=event=>state.channels[a.paneId].onmessage({type:'agent',event})
+              emit({kind:'start',remote:true,turn,text:a.text.message})
+              state.ask=(id,prompt)=>{
+                a.onPrompt.onmessage({id,prompt})
+                emit(prompt?{kind:'prompt',id,prompt}:{kind:'resolve',id})
+              }
+              state.finish=(body,failed=false)=>{
+                a.onPrompt.onmessage({result:{body,failed}})
+                emit({kind:'end',body,failed})
+              }
+            }
+            if(a.text===null)state.prompt = (id,prompt) => a.onPrompt.onmessage({id,prompt})
+            return 'turn-'+state.sent.length
+          }
+          if(cmd==='agent_local'){
+            state.local=a.action
+            if(a.action.kind==='send') {
+              const emit=event=>state.channels[a.paneId].onmessage({type:'agent',event})
+              emit({kind:'start',remote:false,turn:'local',text:a.action.text})
+              emit({kind:'end',body:'local-only',failed:false})
+            }
+            return
+          }
+          if(cmd==='feishu_control'){
+            if(!a.link||a.generation!=='test-pty')throw Error('stale')
+            state.controls.push(a)
+            if(state.rejectDecision && a.action.kind==='answer')throw Error('stale')
+            return
+          }
+          if (cmd === 'list_sessions' && s === 'term-feishu-history') {
+            return {sessions:a.providerId==='claude' ? [{providerId:'claude',sessionId:'old-claude',sourcePath:'/demo/old.jsonl',projectDir:'/demo',title:'恢复原记录',lastActiveAt:Date.now(),running:false,archived:false}]:[],issues:{count:0,first:null}}
+          }
+          if (cmd === 'save_todos') {
+            if (state.failWrite) throw Error('disk full')
+            state.todos = a.items
+            return
+          }
+          if (cmd === 'pty_detect_session' && a.paneId === state.lastLaunch?.paneId && state.detect)
+            return state.detect
+          if (cmd === 'pty_spawn' && a.args.agentOnly) {
+            state.channels[a.args.paneId] = a.onEvent
+            state.lastLaunch = a.args
+            return { effectiveCwd: a.args.cwd, remoteGeneration: 'test-pty', shellLabel: 'AI', cwdFallback: false }
+          }
+        }
         if (cmd === 'app_info') state.scans = (state.scans || 0) + 1
         if (cmd === 'list_sessions' && s === 'late-list' && a.providerId === 'claude') {
           if (!state.resolveList) await new Promise((resolve) => (state.resolveList = resolve))
@@ -144,6 +264,7 @@ async function setup(browser, scenario) {
           return 1
         }
         if (cmd === 'notify_desktop') {
+          state.notices.push(a.args)
           state.notice = a.args
           return
         }
@@ -254,6 +375,7 @@ async function setup(browser, scenario) {
             : []
         if (cmd === 'preview_session') {
           state.previewReads++
+          if (state.reply) return { messages: state.reply }
           if (s === 'long-hit')
             return {
               messages: [

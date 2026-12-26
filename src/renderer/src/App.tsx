@@ -1,3 +1,5 @@
+import { useFeishu } from './feishu/useFeishu'
+import { FeishuDialog } from './feishu/FeishuDialog'
 import { ProviderLogo } from './components/ProviderLogo'
 import { sessionKey, isMacPlatform } from './utils'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
@@ -74,6 +76,7 @@ export default function App() {
   const {
     docDrawerOpen,
     docDrawerMounted,
+    mountForTodos,
     docDirtyCount,
     setDocDirtyCount,
     docOpenRequest,
@@ -126,6 +129,7 @@ export default function App() {
     handleReopenClosedPane
   })
 
+  const feishu = useFeishu({ workspace, allSessions, providerAvailability, mountForTodos })
   const {
     exitPrompt,
     setExitPrompt,
@@ -135,6 +139,7 @@ export default function App() {
     flushBeforeExit,
     handleSetForceExitForUpdate
   } = useWindowLifecycle({
+    remoteDelivery: feishu.remoteDelivery,
     flushDocRef,
     push,
     workspace
@@ -218,6 +223,8 @@ export default function App() {
     <div className="flex h-full overflow-hidden bg-[var(--sm-surface)] text-[var(--sm-fg)]">
       {/* 工作台全高架构：左侧灰阶磨砂检视栏（折叠时化为 40px 窄轨） + 可选无遮罩预览 + 右侧无框一体化终端舞台 */}
       <SessionDrawer
+        onOpenFeishu={() => feishu.setOpen(true)}
+        feishuStatus={feishu.label}
         collapsed={collapsed}
         onToggleCollapse={toggleSidebar}
         allSessions={allSessions}
@@ -240,7 +247,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '1.0.0'}
+        version={appInfoQuery.data?.version ?? '1.1.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -262,6 +269,14 @@ export default function App() {
         onVisibleListChange={handleVisibleListChange}
       />
 
+      {feishu.open && (
+        <FeishuDialog
+          state={feishu}
+          canSave={appInfoQuery.data?.os === 'macos' || appInfoQuery.data?.os === 'windows'}
+          dirs={[workspace.selectedDir, ...Object.values(workspace.panes).map(p => p.cwd), ...workspace.recentDirs]}
+        />
+      )}
+
       {docDrawerMounted && (
         <Suspense fallback={null}>
           <DocDrawer
@@ -273,6 +288,7 @@ export default function App() {
             hasActiveTerminal={Boolean(workspace.activePaneId)}
             isMac={isMac}
             externalOpenRequest={docOpenRequest}
+            remoteTodos={feishu.port}
             flushRef={flushDocRef}
             onClose={handleCloseDocDrawer}
             onInsertPathToTerminal={handleInsertDocPathToTerminal}
@@ -311,60 +327,69 @@ export default function App() {
       )}
 
       <main style={stageStyle} className="min-h-0 flex-1 bg-[var(--sm-surface)]">
-        <TerminalStage
-          layout={workspace.layout}
-          panes={workspace.panes}
-          activePaneId={workspace.activePaneId}
-          zoomedPaneId={workspace.zoomedPaneId}
-          flashingPaneId={workspace.flashingPaneId}
-          focusPulse={workspace.focusPulse}
-          selectedDir={workspace.selectedDir}
-          recentDirs={workspace.recentDirs}
-          availability={providerAvailability}
-          useDarkSurface={theme === 'dark'}
-          isMac={isMac}
-          sessionDrag={sessionDrag}
-          hoveredDropTarget={hoveredDropTarget}
-          attentionNeedsInputCount={
-            workspace.attentionQueues.needsInputIds.filter((id) => id !== workspace.activePaneId)
-              .length
-          }
-          attentionErrorCount={
-            workspace.attentionQueues.errorIds.filter((id) => id !== workspace.activePaneId).length
-          }
-          attentionDoneCount={
-            workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
-          }
-          onPickDirectory={handleSwitchDefaultDir}
-          onSelectRecentDir={workspace.rememberDir}
-          onLaunchFromEmpty={handleLaunchFromEmpty}
-          onFocusPane={handleFocusStagePane}
-          onFocusDirection={workspace.focusNeighborPane}
-          onJumpAttention={workspace.jumpToNextAttentionPane}
-          onAdjustFontSize={workspace.adjustPaneFontSize}
-          onRestartPane={workspace.restartPane}
-          onCwdChanged={handleCwdChanged}
-          onSplitPane={handleSplitPane}
-          onToggleZoom={workspace.toggleZoomPane}
-          onEqualize={workspace.equalizeAllPanes}
-          onGroupByProject={workspace.groupPanesByProject}
-          hasScatteredProjects={workspace.hasScatteredProjects}
-          onReportPaneRects={workspace.reportPaneRects}
-          onSetSplitRatio={workspace.setSplitRatio}
-          onMoveOrSwapPane={workspace.moveOrSwapPane}
-          onClosePane={workspace.removePaneState}
-          onRenamePane={handleRenamePane}
-          onConvertCrossEngine={handleConvertPaneCrossEngine}
-          onConversionAction={handleConversionAction}
-          onEditBinding={setBindingId}
-          onSessionAutoDetected={handleSessionAutoDetected}
-          onSpawnMeta={handleSpawnMeta}
-          onStatusChange={workspace.reportPaneStatus}
-          onOpenQuickPalette={handleOpenQuickPalette}
-          onToggleSidebar={toggleSidebar}
-          onOpenDocPath={handleOpenDocFromTerminal}
-          onToast={push}
-        />
+        {feishu.restoring ? (
+          <div className="flex h-full items-center justify-center gap-3 text-xs text-[var(--sm-muted)]">
+            正在读取飞书授权目录…
+            <button className="text-blue-500" onClick={feishu.skipWait}>
+              先启动终端（仅本机操作）
+            </button>
+          </div>
+        ) : (
+          <TerminalStage
+            layout={workspace.layout}
+            panes={workspace.panes}
+            activePaneId={workspace.activePaneId}
+            zoomedPaneId={workspace.zoomedPaneId}
+            flashingPaneId={workspace.flashingPaneId}
+            focusPulse={workspace.focusPulse}
+            selectedDir={workspace.selectedDir}
+            recentDirs={workspace.recentDirs}
+            availability={providerAvailability}
+            useDarkSurface={theme === 'dark'}
+            isMac={isMac}
+            sessionDrag={sessionDrag}
+            hoveredDropTarget={hoveredDropTarget}
+            attentionNeedsInputCount={
+              workspace.attentionQueues.needsInputIds.filter((id) => id !== workspace.activePaneId)
+                .length
+            }
+            attentionErrorCount={
+              workspace.attentionQueues.errorIds.filter((id) => id !== workspace.activePaneId).length
+            }
+            attentionDoneCount={
+              workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
+            }
+            onPickDirectory={handleSwitchDefaultDir}
+            onSelectRecentDir={workspace.rememberDir}
+            onLaunchFromEmpty={handleLaunchFromEmpty}
+            onFocusPane={handleFocusStagePane}
+            onFocusDirection={workspace.focusNeighborPane}
+            onJumpAttention={workspace.jumpToNextAttentionPane}
+            onAdjustFontSize={workspace.adjustPaneFontSize}
+            onRestartPane={workspace.restartPane}
+            onCwdChanged={handleCwdChanged}
+            onSplitPane={handleSplitPane}
+            onToggleZoom={workspace.toggleZoomPane}
+            onEqualize={workspace.equalizeAllPanes}
+            onGroupByProject={workspace.groupPanesByProject}
+            hasScatteredProjects={workspace.hasScatteredProjects}
+            onReportPaneRects={workspace.reportPaneRects}
+            onSetSplitRatio={workspace.setSplitRatio}
+            onMoveOrSwapPane={workspace.moveOrSwapPane}
+            onClosePane={workspace.removePaneState}
+            onRenamePane={handleRenamePane}
+            onConvertCrossEngine={handleConvertPaneCrossEngine}
+            onConversionAction={handleConversionAction}
+            onEditBinding={setBindingId}
+            onSessionAutoDetected={handleSessionAutoDetected}
+            onSpawnMeta={handleSpawnMeta}
+            onStatusChange={workspace.reportPaneStatus}
+            onOpenQuickPalette={handleOpenQuickPalette}
+            onToggleSidebar={toggleSidebar}
+            onOpenDocPath={handleOpenDocFromTerminal}
+            onToast={push}
+          />
+        )}
       </main>
 
       {/* Pointer 拖拽会话时的跟随幽灵胶囊（由 GPU translate3d 直驱位置，拖拽全程 0 React 重渲染） */}

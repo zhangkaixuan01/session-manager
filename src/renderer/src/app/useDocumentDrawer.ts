@@ -109,6 +109,7 @@ export function useDocumentDrawer({
   return {
     docDrawerOpen,
     docDrawerMounted,
+    mountForTodos: () => setDocDrawerMounted(true),
     docDirtyCount,
     setDocDirtyCount,
     docOpenRequest,

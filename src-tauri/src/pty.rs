@@ -1,3 +1,5 @@
+pub(crate) mod agent;
+pub(crate) mod claude_hook;
 mod clipboard;
 mod inspect;
 mod launch;
@@ -34,6 +36,11 @@ pub enum PtyLaunchKind {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtySpawnArgs {
+    #[serde(default)]
+    pub agent_only: bool,
+    #[serde(default)]
+    pub structured: bool,
+    pub fork_session_id: Option<String>,
     pub pane_id: String,
     pub cwd: Option<String>,
     pub launch_kind: PtyLaunchKind,
@@ -46,6 +53,7 @@ pub struct PtySpawnArgs {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtySpawnResult {
+    pub remote_generation: Option<String>,
     pub pane_id: String,
     pub shell_label: String,
     pub effective_cwd: String,
@@ -57,6 +65,7 @@ pub struct PtySpawnResult {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PtyEvent {
+    Agent { event: serde_json::Value },
     Output { text: String },
     Exit { code: Option<u32> },
 }
@@ -78,13 +87,22 @@ pub struct DetectedSession {
     pub title: Option<String>,
 }
 
-struct PtyEntry {
-    generation: Uuid,
+enum Endpoint {
+    Terminal(TerminalIo),
+    Agent(agent::Agent),
+}
+struct TerminalIo {
+    hook: Option<claude_hook::Hook>,
     master: Box<dyn MasterPty + Send>,
     /// Non-blocking handoff to this pane's dedicated writer thread. Writing directly while
     /// holding `entries` would freeze every pane (and the IPC thread) whenever a busy CLI
     /// stops draining stdin and the ConPTY / tty input buffer fills up.
     input_tx: mpsc::SyncSender<Vec<u8>>,
+}
+struct PtyEntry {
+    io: Endpoint,
+    remote_dir: Option<String>,
+    generation: Uuid,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     cwd: String,
@@ -95,6 +113,13 @@ struct PtyEntry {
 pub struct PtyManager {
     pending: Mutex<HashMap<String, Uuid>>,
     entries: Arc<Mutex<HashMap<String, PtyEntry>>>,
+}
+
+fn valid_remote_text(t: &str) -> bool {
+    !t.trim().is_empty()
+        && t.len() <= 8192
+        && !t.trim_start().starts_with(['/', '!', '$', '>'])
+        && !t.chars().any(|c| c.is_control() && c != '\n')
 }
 
 impl PtyManager {
@@ -138,11 +163,49 @@ impl PtyManager {
     ) -> Result<PtySpawnResult> {
         let (cwd_path, cwd_fallback) = resolve_cwd(args.cwd.as_deref())?;
         let effective_cwd = cwd_path.to_string_lossy().into_owned();
-        let agent_cmd = build_agent_command(
-            args.launch_kind,
-            args.resume_session_id.as_deref(),
-            args.worktree_name.as_deref(),
-        )?;
+        if args.agent_only
+            && (matches!(
+                args.launch_kind,
+                PtyLaunchKind::Shell | PtyLaunchKind::ClaudeWorktree
+            ) || cwd_fallback
+                || !cwd_path.is_absolute()
+                || args.cwd.as_deref().unwrap_or_default().trim().is_empty())
+        {
+            return Err("飞书窗格需要有效项目目录和 AI 引擎".into());
+        }
+        if args.fork_session_id.is_some()
+            && (!args.agent_only
+                || args.resume_session_id.is_some()
+                || !matches!(
+                    (args.launch_kind, args.structured),
+                    (PtyLaunchKind::Claude, false) | (PtyLaunchKind::Codex, true)
+                ))
+        {
+            return Err("当前窗格不支持接续会话".into());
+        }
+        if args.structured {
+            if !args.agent_only {
+                return Err("飞书协议会话需要已授权的项目目录".into());
+            }
+            if let Some(id) = args
+                .fork_session_id
+                .as_ref()
+                .or(args.resume_session_id.as_ref())
+            {
+                Uuid::parse_str(id).map_err(|_| "无效的会话恢复 ID")?;
+            }
+            return self.start_agent(args, effective_cwd, on_event, generation);
+        }
+        let agent_cmd = if let Some(source) = &args.fork_session_id {
+            let id = Uuid::parse_str(source).map_err(|_| "无法识别原会话")?;
+            Some(format!("claude --resume {id} --fork-session"))
+        } else {
+            build_agent_command(
+                args.launch_kind,
+                args.resume_session_id.as_deref(),
+                args.worktree_name.as_deref(),
+            )?
+        };
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -154,8 +217,23 @@ impl PtyManager {
             })
             .map_err(|e| format!("无法初始化伪终端：{e}"))?;
 
-        let (cmd, shell_label, deferred_stdin) =
-            build_platform_command(&cwd_path, agent_cmd.as_deref());
+        let hook = (args.agent_only && args.launch_kind == PtyLaunchKind::Claude)
+            .then(|| claude_hook::Hook::start(effective_cwd.clone()).ok())
+            .flatten();
+        let agent_cmd = agent_cmd.map(|mut command| {
+            if hook.is_some() {
+                #[cfg(windows)]
+                command.push_str(" --settings \"$env:SM_CLAUDE_SESSION_SETTINGS\"");
+                #[cfg(not(windows))]
+                command.push_str(" --settings \"$SM_CLAUDE_SESSION_SETTINGS\"");
+            }
+            command
+        });
+        let (mut cmd, shell_label, deferred_stdin) =
+            build_platform_command(&cwd_path, agent_cmd.as_deref(), args.agent_only);
+        if let Some(hook) = &hook {
+            cmd.env("SM_CLAUDE_SESSION_SETTINGS", hook.path());
+        }
 
         let mut reader = pair
             .master
@@ -269,9 +347,13 @@ impl PtyManager {
             map.insert(
                 args.pane_id.clone(),
                 PtyEntry {
+                    io: Endpoint::Terminal(TerminalIo {
+                        hook,
+                        master: pair.master,
+                        input_tx,
+                    }),
+                    remote_dir: args.agent_only.then(|| effective_cwd.clone()),
                     generation,
-                    master: pair.master,
-                    input_tx,
                     killer,
                     pid,
                     cwd: effective_cwd.clone(),
@@ -299,6 +381,7 @@ impl PtyManager {
         });
 
         Ok(PtySpawnResult {
+            remote_generation: args.agent_only.then(|| generation.to_string()),
             pane_id: args.pane_id,
             shell_label,
             effective_cwd,
@@ -306,6 +389,97 @@ impl PtyManager {
             pid,
             spawned_at_ms,
         })
+    }
+
+    pub(crate) fn remote_input(
+        &self,
+        pane_id: &str,
+        generation: &str,
+        projects: &[String],
+        text: Option<&str>,
+        turn: Option<claude_hook::Turn>,
+    ) -> Result<()> {
+        let data = match text {
+            Some(t) if valid_remote_text(t) => {
+                format!("\x1b[200~{t}\x1b[201~")
+            }
+            Some(_) => return Err("只支持普通任务文本".into()),
+            None => "\r".into(),
+        };
+        self.with_remote(pane_id, generation, projects, |entry| {
+            let Endpoint::Terminal(entry) = &entry.io else {
+                return Err("禁止向协议会话写入按键".into());
+            };
+            if let Some(hook) = &entry.hook {
+                hook.arm(turn);
+            }
+            entry.input_tx.try_send(data.into_bytes()).map_err(|_| {
+                if let Some(hook) = &entry.hook {
+                    hook.arm(None);
+                }
+                "终端繁忙或已断开".into()
+            })
+        })
+    }
+
+    pub(crate) fn remote_control(
+        &self,
+        pane_id: &str,
+        generation: &str,
+        projects: &[String],
+        link: &str,
+        action: claude_hook::Control,
+    ) -> Result<()> {
+        use claude_hook::Control;
+        self.with_remote(pane_id, generation, projects, |entry| {
+            let entry = match &entry.io {
+                Endpoint::Agent(a) => return a.control(Some(link), action),
+                Endpoint::Terminal(io) => io,
+            };
+            match action {
+                Control::Escape { .. } => {
+                    entry
+                        .input_tx
+                        .try_send(vec![0x1b])
+                        .map_err(|_| "终端繁忙或已断开")?;
+                    if let Some(hook) = &entry.hook {
+                        hook.arm(None)
+                    }
+                    Ok(())
+                }
+                Control::Finish { turn } => {
+                    if let Some(hook) = &entry.hook {
+                        hook.finish(link, &turn)
+                    }
+                    Ok(())
+                }
+                Control::Answer { turn, id, decision } => entry
+                    .hook
+                    .as_ref()
+                    .ok_or("本机没有可回答的请求")?
+                    .answer(link, &turn, &id, decision),
+            }
+        })
+    }
+
+    fn with_remote(
+        &self,
+        pane_id: &str,
+        generation: &str,
+        projects: &[String],
+        run: impl FnOnce(&PtyEntry) -> Result<()>,
+    ) -> Result<()> {
+        let entries = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        let entry = entries
+            .get(pane_id)
+            .filter(|p| {
+                p.generation.to_string() == generation
+                    && p.remote_dir
+                        .as_ref()
+                        .is_some_and(|dir| projects.contains(dir) && dir == &p.cwd)
+            })
+            .ok_or("目标窗格已变化")?;
+        run(entry)
     }
 
     pub fn write(&self, pane_id: &str, data: &str) -> Result<()> {
@@ -316,6 +490,15 @@ impl PtyManager {
         let Some(entry) = map.get(pane_id) else {
             return Err("终端会话不存在或已关闭".into());
         };
+        let Endpoint::Terminal(entry) = &entry.io else {
+            return Err("请使用会话输入框".into());
+        };
+        // Invalidate open decisions before a local submit/cancel can race a callback.
+        if data.contains(['\r', '\n', '\x03']) || data == "\x1b" {
+            if let Some(hook) = &entry.hook {
+                hook.arm(None)
+            }
+        }
         entry
             .input_tx
             .try_send(data.as_bytes().to_vec())
@@ -328,6 +511,9 @@ impl PtyManager {
     pub fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
         let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
         if let Some(entry) = map.get(pane_id) {
+            let Endpoint::Terminal(entry) = &entry.io else {
+                return Ok(());
+            };
             entry
                 .master
                 .resize(PtySize {

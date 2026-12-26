@@ -1,3 +1,5 @@
+import { AgentComposer } from '../feishu/AgentComposer'
+import { agentOnly } from '../feishu/terminal'
 import { memo, useCallback, useRef } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
@@ -84,7 +86,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
   } = controls
   const hasValidRect = Boolean(rect && rect.width >= 20 && rect.height >= 20)
   const bootedLayoutRef = useRef(false)
-  if (hasValidRect) {
+  if (hasValidRect || agentOnly(pane)) {
     bootedLayoutRef.current = true
   }
   const canBoot = bootedLayoutRef.current
@@ -128,7 +130,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     return true
   }, [])
 
-  const starting = useTerminalSession({
+  const {starting, agent} = useTerminalSession({
     pane,
     fontSize,
     useDarkSurface,
@@ -342,6 +344,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
           </div>
         )}
       </div>
+      {agent && pane.status !== 'exited' && <AgentComposer key={pane.incarnation} agent={agent} />}
     </div>
   )
 })

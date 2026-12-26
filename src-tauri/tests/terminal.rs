@@ -50,6 +50,9 @@ fn short_lived_shell_delivers_final_unicode_output_before_exit() {
         manager
             .spawn(
                 PtySpawnArgs {
+                    structured: false,
+                    agent_only: false,
+                    fork_session_id: None,
                     pane_id: "a".into(),
                     cwd: Some(tmp.path().to_string_lossy().to_string()),
                     launch_kind: PtyLaunchKind::Shell,

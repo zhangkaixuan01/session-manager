@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   Bell,
   BellOff,
+  MessagesSquare,
   Check,
   Copy,
   FolderOpen,
@@ -59,6 +60,8 @@ export function useSessionMenus({
   availableUpdateVersion,
   checkingUpdate,
   onCheckUpdates,
+  onOpenFeishu,
+  feishuStatus,
   desktopNotifyEnabled,
   onToggleDesktopNotify,
   isMac,
@@ -76,7 +79,7 @@ export function useSessionMenus({
   const newGroupRef = useRef<HTMLDivElement | null>(null)
 
   const newMenuEstHeight =
-    148 +
+    178 +
     ((availability.installed.claude ? 2 : 0) +
       (availability.installed.codex ? 1 : 0) +
       (availability.installed.gemini ? 1 : 0)) *
@@ -163,6 +166,14 @@ export function useSessionMenus({
               }}
             />
             <div className="my-1 border-t border-[var(--sm-border)]" />
+            <DrawerMenuRow
+              icon={<MessagesSquare className="h-3.5 w-3.5 text-blue-500" />}
+              label={feishuStatus ? '飞书联动 · ' + feishuStatus : '飞书联动…'}
+              onClick={() => {
+                setNewMenuPos(null)
+                onOpenFeishu()
+              }}
+            />
             <DrawerMenuRow
               icon={
                 desktopNotifyEnabled ? (

@@ -17,6 +17,7 @@ const MAX_CLOSED_PANES = 10
 
 /** 最近关闭的窗格快照（仅内存），供 Ctrl+Shift+T / ⌘⇧T 原位恢复 */
 interface ClosedPaneSnapshot {
+  structured?: boolean
   slot: Slot | null
   cwd: string
   launchKind: PtyLaunchKind
@@ -30,6 +31,9 @@ interface ClosedPaneSnapshot {
 }
 
 export interface CreatePaneInput {
+  background?: boolean
+  structured?: boolean
+  forkSessionId?: string
   slot?: Slot | null
   cwd?: string | null
   launchKind: PtyLaunchKind
@@ -87,17 +91,19 @@ export function usePaneLifecycle({
     (input: CreatePaneInput): string => {
       const owner = ownerOf(panesRef.current, input.boundProviderId, input.boundSessionId)
       if (owner) {
-        focusPane(owner.id, true)
+        if (!input.background) focusPane(owner.id, true)
         return owner.id
       }
       const id = mintPaneId()
       const cwd = (input.cwd ?? effectiveDefaultDirRef.current).trim()
-      if (cwd) rememberDir(cwd)
+      if (cwd && !input.background) rememberDir(cwd)
       const newPane: TerminalPaneModel = {
         id,
         cwd,
         agentKind: launchKindToAgent(input.launchKind),
         launchKind: input.launchKind,
+        structured: input.structured,
+        forkSessionId: input.forkSessionId,
         customTitle:
           input.customTitle && input.customTitle.trim() !== '' ? input.customTitle.trim() : null,
         boundSessionId: input.boundSessionId ?? null,
@@ -149,6 +155,7 @@ export function usePaneLifecycle({
           paneRectsRef.current
         )
       })
+      if (input.background && activePaneIdRef.current) return id
       setZoomedPaneId(null)
       setActivePaneIdState(id)
       setFocusPulse({ paneId: id, seq: focusRequestSeq.current++ })
@@ -201,6 +208,7 @@ export function usePaneLifecycle({
       const id = createPane({
         slot: snap.slot,
         cwd: snap.cwd,
+        structured: snap.structured,
         launchKind: snap.launchKind,
         customTitle: snap.customTitle,
         boundSessionId: snap.boundSessionId,
@@ -228,6 +236,7 @@ export function usePaneLifecycle({
         {
           slot: findSlot(layoutRef.current, paneId),
           cwd: closing.cwd,
+          structured: closing.structured,
           launchKind: closing.boundProviderId
             ? providerToLaunchKind(closing.boundProviderId)
             : closing.launchKind === 'claude-worktree'
