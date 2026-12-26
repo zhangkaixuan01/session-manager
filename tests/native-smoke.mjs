@@ -52,7 +52,13 @@ try {
   if (win) {
     const result = execFileSync(
       'powershell.exe',
-      ['-NoProfile', '-Command', '(Get-Process -Id ' + child.pid + ').CloseMainWindow()'],
+      [
+        '-NoProfile',
+        '-Command',
+        '$app = Get-Process -Id ' +
+          child.pid +
+          '; for ($i = 0; $i -lt 25 -and !$app.MainWindowHandle; $i++) { Start-Sleep -Milliseconds 100; $app.Refresh() }; $app.CloseMainWindow()'
+      ],
       { timeout: 10000, encoding: 'utf8' }
     )
     assert.equal(result.trim(), 'True')

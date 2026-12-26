@@ -37,9 +37,6 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: pnpm test
       - run: pnpm check:rust
-      - name: Verify input and focus in the native WebView
-        run: cargo run --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --example native_input
-        timeout-minutes: 8
       - if: runner.os == 'Windows'
         name: Validate portable updater syntax
         shell: powershell
@@ -65,6 +62,11 @@ jobs:
         name: Exercise portable update and rollback
         shell: powershell
         run: .\tests\rollback-windows.ps1
+      - name: Build native WebView test with the release profile
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --example native_input
+      - name: Verify input and focus in the native WebView
+        run: ./src-tauri/target/release/examples/native_input
+        timeout-minutes: 2
       - uses: actions/upload-artifact@v4
         with:
           name: session-manager-${{ matrix.os }}
