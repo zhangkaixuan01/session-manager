@@ -12,6 +12,18 @@ default-run = "session-manager"
 name = "session_manager"
 crate-type = ["rlib"]
 
+# Tauri links the Windows Common Controls manifest into binary targets only.
+# Keep the native test driver out of regular builds and bundles.
+[[bin]]
+name = "native_input"
+path = "ci/native_input.rs"
+required-features = ["native-input"]
+test = false
+bench = false
+
+[features]
+native-input = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
