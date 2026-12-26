@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { randomUUID } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync, mkdtempSync, existsSync, readdirSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -21,6 +22,7 @@ mkdirSync(updates, { recursive: true })
 const ack = join(updates, 'ready-' + token)
 let exe = join(root, 'bundle/macos/Session Manager.app/Contents/MacOS/session-manager')
 const env = { ...process.env }
+let endpoint
 if (win) {
   const dir = join(root, 'bundle/nsis')
   const installer = join(
@@ -34,14 +36,24 @@ if (win) {
   })
   exe = join(dest, 'session-manager.exe')
   env.WEBVIEW2_USER_DATA_FOLDER = join(temp, 'webview')
-  env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0'
+  // WebView2 does not reliably expose a DevToolsActivePort file. Pick a free
+  // loopback port for this isolated runner before creating the WebView.
+  const server = createServer()
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+  endpoint = 'http://127.0.0.1:' + port
+  env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=' + port
 }
 assert.ok(existsSync(exe), exe)
 const child = spawn(exe, ['--sm-update=' + token], { env, stdio: 'inherit' })
 async function waitFor(check, what, timeout = 45000) {
   const deadline = Date.now() + timeout
   do {
-    if (check()) return
+    if (await check()) return
     if (child.exitCode !== null) throw Error('Unexpected exit ' + child.exitCode)
     await sleep(120)
   } while (Date.now() < deadline)
@@ -52,13 +64,15 @@ try {
   assert.equal(readFileSync(ack, 'utf8'), version)
   console.log(process.platform, 'native app_info handshake OK', version)
   if (win) {
-    const paths = ['DevToolsActivePort', 'EBWebView/DevToolsActivePort'].map((name) =>
-      join(env.WEBVIEW2_USER_DATA_FOLDER, name)
-    )
-    await waitFor(() => paths.some(existsSync), 'WebView2')
-    const portFile = paths.find(existsSync)
-    const port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
-    const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 15000 })
+    await waitFor(async () => {
+      try {
+        const res = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(2000) })
+        return (await res.json()).some((page) => page.url.includes('tauri.localhost'))
+      } catch {
+        return false
+      }
+    }, 'WebView2 page')
+    const browser = await chromium.connectOverCDP(endpoint, { timeout: 15000 })
     try {
       const page = browser
         .contexts()

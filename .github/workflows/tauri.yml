@@ -47,16 +47,18 @@ jobs:
       - if: runner.os == 'macOS'
         run: sh -n src-tauri/src/update-mac.sh
       - if: runner.os == 'Windows'
+        id: build_windows
         run: pnpm dist:win
       - if: runner.os == 'macOS'
+        id: build_macos
         run: pnpm dist:mac
       - name: Launch packaged desktop and check native readiness
         run: node tests/native-smoke.mjs
         timeout-minutes: 4
-      - if: runner.os == 'macOS'
+      - if: "!cancelled() && steps.build_macos.outcome == 'success'"
         name: Exercise bundle update and rollback
         run: sh tests/rollback-macos.sh src-tauri/target/release/bundle/dmg/*.dmg
-      - if: runner.os == 'Windows'
+      - if: "!cancelled() && steps.build_windows.outcome == 'success'"
         name: Exercise portable update and rollback
         shell: powershell
         run: .\tests\rollback-windows.ps1

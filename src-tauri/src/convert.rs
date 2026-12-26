@@ -320,6 +320,14 @@ pub fn convert_with_known_dirs(
                         row.ts,
                     );
                 }
+                // Codex hydrates visible turns from event_msg, but reconstructs model
+                // context from response_item. Keep both views in source order.
+                let event = if row.role == "user" {
+                    json!({"type":"user_message","message":row.text,"images":[],"local_images":[],"text_elements":[]})
+                } else {
+                    json!({"type":"agent_message","message":row.text})
+                };
+                stamp(&mut lines, "event_msg", event, row.ts);
                 stamp(
                     &mut lines,
                     "response_item",

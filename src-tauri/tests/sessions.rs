@@ -1178,6 +1178,21 @@ fn all_six_handoffs_preserve_source_and_readable_context() {
         let copy = PathBuf::from(converted["newSourcePath"].as_str().unwrap());
         let new_id = converted["newSessionId"].as_str().unwrap().to_string();
         assert_ne!(new_id, id);
+        if to == Codex {
+            let rows = storage::history(&copy).unwrap();
+            let events: Vec<_> = rows
+                .iter()
+                .filter(|v| v["type"] == "event_msg")
+                .map(|v| (&v["payload"]["type"], &v["payload"]["message"]))
+                .collect();
+            assert_eq!(
+                events,
+                [
+                    (&json!("user_message"), &json!("交接样本 42")),
+                    (&json!("agent_message"), &json!("确认保留中文与数字")),
+                ]
+            );
+        }
         f.roots
             .verify(to, &copy.to_string_lossy(), Some(&new_id))
             .unwrap();
