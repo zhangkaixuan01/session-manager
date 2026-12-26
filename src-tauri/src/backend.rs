@@ -61,6 +61,14 @@ impl Backend {
     }
 
     pub fn list(&self, provider: Provider) -> Vec<Session> {
+        self.list_checked(provider, &mut storage::ScanIssues::default())
+    }
+
+    pub fn list_checked(
+        &self,
+        provider: Provider,
+        issues: &mut storage::ScanIssues,
+    ) -> Vec<Session> {
         if provider == Provider::Codex {
             if let Ok(mut pending) = self.overrides.lock() {
                 if !pending.is_empty() {
@@ -85,14 +93,19 @@ impl Backend {
         };
 
         let Ok(mut cache) = self.cache_for(provider).lock() else {
+            issues.record(
+                &self.roots.session_roots(provider)[0],
+                "扫描状态异常，请重试",
+            );
             return Vec::new();
         };
-        sessions::scan_with_known_dirs(
+        sessions::scan_checked(
             &self.roots,
             provider,
             &mut cache,
             &HashMap::new(),
             &known_dirs,
+            issues,
         )
     }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
 import { api, isTauriRuntime } from '../../api'
-import { useSnapshotWriter, type SnapshotFlusher } from '../useSnapshotWriter'
+import { useSnapshotWriter } from '../useSnapshotWriter'
 import {
   TODOS_LOCAL_CACHE_KEY,
   getLocalDateKey,
@@ -13,11 +13,7 @@ import {
   loadCachedTodos
 } from './todoModel'
 
-export function useDailyTodos({
-  flushRef
-}: {
-  flushRef: React.MutableRefObject<SnapshotFlusher | null> | undefined
-}) {
+export function useDailyTodos() {
   const [todayKey, setTodayKey] = useState<string>(() => getLocalDateKey())
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateKey())
   const [items, setItems] = useState<TodoItem[]>(() => loadCachedTodos(getLocalDateKey()))
@@ -71,14 +67,6 @@ export function useDailyTodos({
     }
   }, [])
   const { flush, pending, error: saveError } = useSnapshotWriter(ready ? items : null, save, 240)
-
-  useEffect(() => {
-    if (!flushRef) return
-    flushRef.current = { flush, pending }
-    return () => {
-      flushRef.current = null
-    }
-  }, [flushRef, flush, pending])
 
   // 跨零点自动切日与未完成顺延（应用彻夜不关也能在 00:00 自动把昨日未完成顺延到新今日）
   useEffect(() => {
@@ -147,6 +135,7 @@ export function useDailyTodos({
     readError,
     setAttempt,
     flush,
+    pending,
     saveError,
     isToday,
     dayItems,

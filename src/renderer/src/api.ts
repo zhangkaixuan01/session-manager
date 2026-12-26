@@ -45,7 +45,14 @@ async function inspectWithTimeout<T>(request: Promise<T>): Promise<T> {
 }
 
 export const api = {
-  listSessions: (providerId: ProviderId) => invoke<SessionMeta[]>('list_sessions', { providerId }),
+  listSessions: async (providerId: ProviderId) => {
+    type List = { sessions: SessionMeta[]; issues: { count: number; first: string | null } }
+    const result = await invoke<List | SessionMeta[]>('list_sessions', { providerId })
+    if (Array.isArray(result)) return { sessions: result, issues: { count: 0, first: null } }
+    if (!result.sessions.length && result.issues.count)
+      throw new Error(result.issues.first || '未能读取会话目录')
+    return result
+  },
 
   renameSession: (args: FileArgs & { sessionId: string; newTitle: string }) =>
     invoke<RenameResult>('rename_session', { args }),
@@ -94,6 +101,7 @@ export const api = {
     hasBom: boolean
     expectedVersion: string | null
     protectedPaths: string[]
+    exportOnly?: boolean
   }) => invoke<DocFileStat>('write_doc_file', args),
 
   loadDocWorkspace: () => invoke<DocWorkspace | null>('load_doc_workspace'),

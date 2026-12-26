@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 
 export function useGlobalShortcuts({
-  setSidebarCollapsed,
+  toggleSidebar,
   setQuickOpen,
   handleToggleDocDrawer,
   isMac,
@@ -10,7 +10,7 @@ export function useGlobalShortcuts({
   jumpToNextAttentionPane,
   handleReopenClosedPane
 }: {
-  setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>
+  toggleSidebar: () => void
   setQuickOpen: React.Dispatch<React.SetStateAction<boolean>>
   handleToggleDocDrawer: () => void
   isMac: boolean
@@ -32,7 +32,7 @@ export function useGlobalShortcuts({
         handleReopenClosedPane()
       } else if (cmdOrCtrl && !e.shiftKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault()
-        setSidebarCollapsed((v) => !v)
+        toggleSidebar()
       } else if (cmdOrCtrl && e.shiftKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault()
         handleToggleDocDrawer()
@@ -77,6 +77,7 @@ export function useGlobalShortcuts({
     }
   }, [
     isMac,
+    toggleSidebar,
     jumpToNextAttentionPane,
     focusNeighborPane,
     handleReopenClosedPane,

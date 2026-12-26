@@ -178,7 +178,7 @@ export function usePaneControls({
           ? conversionTargetsFor(pane.boundProviderId, availability).length
           : 0
       const estH =
-        104 +
+        136 +
         (!showInlineSplitActions ? 98 : 0) +
         (pane.customTitle ? 30 : 0) +
         (convertRowCount > 0 ? 10 + convertRowCount * 30 : 0) +

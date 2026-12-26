@@ -11,7 +11,25 @@ export function useTodoEditing({
   setItems: React.Dispatch<React.SetStateAction<TodoItem[]>>
   todayKeyRef: React.RefObject<string>
 }) {
-  const [newText, setNewText] = useState('')
+  const draftKey = 'sm-new-todo-draft-v1'
+  const [newText, setNewText] = useState(() => {
+    try {
+      return localStorage.getItem(draftKey) ?? ''
+    } catch {
+      return ''
+    }
+  })
+  const [draftError, setDraftError] = useState('')
+  const composing = useRef(false)
+  useEffect(() => {
+    try {
+      if (newText) localStorage.setItem(draftKey, newText)
+      else localStorage.removeItem(draftKey)
+      setDraftError('')
+    } catch {
+      setDraftError(newText ? '待办输入草稿保存失败，请复制或提交后再退出' : '')
+    }
+  }, [newText])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
 
@@ -111,6 +129,8 @@ export function useTodoEditing({
 
   return {
     newText,
+    draftError,
+    composing,
     setNewText,
     editingId,
     setEditingId,

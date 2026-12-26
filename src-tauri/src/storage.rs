@@ -158,25 +158,56 @@ impl Roots {
     }
 }
 
-pub fn files(root: &Path) -> Vec<PathBuf> {
-    let mut result = Vec::new();
-    let Ok(entries) = fs::read_dir(root) else {
-        return result;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
-            result.extend(files(&entry.path()));
-        } else if kind.is_file() {
-            result.push(entry.path());
+#[derive(Default, serde::Serialize)]
+pub struct ScanIssues {
+    pub count: usize,
+    pub first: Option<String>,
+}
+
+impl ScanIssues {
+    pub fn record(&mut self, path: &Path, error: impl std::fmt::Display) {
+        self.count += 1;
+        if self.first.is_none() {
+            self.first = Some(format!("{} · {error}", path.display()));
         }
     }
-    result
+
+    pub fn entries(&mut self, root: &Path) -> Vec<(PathBuf, fs::FileType)> {
+        let mut result = Vec::new();
+        match fs::read_dir(root) {
+            // Some platforms return NotFound for read_dir on a regular file.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && matches!(root.try_exists(), Ok(false)) => {}
+            Err(e) => self.record(root, e),
+            Ok(entries) => {
+                for entry in entries {
+                    match entry.and_then(|v| Ok((v.path(), v.file_type()?))) {
+                        Ok((path, kind)) if !kind.is_symlink() => result.push((path, kind)),
+                        Ok(_) => (),
+                        Err(e) => self.record(root, e),
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub fn files(&mut self, root: &Path) -> Vec<PathBuf> {
+        let mut result = Vec::new();
+        for (path, kind) in self.entries(root) {
+            if kind.is_dir() {
+                result.extend(self.files(&path));
+            } else if kind.is_file() {
+                result.push(path);
+            }
+        }
+        result
+    }
+}
+
+pub fn files(root: &Path) -> Vec<PathBuf> {
+    ScanIssues::default().files(root)
 }
 
 fn read_small_text(p: &Path, max: u64) -> Option<String> {

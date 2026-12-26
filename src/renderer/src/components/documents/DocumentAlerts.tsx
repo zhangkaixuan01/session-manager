@@ -65,6 +65,20 @@ export function DocumentAlerts({
         </div>
       )}
 
+      {activeTab && saving.oversized.has(activeTab.domKey) && isTabDirty(activeTab) && (
+        <div role="alert" className="shrink-0 bg-amber-500/10 px-3 py-2 text-xs">
+          上次保存超过 2
+          MiB，文件未改动。可精简后再保存，或导出到新文件（超限文件仅能预览或需外部打开）。
+          <button className="ml-2 underline" onClick={() => void saveTab(activeTab.id, 'export')}>
+            导出完整副本
+          </button>
+        </div>
+      )}
+      {activeTab?.lineEnding === 'mixed' && isTabDirty(activeTab) && (
+        <div className="shrink-0 bg-[var(--sm-inset)] px-3 py-1 text-[11px] text-[var(--sm-muted)]">
+          混合换行。原地保存尽量保留行尾，新增行及另存副本使用 LF。
+        </div>
+      )}
       {draftError && (
         <div role="alert" className="shrink-0 break-words bg-red-500/10 px-3 py-2 text-xs">
           草稿暂未保存。{draftError}

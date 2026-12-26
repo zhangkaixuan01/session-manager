@@ -54,7 +54,7 @@ function mockDesktop({ name, os }) {
       'sm-auto-update-cached-v1',
       JSON.stringify({
         hasUpdate: true,
-        latestVersion: '0.9.0',
+        latestVersion: '0.10.0',
         installKind: 'macos-dmg'
       })
     )
@@ -96,14 +96,14 @@ function mockDesktop({ name, os }) {
         return 1
       }
       if (cmd === 'plugin:window|destroy') state.closed = true
-      if (cmd === 'prepare_update') return { version: '0.9.0' }
+      if (cmd === 'prepare_update') return { version: '0.10.0' }
       if (cmd === 'apply_update') {
         state.applied = state.workspace
         return { exiting: false }
       }
       if (cmd === 'app_info')
         return {
-          version: '0.8.1',
+          version: '0.9.0',
           os,
           homeDir: '/demo',
           installedProviders: { claude: true, codex: true, gemini: true }
@@ -154,6 +154,7 @@ function mockDesktop({ name, os }) {
       if (cmd === 'pick_save_doc_file') return name === 'same-target' ? file : '/demo/new.md'
       if (cmd === 'write_doc_file') {
         state.writes.push(a)
+        if (name === 'export-draft' && !a.exportOnly) throw Error('编码后超过 2 MiB')
         if (['save', 'close', 'new-save'].includes(name)) await hold('finishWrite')
         return {
           version: 'v' + ++state.version,
@@ -295,7 +296,7 @@ scenario('no-space', async (p, ed) => {
 scenario('update', async (p, ed) => {
   await ed.fill('draft before update')
   await p
-    .getByTitle(/发现新版本 v0.9.0/)
+    .getByTitle(/发现新版本 v0.10.0/)
     .first()
     .click()
   await p.getByText('更新并重启', { exact: true }).click()
@@ -411,7 +412,10 @@ scenario('tab-switch', async (p, ed) => {
   assert.equal(await ed.evaluate((el, first) => el === first, original), true)
   assert.equal(await ed.inputValue(), 'alpha beta alpha')
   await flush(p)
-  assert.deepEqual((await snapshot(p)).map((t) => t.unsavedDraft), ['alpha beta alpha', 'second tab'])
+  assert.deepEqual(
+    (await snapshot(p)).map((t) => t.unsavedDraft),
+    ['alpha beta alpha', 'second tab']
+  )
 })
 
 scenario('todo-calendar', async (p) => {
@@ -432,4 +436,38 @@ scenario('todo-calendar', async (p) => {
   assert.equal(item.text, 'after')
   assert.equal(item.completed, true)
   assert.ok(item.completedAt)
+})
+
+scenario('todo-inline-exit', async (p) => {
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.fill('before')
+  await add.press('Enter')
+  await p.getByText('before', { exact: true }).dblclick()
+  const edit = p.locator('[data-sm-todo-zone] textarea:not([placeholder])')
+  await edit.fill('edited without blur')
+  assert.ok(await edit.evaluate((el) => el === document.activeElement))
+  await flush(p)
+  assert.equal(await p.evaluate(() => state.saved[0].text), 'edited without blur')
+})
+scenario('todo-unsubmitted', async (p) => {
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.fill('not submitted')
+  await flush(p)
+  await p.reload()
+  await add.waitFor()
+  assert.equal(await add.inputValue(), 'not submitted')
+  assert.deepEqual(await p.evaluate(() => state.todos), [])
+})
+scenario('export-draft', async (p, ed) => {
+  await ed.fill('retain these edits')
+  await ed.press(modifier + '+s')
+  await p.getByText('导出完整副本', { exact: true }).click()
+  await p.waitForFunction(() => state.writes.length === 2)
+  const [, copy] = await p.evaluate(() => state.writes)
+  assert.ok(copy.exportOnly)
+  assert.equal(copy.expectedVersion, null)
+  assert.equal(copy.path, '/demo/new.md')
+  assert.equal(copy.content, 'retain these edits')
+  await flush(p)
+  assert.equal((await snapshot(p))[0].unsavedDraft, copy.content)
 })

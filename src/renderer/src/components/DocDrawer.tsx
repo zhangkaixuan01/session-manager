@@ -62,7 +62,7 @@ export const DocDrawer = memo(function DocDrawer(props: DrawerProps) {
   if (workspace) return <WorkspaceEditor {...props} initialPersisted={workspace} />
   if (!props.visible) return null
   return (
-    <aside className="w-80 shrink-0 border-r border-[var(--sm-border)] p-4 text-xs">
+    <aside className="w-80 min-w-[256px] border-r border-[var(--sm-border)] p-4 text-xs">
       {error ? (
         <div role="alert">
           <p className="break-words">无法恢复草稿，已暂停写入。{error}</p>
@@ -283,7 +283,7 @@ function WorkspaceEditor({
       style={{ width: `${width}px` }}
       className={`${
         visible ? 'flex' : 'hidden'
-      } relative z-20 h-full max-w-[58vw] shrink-0 flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)] outline-none select-none`}
+      } relative z-20 h-full max-w-[58vw] min-w-[300px] flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)] outline-none select-none`}
     >
       {/* 上半区：离线文件读写区（默认占 50%，可拖拽分界条自由调节比例） */}
       <div

@@ -7,6 +7,7 @@ pub use messages::{
     is_internal_gemini_slash_cmd, GeminiMessage, GeminiToolCall, GeminiToolOutput,
     LoadedGeminiConversation,
 };
+pub(crate) use projects::chat_files_checked;
 pub use projects::{
     chat_files, ensure_project_chats_dir, filename_matches_session_id, is_valid_chat_file_layout,
     read_header_session_id, restore_display_dir, sha256_hex, slugify_project_name, ProjectResolver,

@@ -1,0 +1,265 @@
+import { useMemo, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import type { SessionMeta } from '@shared/types'
+import { sessionKey, type groupByProject } from '../../utils'
+import { SessionCardRow } from './SessionCardRow'
+import type { SessionDrawerProps } from './drawerTypes'
+import type { useSessionMenus } from './useSessionMenus'
+
+type Group = ReturnType<typeof groupByProject>[number]
+type Row = { key: string; top: number; height: number } & (
+  | { group: Group; folded: boolean }
+  | { session: SessionMeta }
+)
+
+function rowAt(rows: Row[], top: number) {
+  let lo = 0,
+    hi = rows.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (rows[mid].top + rows[mid].height <= top) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+export function SessionList({
+  grouped,
+  groups,
+  filtered,
+  foldedKeys,
+  toggleGroup,
+  menus,
+  options
+}: {
+  grouped: boolean
+  groups: Group[]
+  filtered: SessionMeta[]
+  foldedKeys: Record<string, boolean>
+  toggleGroup: (key: string) => void
+  menus: ReturnType<typeof useSessionMenus>
+  options: SessionDrawerProps
+}) {
+  const {
+    actions,
+    previewingId,
+    keyword,
+    contentMatches,
+    boundSessionIds,
+    boundSessionStates,
+    providerFilter
+  } = options
+  const { rowMenu, setRowMenu, toggleRowMenu } = menus
+  const { rows, height } = useMemo(() => {
+    const rows: Row[] = []
+    let height = 0
+    const add = (session: SessionMeta) => {
+      rows.push({
+        session,
+        key: sessionKey(session) + ':' + session.sourcePath,
+        top: height,
+        height: 51
+      })
+      height += 51
+    }
+    if (grouped) {
+      for (const group of groups) {
+        const folded = Boolean(foldedKeys[group.key])
+        rows.push({ group, folded, key: 'group:' + group.key, top: height, height: 29 })
+        height += 29
+        if (!folded) group.sessions.forEach(add)
+      }
+    } else filtered.forEach(add)
+    return { rows, height }
+  }, [filtered, grouped, groups, foldedKeys])
+
+  const viewport = useRef<HTMLDivElement>(null)
+  const [scroll, setScroll] = useState(0)
+  const [size, setSize] = useState(640)
+  const [focused, setFocused] = useState('')
+  useLayoutEffect(() => {
+    const el = viewport.current!
+    const observer = new ResizeObserver(() => setSize(el.clientHeight))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    viewport.current!.scrollTop = 0
+    setScroll(0)
+  }, [keyword, providerFilter, grouped])
+
+  const reveal = (row: Row) => {
+    const el = viewport.current!
+    if (row.top < el.scrollTop) el.scrollTop = row.top
+    else if (row.top + row.height + 12 > el.scrollTop + el.clientHeight)
+      el.scrollTop = row.top + row.height + 12 - el.clientHeight
+    setScroll(el.scrollTop)
+  }
+  // Anchor the first visible row when background refresh reorders the list.
+  const previous = useRef({ rows, keyword, providerFilter, grouped })
+  useLayoutEffect(() => {
+    const before = previous.current
+    previous.current = { rows, keyword, providerFilter, grouped }
+    const el = viewport.current!
+    if (
+      before.rows === rows ||
+      before.keyword !== keyword ||
+      before.providerFilter !== providerFilter ||
+      before.grouped !== grouped ||
+      el.scrollTop < 51
+    )
+      return
+    const anchor = before.rows[rowAt(before.rows, el.scrollTop)]
+    if (!anchor) return
+    const shift = rows.find((row) => row.key === anchor.key)
+    if (shift && shift.top !== anchor.top) {
+      el.scrollTop += shift.top - anchor.top
+      setScroll(el.scrollTop)
+    }
+  }, [rows, keyword, providerFilter, grouped])
+  const lastPreview = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (previewingId && lastPreview.current !== previewingId) {
+      const row = rows.find((r) => 'session' in r && sessionKey(r.session) === previewingId)
+      if (row) reveal(row)
+    }
+    lastPreview.current = previewingId
+  }, [previewingId, rows])
+  const top = Math.min(scroll, Math.max(0, height - size + 12))
+  const start = Math.max(0, rowAt(rows, top) - 6)
+  const rendered = rows.slice(start, rowAt(rows, top + size) + 7)
+  const current = rendered.find((r) => r.key === focused) ?? rows[rowAt(rows, top)] ?? rendered[0]
+
+  const navigate = (e: React.KeyboardEvent, index: number) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return
+    let next =
+      e.key === 'ArrowUp'
+        ? index - 1
+        : e.key === 'ArrowDown'
+          ? index + 1
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? rows.length - 1
+              : undefined
+    if (next === undefined) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (
+      previewingId &&
+      'session' in rows[index] &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+    ) {
+      const delta = e.key === 'ArrowUp' ? -1 : 1
+      while (rows[next] && 'group' in rows[next]) next += delta
+    }
+    const row = rows[next]
+    if (!row) return
+    flushSync(() => {
+      reveal(row)
+      setFocused(row.key)
+    })
+    viewport.current
+      ?.querySelector<HTMLElement>('[data-index="' + next + '"] [data-item]')
+      ?.focus({ preventScroll: true })
+    if (previewingId && 'session' in row && sessionKey(row.session) !== previewingId)
+      actions.onPreview(row.session)
+  }
+
+  return (
+    <div
+      ref={viewport}
+      className="sm-session-list [overflow-anchor:none] min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+      onScroll={(e) => {
+        setScroll(e.currentTarget.scrollTop)
+        if (rowMenu) setRowMenu(null)
+      }}
+    >
+      <div className="relative" style={{ height }}>
+        {rendered.map((row, i) => {
+          const index = start + i
+          const tabIndex = current === row ? 0 : -1
+          const g = 'group' in row ? row.group : undefined
+          const folded = 'folded' in row && row.folded
+          const s = 'session' in row ? row.session : undefined
+          return (
+            <div
+              key={row.key}
+              data-index={index}
+              style={{ top: row.top, height: row.height }}
+              className="absolute inset-x-0"
+              onKeyDown={(e) => navigate(e, index)}
+              onFocus={() => setFocused(row.key)}
+            >
+              {g && (
+                <div className="group/grp flex h-[26px] items-center gap-1 rounded px-1.5 text-[11.5px] hover:bg-[var(--sm-hover)]">
+                  <button
+                    type="button"
+                    aria-expanded={!folded}
+                    data-item=""
+                    tabIndex={tabIndex}
+                    onClick={() => toggleGroup(g.key)}
+                    title={g.dir || '未记录目录'}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                  >
+                    {folded ? (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--sm-faint)]" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-[var(--sm-faint)]" />
+                    )}
+                    <span className="truncate font-medium text-[var(--sm-fg-subtle)]">
+                      {g.label}
+                    </span>
+                    {g.needsInputCount > 0 ? (
+                      <span
+                        title={`组内有 ${g.needsInputCount} 个终端正在等待你的确认`}
+                        className="ml-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500"
+                      />
+                    ) : g.runningCount > 0 ? (
+                      <span
+                        title="组内有运行中或已打开的终端"
+                        className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                      />
+                    ) : null}
+                  </button>
+                  {g.dir && (
+                    <button
+                      type="button"
+                      tabIndex={tabIndex}
+                      title={`在 ${g.label} 目录新建终端`}
+                      onClick={() => actions.onNewTerminalInDir(g.dir)}
+                      className=" pointer-events-none inline-flex rounded p-0.5 text-[var(--sm-muted)] opacity-0 transition-opacity hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)] group-focus-within/grp:opacity-100 group-focus-within/grp:pointer-events-auto group-hover/grp:pointer-events-auto group-hover/grp:opacity-100"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  )}
+                  <span className="w-5 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--sm-faint)]">
+                    {g.count}
+                  </span>
+                </div>
+              )}
+              {s && (
+                <SessionCardRow
+                  tabIndex={tabIndex}
+                  rowKey={row.key}
+                  session={s}
+                  showProjectName={!grouped}
+                  selectedForPreview={previewingId === sessionKey(s)}
+                  isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
+                  boundLiveState={boundSessionStates?.get(sessionKey(s))}
+                  matchedSnippet={
+                    keyword.trim().length >= 2 ? contentMatches?.[sessionKey(s)] : undefined
+                  }
+                  menuOpen={rowMenu?.key === row.key}
+                  onToggleMenu={toggleRowMenu}
+                  actions={actions}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

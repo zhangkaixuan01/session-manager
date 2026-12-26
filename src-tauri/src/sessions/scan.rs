@@ -1,142 +1,14 @@
+use super::cache::{stamp_nanos, Cache};
 use super::{basename, candidate, mtime, text, UUID_RE};
 use super::{live, live_codex, live_gemini};
 use crate::db;
 use crate::model::{Provider, Result, Session};
 use crate::storage::{self, Roots};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-
-const DISK_CACHE_VERSION: u32 = 1;
-type StampNanos = Option<(u64, u32)>;
-
-fn stamp_nanos(st: &fs::Metadata) -> StampNanos {
-    st.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| (d.as_secs(), d.subsec_nanos()))
-}
-
-#[derive(Serialize, Deserialize)]
-struct DiskCachePayload {
-    version: u32,
-    entries: Vec<DiskCacheEntry>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct DiskCacheEntry {
-    path: String,
-    len: u64,
-    stamp: StampNanos,
-    session: Option<Session>,
-}
-
-#[derive(Default)]
-pub struct Cache {
-    entries: HashMap<PathBuf, (u64, StampNanos, Option<Session>)>,
-    codex_titles: db::TitleCache,
-    disk_path: Option<PathBuf>,
-    dirty: bool,
-    last_flush: Option<Instant>,
-}
-
-impl Cache {
-    pub fn with_disk_path(path: PathBuf) -> Self {
-        let mut entries = HashMap::new();
-        if let Ok(bytes) = fs::read(&path) {
-            if let Ok(payload) = serde_json::from_slice::<DiskCachePayload>(&bytes) {
-                if payload.version == DISK_CACHE_VERSION {
-                    entries.reserve(payload.entries.len());
-                    for item in payload.entries {
-                        entries.insert(
-                            PathBuf::from(item.path),
-                            (item.len, item.stamp, item.session),
-                        );
-                    }
-                }
-            }
-        }
-        Self {
-            entries,
-            codex_titles: Default::default(),
-            disk_path: Some(path),
-            dirty: false,
-            last_flush: None,
-        }
-    }
-
-    pub fn flush_to_disk(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        let Some(target) = &self.disk_path else {
-            self.dirty = false;
-            return;
-        };
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let payload = DiskCachePayload {
-            version: DISK_CACHE_VERSION,
-            entries: self
-                .entries
-                .iter()
-                .map(|(k, (len, stamp, session))| DiskCacheEntry {
-                    path: k.to_string_lossy().into_owned(),
-                    len: *len,
-                    stamp: *stamp,
-                    session: session.clone(),
-                })
-                .collect(),
-        };
-        // Cache writes can be retried on the next refresh. Keep the last usable cache on error.
-        if let Some(parent) = target.parent() {
-            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) {
-                use std::io::Write;
-                let mut buf = std::io::BufWriter::new(tmp.as_file_mut());
-                let ok = serde_json::to_writer(&mut buf, &payload).is_ok() && buf.flush().is_ok();
-                drop(buf);
-                if ok && tmp.persist(target).is_ok() {
-                    self.dirty = false;
-                    self.last_flush = Some(Instant::now());
-                }
-            }
-        }
-    }
-
-    pub fn invalidate(&mut self) {
-        if !self.entries.is_empty() {
-            self.entries.clear();
-            self.dirty = true;
-        }
-        self.codex_titles.invalidate();
-    }
-
-    pub fn invalidate_path(&mut self, path: &Path) {
-        if self.entries.remove(path).is_some() {
-            self.dirty = true;
-        }
-    }
-
-    pub fn invalidate_codex_titles(&mut self) {
-        self.codex_titles.invalidate();
-    }
-
-    pub fn cached_project_dirs(&self) -> Vec<String> {
-        let mut set = HashSet::new();
-        for (_, _, sess) in self.entries.values() {
-            if let Some(dir) = sess.as_ref().and_then(|s| s.project_dir.as_deref()) {
-                if !dir.trim().is_empty() {
-                    set.insert(dir.to_owned());
-                }
-            }
-        }
-        set.into_iter().collect()
-    }
-}
+use std::time::Duration;
 
 pub fn scan(
     roots: &Roots,
@@ -154,6 +26,24 @@ pub fn scan_with_known_dirs(
     overrides: &HashMap<String, (String, bool)>,
     known_dirs: &[String],
 ) -> Vec<Session> {
+    scan_checked(
+        roots,
+        provider,
+        cache,
+        overrides,
+        known_dirs,
+        &mut storage::ScanIssues::default(),
+    )
+}
+
+pub(crate) fn scan_checked(
+    roots: &Roots,
+    provider: Provider,
+    cache: &mut Cache,
+    overrides: &HashMap<String, (String, bool)>,
+    known_dirs: &[String],
+    issues: &mut storage::ScanIssues,
+) -> Vec<Session> {
     let titles = if provider == Provider::Codex {
         db::titles_cached(roots, &mut cache.codex_titles)
     } else {
@@ -165,12 +55,12 @@ pub fn scan_with_known_dirs(
         Provider::Gemini => live_gemini(roots),
     };
     let paths: Vec<_> = if provider == Provider::Gemini {
-        crate::gemini::chat_files(&roots.gemini.join("tmp"))
+        crate::gemini::chat_files_checked(&roots.gemini.join("tmp"), issues)
     } else {
         roots
             .session_roots(provider)
             .iter()
-            .flat_map(|r| storage::files(r))
+            .flat_map(|r| issues.files(r))
             .filter(|p| {
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
                 if provider == Provider::Claude {
@@ -202,8 +92,12 @@ pub fn scan_with_known_dirs(
 
     let mut result = Vec::new();
     for path in paths {
-        let Ok(st) = fs::metadata(&path) else {
-            continue;
+        let st = match fs::metadata(&path) {
+            Ok(st) => st,
+            Err(e) => {
+                issues.record(&path, e);
+                continue;
+            }
         };
         let key = (st.len(), stamp_nanos(&st));
         let cached = cache
@@ -249,7 +143,10 @@ pub fn scan_with_known_dirs(
                     cache.dirty = true;
                     s
                 }
-                Err(_) => continue,
+                Err(e) => {
+                    issues.record(&path, e);
+                    continue;
+                }
             }
         };
         if let Some(mut session) = meta {

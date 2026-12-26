@@ -1,14 +1,17 @@
+mod cache;
 mod dialog;
 mod live;
 mod scan;
 mod search;
 
+pub use cache::Cache;
 pub use dialog::{dialog, preview};
 pub use live::{
     ambiguous_use, invalidate_process_snapshot, live, live_by_pid, live_by_pid_with_system,
     live_codex, live_gemini, recent_codex_files,
 };
-pub use scan::{scan, scan_with_known_dirs, Cache};
+pub(crate) use scan::scan_checked;
+pub use scan::{scan, scan_with_known_dirs};
 pub use search::{search_contents, search_filtered, SearchResults};
 
 use crate::db;

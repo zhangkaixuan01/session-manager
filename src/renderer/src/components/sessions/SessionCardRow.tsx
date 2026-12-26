@@ -1,16 +1,12 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { MoreHorizontal, Pin, Play } from 'lucide-react'
 import type { BoundSessionLiveState, SessionMeta } from '@shared/types'
-import {
-  baseName,
-  cleanSummaryText,
-  formatCompactTime,
-  providerDotClass,
-  providerLabel
-} from '../../utils'
+import { baseName, cleanSummaryText, formatCompactTime, providerLabel } from '../../utils'
+import { ProviderLogo } from '../ProviderLogo'
 import type { DrawerSessionActions } from './drawerTypes'
 
 export const SessionCardRow = memo(function SessionCardRow({
+  tabIndex,
   rowKey,
   session,
   showProjectName,
@@ -22,6 +18,7 @@ export const SessionCardRow = memo(function SessionCardRow({
   onToggleMenu,
   actions
 }: {
+  tabIndex: number
   rowKey: string
   session: SessionMeta
   showProjectName: boolean
@@ -57,7 +54,33 @@ export const SessionCardRow = memo(function SessionCardRow({
 
   return (
     <div
-      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
+      tabIndex={tabIndex}
+      data-item=""
+      role="group"
+      aria-label={
+        providerLabel(session.providerId) +
+        ' ' +
+        (session.title ?? session.sessionId) +
+        '，空格预览，回车打开'
+      }
+      onKeyDown={(e) => {
+        if (
+          e.target !== e.currentTarget ||
+          e.nativeEvent.isComposing ||
+          e.ctrlKey ||
+          e.altKey ||
+          e.metaKey
+        )
+          return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) {
+            if (e.key === 'Enter') actions.onOpenTerminal(session)
+            else actions.onPreview(session)
+          }
+        }
+      }}
       onMouseEnter={() => {
         if (!actions.onPrefetchPreview) return
         if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
@@ -96,7 +119,7 @@ export const SessionCardRow = memo(function SessionCardRow({
           bottom: e.clientY
         })
       }}
-      className={`group/row relative cursor-pointer rounded-md px-2 py-1.5 transition-colors select-none ${
+      className={`group/row relative ${showProjectName ? '' : 'ml-2.5'} cursor-pointer rounded-md px-2 py-1.5 transition-colors select-none ${
         selectedForPreview ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
       }`}
     >
@@ -104,10 +127,10 @@ export const SessionCardRow = memo(function SessionCardRow({
       <div className="flex h-[20px] items-center gap-1.5">
         <span
           title={`${providerLabel(session.providerId)}${isWorking ? '（运行中）' : live ? '（已打开）' : ''}`}
-          className={`h-[6px] w-[6px] shrink-0 rounded-full ${providerDotClass(
-            session.providerId
-          )} ${isWorking ? 'animate-pulse opacity-100' : live ? 'opacity-100' : 'opacity-65'}`}
-        />
+          className="shrink-0"
+        >
+          <ProviderLogo provider={session.providerId} size={13} />
+        </span>
         {actions.isPinned(session) && (
           <Pin
             aria-label="已置顶"
@@ -126,7 +149,9 @@ export const SessionCardRow = memo(function SessionCardRow({
           {/* 默认态：注意力雷达状态（待确认 / 已完成 / 运行中 / 已打开）或时间 */}
           <div
             className={`flex items-center justify-end transition-opacity duration-75 ${
-              menuOpen ? 'opacity-0' : 'opacity-100 group-hover/row:opacity-0'
+              menuOpen
+                ? 'opacity-0'
+                : 'opacity-100 group-hover/row:opacity-0 group-focus-within/row:opacity-0'
             }`}
           >
             {boundLiveState?.attention === 'needs-input' ? (
@@ -157,14 +182,16 @@ export const SessionCardRow = memo(function SessionCardRow({
           {/* 悬停态：绝对定位覆盖在同一 44×20 槽位内，不触发布局尺寸变化 */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             className={`absolute inset-0 flex items-center justify-end gap-0.5 transition-opacity duration-75 ${
               menuOpen
                 ? 'pointer-events-auto opacity-100'
-                : 'pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100'
+                : 'pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100'
             }`}
           >
             <RowActionBtn
+              tabIndex={tabIndex}
               title={isOpenInTerminal ? '定位到该终端窗格' : '在终端中打开（或直接双击此行）'}
               onClick={() => actions.onOpenTerminal(session)}
             >
@@ -172,6 +199,7 @@ export const SessionCardRow = memo(function SessionCardRow({
             </RowActionBtn>
             <div ref={moreBtnRef} className="inline-flex">
               <RowActionBtn
+                tabIndex={tabIndex}
                 title="更多操作（右键）"
                 onClick={() => {
                   const box = moreBtnRef.current?.getBoundingClientRect()
@@ -186,7 +214,7 @@ export const SessionCardRow = memo(function SessionCardRow({
       </div>
 
       {/* 第 2 行：若命中了历史正文关键字则优先展示命中上下文片段，否则展示单行摘要 */}
-      <div className="mt-0.5 flex h-4 items-center pl-3">
+      <div className="mt-0.5 flex h-4 items-center pl-[19px]">
         <div className="min-w-0 flex-1 truncate text-[11px] text-[var(--sm-muted)]">
           {matchedSnippet ? (
             <span title={matchedSnippet}>{matchedSnippet}</span>
@@ -203,10 +231,12 @@ export const SessionCardRow = memo(function SessionCardRow({
 })
 
 function RowActionBtn({
+  tabIndex,
   title,
   onClick,
   children
 }: {
+  tabIndex: number
   title: string
   onClick: () => void
   children: React.ReactNode
@@ -214,6 +244,7 @@ function RowActionBtn({
   return (
     <button
       type="button"
+      tabIndex={tabIndex}
       title={title}
       onClick={onClick}
       className="flex h-5 w-5 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"

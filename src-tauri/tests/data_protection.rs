@@ -175,3 +175,51 @@ fn todos_retain_all_pending_items_and_back_up_the_previous_version() {
     );
     assert_eq!(docs::read_todos(dir.path()).unwrap(), Some(vec![]));
 }
+
+#[test]
+fn document_limit_includes_bom_and_encoded_endings_and_export_never_clobbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("限额.md");
+    let name = path.to_str().unwrap();
+    let exact = format!("{}字\n", "a".repeat(2 * 1024 * 1024 - 8));
+    let over = format!("{exact}a");
+    let save = |s: &str, version: Option<&str>| {
+        docs::write_doc(name, s, Some("crlf"), Some(true), version, &[])
+    };
+    assert!(save(&over, None).unwrap_err().contains("2 MiB"));
+    assert!(!path.exists());
+    let v = save(&exact, None).unwrap();
+    assert_eq!(v.size_bytes, 2 * 1024 * 1024);
+    assert!(!docs::read_doc(name).unwrap().read_only);
+    assert!(save(&over, v.version.as_deref()).is_err());
+    assert!(docs::export_doc_copy(name, &over, Some("crlf"), Some(true)).is_err());
+    assert_eq!(docs::read_doc(name).unwrap().content, exact);
+    save("short", v.version.as_deref()).unwrap();
+    let copy = dir.path().join("copy.md");
+    docs::export_doc_copy(copy.to_str().unwrap(), &over, Some("crlf"), Some(true)).unwrap();
+    assert_eq!(
+        fs::read_to_string(copy).unwrap(),
+        format!("\u{feff}{}", over.replace('\n', "\r\n"))
+    );
+}
+
+#[test]
+fn mixed_endings_survive_edit_and_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.md");
+    fs::write(&path, "\u{feff}a\nb\r\nc\n").unwrap();
+    let name = path.to_str().unwrap();
+    let original = docs::read_doc(name).unwrap();
+    assert_eq!(original.line_ending, "mixed");
+    assert_eq!(original.content, "a\nb\nc\n");
+    docs::write_doc(
+        name,
+        "a\nB\nc\nd\n",
+        Some(&original.line_ending),
+        Some(original.has_bom),
+        Some(&original.version),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "\u{feff}a\nB\r\nc\nd\n");
+}

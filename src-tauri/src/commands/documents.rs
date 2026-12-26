@@ -95,8 +95,12 @@ pub(crate) async fn write_doc_file(
     has_bom: Option<bool>,
     expected_version: Option<String>,
     protected_paths: Vec<String>,
+    export_only: Option<bool>,
 ) -> Result<docs::DocFileStat> {
     tauri::async_runtime::spawn_blocking(move || {
+        if export_only == Some(true) {
+            return docs::export_doc_copy(&path, &content, line_ending.as_deref(), has_bom);
+        }
         docs::write_doc(
             &path,
             &content,

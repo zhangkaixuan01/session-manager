@@ -250,3 +250,61 @@ fn retry_only_failed_codex_databases() {
         "new"
     );
 }
+
+#[test]
+fn search_spans_adjacent_text_blocks_without_escapes() {
+    let f = Fixture::new();
+    let p = f.claude(ID, &[json!({"type":"user","sessionId":ID,"cwd":"/demo","message":{"role":"user","content":[{"type":"text","text":"库存"},{"type":"text","text":"调整"}]}})]);
+    let codex = f.codex(&[json!({"type":"session_meta","payload":{"id":ID,"cwd":"/demo"}}), item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"库存"},{"type":"input_text","text":"调整"}]}))]);
+    for (provider, path) in [(Provider::Claude, p), (Provider::Codex, codex)] {
+        assert_eq!(
+            sessions::preview(&path, provider).unwrap().messages[0].text,
+            "库存调整"
+        );
+        let result =
+            sessions::search_filtered(&f.roots, "存调", Some(provider), "cross-block").unwrap();
+        assert_eq!(result.hits.len(), 1);
+    }
+}
+
+#[test]
+fn abandoned_claude_branches_do_not_consume_preview_budget() {
+    let f = Fixture::new();
+    let mut rows = vec![
+        json!({"type":"user","sessionId":ID,"uuid":"base","message":{"role":"user","content":"shared"}}),
+    ];
+    for i in 1..=502 {
+        rows.push(json!({"type":"assistant","uuid":format!("msg{i}"),"parentUuid":"base","message":{"role":"assistant","content":format!("branch{i}")}}));
+    }
+    let path = f.claude(ID, &rows);
+    for full in [true, false] {
+        let pv = sessions::dialog(&path, Provider::Claude, full).unwrap();
+        assert!(!pv.truncated);
+        assert_eq!(pv.messages.len(), 2);
+        assert_eq!(pv.messages[0].text, "shared");
+        assert_eq!(pv.messages[1].text, "branch502");
+    }
+    assert!(sessions::search_contents(&f.roots, "branch501").is_empty());
+}
+
+#[test]
+fn failed_scan_is_distinct_from_no_history_and_keeps_other_roots() {
+    let f = Fixture::new();
+    let b = Backend::new(f.roots.clone());
+    let mut issues = storage::ScanIssues::default();
+    assert!(b.list_checked(Provider::Codex, &mut issues).is_empty());
+    assert_eq!(issues.count, 0);
+    let path = f.codex(&[
+        codex_meta(),
+        item(json!({"type":"message","role":"user","content":"archived"})),
+    ]);
+    let archive = f.roots.codex.join("archived_sessions");
+    fs::create_dir_all(&archive).unwrap();
+    fs::rename(&path, archive.join(path.file_name().unwrap())).unwrap();
+    let root = f.roots.codex.join("sessions");
+    fs::remove_dir_all(&root).unwrap();
+    fs::write(root, "not a directory").unwrap();
+    assert_eq!(b.list_checked(Provider::Codex, &mut issues).len(), 1);
+    assert!(issues.count > 0);
+    assert!(issues.first.unwrap().contains("sessions"));
+}

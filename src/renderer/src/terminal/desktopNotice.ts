@@ -135,6 +135,7 @@ export function reducePaneStatus(
     ...(signal === 'shell'
       ? {
           launchKind: 'shell' as const,
+          detectionPaused: false,
           boundSessionId: null,
           boundProviderId: null,
           boundSourcePath: null,

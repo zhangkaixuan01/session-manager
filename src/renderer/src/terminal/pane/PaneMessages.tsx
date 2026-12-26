@@ -1,5 +1,6 @@
 import type { TerminalPaneCardProps } from './paneTypes'
 import type { PaneControls } from './usePaneControls'
+import { providerShortLabel } from '../../utils'
 import { RotateCcw } from 'lucide-react'
 
 export function PaneMessages({
@@ -12,8 +13,59 @@ export function PaneMessages({
   const { pane, useDarkSurface, onRestartPane, onCloseConfirmed } = options
   const { busyCloseChildren, setBusyCloseChildren, restoreTerminalFocus } = controls
 
+  const copy = pane.conversion
+  const associated =
+    copy && pane.boundSessionId === copy.sessionId && pane.boundProviderId === copy.target
   return (
     <>
+      {copy && (
+        <details className="max-h-[40%] shrink-0 overflow-auto border-b border-[var(--sm-border)] bg-[var(--sm-inset)] px-2.5 py-1.5 text-[11px]">
+          <summary className="cursor-pointer truncate" aria-live="polite">
+            {providerShortLabel(copy.target)} 副本已创建 ·{' '}
+            {!associated
+              ? '已解除关联，可续接'
+              : pane.status === 'exited'
+                ? '终端已停止，可重试'
+                : pane.shellLabel
+                  ? '终端已启动，待核对接力'
+                  : '终端启动中'}
+            {copy.warnings.length > 0 && (
+              <strong className="ml-1 text-amber-700 dark:text-amber-300">
+                提示 {copy.warnings.length}
+              </strong>
+            )}
+          </summary>
+          <div className="space-y-1 break-all pt-1 select-text">
+            <p>
+              {providerShortLabel(copy.source)} → {providerShortLabel(copy.target)} ·{' '}
+              {copy.sessionId}
+            </p>
+            <p>
+              已复制可转换的对话。请在目标 CLI 中核对上下文。
+              {associated && '重新启动将续接此副本。'}
+            </p>
+            {copy.warnings.map((text, i) => (
+              <p className="text-amber-700 dark:text-amber-300" key={i}>
+                {text}
+              </p>
+            ))}
+            {!associated && (
+              <button
+                className="mr-2 underline"
+                onClick={() => options.onConversionAction(pane, 'resume')}
+              >
+                续接已有副本
+              </button>
+            )}
+            <button
+              className="underline"
+              onClick={() => options.onConversionAction(pane, 'dismiss')}
+            >
+              关闭摘要
+            </button>
+          </div>
+        </details>
+      )}
       {/* 智能防误关内联确认条（仅当检测到活跃子进程时出现，空闲终端 0 弹窗秒关） */}
       {busyCloseChildren !== null && (
         <div

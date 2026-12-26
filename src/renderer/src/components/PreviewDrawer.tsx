@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -10,37 +10,19 @@ import {
   Loader2,
   Play,
   TriangleAlert,
-  User,
   X
 } from 'lucide-react'
-import type { PreviewMessage, ProviderAvailability, ProviderId, SessionMeta } from '@shared/types'
+import type { ProviderAvailability, ProviderId, SessionMeta } from '@shared/types'
 import { api } from '../api'
 import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
-import { MarkdownContent } from './MarkdownRenderer'
 import { ProviderLogo } from './ProviderLogo'
 
-interface MessageTurnGroup {
-  role: 'user' | 'assistant'
-  ts: number | null
-  steps: PreviewMessage[]
-}
-
-function groupConsecutiveTurns(messages: PreviewMessage[]): MessageTurnGroup[] {
-  const groups: MessageTurnGroup[] = []
-  for (const m of messages) {
-    const prev = groups[groups.length - 1]
-    if (prev && prev.role === m.role) {
-      prev.steps.push(m)
-    } else {
-      groups.push({ role: m.role, ts: m.ts, steps: [m] })
-    }
-  }
-  return groups
-}
+import { TurnGroupView, groupConsecutiveTurns } from './sessions/PreviewTurns'
 
 /** 无黑遮罩悬浮对话检视面板：自动定位最新对话，支持完整 GFM Markdown 渲染、连续回合聚合与一键置顶/置底 */
 export function PreviewDrawer({
   session,
+  matchedKeyword,
   availability,
   isOpenInTerminal,
   modalOpen = false,
@@ -50,6 +32,7 @@ export function PreviewDrawer({
   onConvertToSplit
 }: {
   session: SessionMeta | null
+  matchedKeyword?: string
   availability: ProviderAvailability
   isOpenInTerminal: boolean
   modalOpen?: boolean
@@ -76,6 +59,14 @@ export function PreviewDrawer({
     () => groupConsecutiveTurns(q.data?.messages ?? []),
     [q.data?.messages]
   )
+
+  const hit = useMemo(() => {
+    if (!matchedKeyword) return undefined
+    const key = matchedKeyword.toLowerCase()
+    return q.data?.messages.findLast((m) => m.text.toLowerCase().includes(key))
+  }, [matchedKeyword, q.data])
+  const hitIndex =
+    hit && matchedKeyword ? hit.text.toLowerCase().indexOf(matchedKeyword.toLowerCase()) : -1
 
   const [exportNote, setExportNote] = useState('')
   const [copiedAll, setCopiedAll] = useState(false)
@@ -140,15 +131,21 @@ export function PreviewDrawer({
   useEffect(() => {
     if (!q.data || !scrollRef.current) return
     const el = scrollRef.current
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      const target = el.querySelector<HTMLElement>('[data-preview-hit]')
+      const viewKey = JSON.stringify([session?.providerId, session?.sourcePath, matchedKeyword])
+      const changed = viewed.current !== viewKey
       el.scrollTop =
-        viewed.current !== session?.sourcePath || scrollAnchor.current.bottom
-          ? el.scrollHeight
-          : scrollAnchor.current.top
-      viewed.current = session?.sourcePath ?? null
+        target && changed
+          ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 20
+          : changed || scrollAnchor.current.bottom
+            ? el.scrollHeight
+            : scrollAnchor.current.top
+      viewed.current = viewKey
       syncScrollEdgeState()
     })
-  }, [session?.sourcePath, q.data, syncScrollEdgeState])
+    return () => cancelAnimationFrame(frame)
+  }, [session?.providerId, session?.sourcePath, matchedKeyword, q.data, syncScrollEdgeState])
 
   const scrollToTop = useCallback(() => {
     const el = scrollRef.current
@@ -216,7 +213,7 @@ export function PreviewDrawer({
   const hasMessages = turnGroups.length > 0
 
   return (
-    <aside className="z-30 flex h-full w-[27rem] max-w-[46vw] shrink-0 flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)]">
+    <aside className="z-30 flex h-full w-[27rem] max-w-[46vw] min-w-[300px] flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)]">
       {/* 检视卡顶栏 */}
       <header className="shrink-0 border-b border-[var(--sm-border)] px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2">
@@ -292,14 +289,14 @@ export function PreviewDrawer({
         </div>
 
         {/* 1-Click 直达终端动作条 */}
-        <div className="mt-2.5 flex items-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
               onOpenTerminal(session)
               onClose()
             }}
-            className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--sm-fg)] px-2.5 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
+            className="inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--sm-fg)] px-2.5 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
           >
             <Play className="h-3 w-3 shrink-0 fill-current" />
             <span className="truncate">{isOpenInTerminal ? '定位到该终端' : '在终端打开'}</span>
@@ -311,7 +308,6 @@ export function PreviewDrawer({
               title={`转换为 ${providerShortLabel(tp)} 会话并分屏打开`}
               onClick={() => {
                 onConvertToSplit(session, tp)
-                onClose()
               }}
               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 py-1.5 text-xs whitespace-nowrap text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
             >
@@ -320,9 +316,36 @@ export function PreviewDrawer({
             </button>
           ))}
         </div>
+        {!isOpenInTerminal &&
+          !availability.detecting &&
+          !availability.installed[session.providerId] && (
+            <p className="mt-2 text-xs text-[var(--sm-muted)]">
+              未检测到 {providerShortLabel(session.providerId)}{' '}
+              CLI。可继续预览和导出。续接前请检查安装路径，再刷新会话列表。
+            </p>
+          )}
       </header>
 
       {/* 对话内容流 + 右下角悬浮置顶 / 置底圆钮 */}
+      {matchedKeyword && q.data && (
+        <div
+          className="truncate border-b border-[var(--sm-border)] px-4 py-1.5 text-xs"
+          role="status"
+        >
+          {hit ? (
+            <>
+              命中 · {hit.text.slice(Math.max(0, hitIndex - 10), hitIndex)}
+              <mark>{hit.text.slice(hitIndex, hitIndex + matchedKeyword.length)}</mark>
+              {hit.text.slice(
+                hitIndex + matchedKeyword.length,
+                hitIndex + matchedKeyword.length + 26
+              )}
+            </>
+          ) : (
+            '命中未在当前预览中显示，可导出完整对话后查找'
+          )}
+        </div>
+      )}
       {(exportNote || q.data?.warning || q.data?.truncated) && (
         <div role="status" className="px-4 py-1 text-xs text-[var(--sm-muted)]">
           {exportNote ||
@@ -358,7 +381,7 @@ export function PreviewDrawer({
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">没有可显示的消息</div>
           )}
           {turnGroups.map((group, idx) => (
-            <TurnGroupView key={idx} group={group} providerId={session.providerId} />
+            <TurnGroupView key={idx} group={group} hit={hit} providerId={session.providerId} />
           ))}
         </div>
 
@@ -397,98 +420,3 @@ export function PreviewDrawer({
     </aside>
   )
 }
-
-const TurnGroupView = memo(function TurnGroupView({
-  group,
-  providerId
-}: {
-  group: MessageTurnGroup
-  providerId: ProviderId
-}) {
-  if (group.role === 'user') {
-    return (
-      <div className="flex flex-col items-end space-y-2 pl-7">
-        <div className="flex items-center gap-1.5 text-[11px]">
-          {group.ts !== null && (
-            <span className="font-mono text-[10px] tabular-nums text-[var(--sm-faint)]">
-              {formatTime(group.ts)}
-            </span>
-          )}
-          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-semibold text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
-            <User className="h-2.5 w-2.5" strokeWidth={2.2} />
-            <span>我</span>
-          </span>
-        </div>
-
-        {group.steps.map((step, i) => (
-          <div
-            key={i}
-            className="max-w-full rounded-2xl rounded-tr-sm border border-sky-500/20 bg-[#eef4fb] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#141821] dark:border-sky-400/22 dark:bg-[#192334] dark:text-[#eef2ff]"
-          >
-            <MarkdownContent text={step.text} />
-          </div>
-        ))}
-      </div>
-    )
-  }
-
-  const endTs = group.steps[group.steps.length - 1]?.ts ?? group.ts
-
-  return (
-    <div className="flex flex-col items-start pr-3">
-      {/* AI 身份头：同一轮多步工具执行仅在顶部展示一次徽章，杜绝刷屏式重复徽章 */}
-      <div className="mb-1.5 flex items-center gap-1.5 text-[11px]">
-        <span
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-            providerId === 'claude'
-              ? 'bg-[#c66a4b]/14 text-[#b85636] dark:bg-[#c66a4b]/18 dark:text-[#e58e71]'
-              : providerId === 'codex'
-                ? 'bg-[#1d8f6e]/14 text-[#147458] dark:bg-[#1d8f6e]/18 dark:text-[#4bc49f]'
-                : 'bg-[#3b82f6]/14 text-[#1d4ed8] dark:bg-[#3b82f6]/18 dark:text-[#7aa2f7]'
-          }`}
-        >
-          <ProviderLogo provider={providerId} size={12} decorative />
-          <span>{providerShortLabel(providerId)}</span>
-        </span>
-        {endTs !== null && (
-          <span className="font-mono text-[10px] tabular-nums text-[var(--sm-faint)]">
-            {formatTime(endTs)}
-          </span>
-        )}
-        {group.steps.length > 1 && (
-          <span className="rounded bg-[var(--sm-inset)] px-1.5 py-px text-[10px] text-[var(--sm-muted)]">
-            {group.steps.length} 步进展
-          </span>
-        )}
-      </div>
-
-      {/* 连续 AI 步骤沿统一左侧导引线顺次排布 */}
-      <div
-        className={`w-full space-y-2.5 border-l-2 pl-3 text-[12.5px] leading-relaxed text-[var(--sm-fg)] ${
-          providerId === 'claude'
-            ? 'border-[#c66a4b]/35 dark:border-[#c66a4b]/40'
-            : providerId === 'codex'
-              ? 'border-[#1d8f6e]/35 dark:border-[#1d8f6e]/40'
-              : 'border-[#3b82f6]/35 dark:border-[#3b82f6]/40'
-        }`}
-      >
-        {group.steps.map((step, i) => {
-          const isFinalStep = i === group.steps.length - 1
-          const isIntermediateCommentary = group.steps.length > 1 && !isFinalStep
-          return (
-            <div
-              key={i}
-              className={
-                isIntermediateCommentary
-                  ? 'border-b border-[var(--sm-border)]/50 pb-2 text-[12px] text-[var(--sm-fg-subtle)]'
-                  : ''
-              }
-            >
-              <MarkdownContent text={step.text} />
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-})

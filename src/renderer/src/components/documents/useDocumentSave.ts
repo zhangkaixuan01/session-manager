@@ -50,6 +50,7 @@ export function useDocumentSave({
   focusTabEditor: (domKey: string, jumpToLine?: number) => void
   rememberRecentPath: (filePath: string) => void
 }) {
+  const [oversized, setOversized] = useState<Set<string>>(() => new Set())
   const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null)
 
   const [overwrite, setOverwrite] = useState<{ tab: DocTab; version: string } | null>(null)
@@ -87,11 +88,12 @@ export function useDocumentSave({
   const saveTab = useCallback(
     async (
       id = activeTabIdRef.current,
-      action: 'save' | 'close' | 'copy' | 'recreate' | 'overwrite' = 'save'
+      action: 'save' | 'close' | 'copy' | 'recreate' | 'overwrite' | 'export' = 'save'
     ) => {
       const tab = tabsRef.current.find((t) => t.id === id)
       if (!tab || tab.loading || savingIdsRef.current.has(tab.domKey)) return
-      const pick = !tab.path || action === 'copy'
+      const exporting = action === 'export'
+      const pick = !tab.path || action === 'copy' || exporting
       if (!pick && action !== 'recreate') {
         if (tab.readOnly || tab.missingOnDisk) {
           onToast('info', tab.readOnlyReason ?? '原文件不存在，请另存为或明确重新创建')
@@ -136,6 +138,7 @@ export function useDocumentSave({
         if (pick) {
           expectedVersion = null
           if ((await api.statDocFile(path)).exists) {
+            if (exporting) throw new Error('导出副本请使用新文件名，已有文件不会被覆盖')
             const target = await api.readDocFile(path)
             if (target.readOnly || !target.version)
               throw new Error('目标为只读文件，请选择其他路径')
@@ -147,7 +150,13 @@ export function useDocumentSave({
         const latest = tabsRef.current.find((t) => t.domKey === tab.domKey)
         if (!latest || latest.id !== id) return
         const content = latest.draftContent
-        const lineEnding = tab.path ? tab.lineEnding : isMac ? 'lf' : 'crlf'
+        const lineEnding = tab.path
+          ? tab.lineEnding === 'mixed' && (pick || action === 'recreate')
+            ? 'lf'
+            : tab.lineEnding
+          : isMac
+            ? 'lf'
+            : 'crlf'
         const hasBom = tab.hasBom
         const protectedPaths = tabsRef.current.flatMap((t) =>
           t.path && (pick || t.domKey !== tab.domKey) ? [t.path] : []
@@ -158,7 +167,18 @@ export function useDocumentSave({
           lineEnding,
           hasBom,
           expectedVersion,
-          protectedPaths
+          protectedPaths,
+          ...(exporting ? { exportOnly: true } : {})
+        })
+        if (exporting) {
+          onToast('success', '已导出完整副本，原标签仍保留草稿')
+          return
+        }
+        setOversized((prev) => {
+          if (!prev.has(tab.domKey)) return prev
+          const next = new Set(prev)
+          next.delete(tab.domKey)
+          return next
         })
         if (!result.version) throw new Error('保存结果缺少版本信息，请重新检查文件')
         // 仅确认提交时的内容。写入期间的后续输入继续保留在 draftContent。
@@ -190,6 +210,8 @@ export function useDocumentSave({
         if (pick) rememberRecentPath(path)
         if (action === 'close') closeTabImmediate(nextId, tab.domKey)
       } catch (err) {
+        if (String(err).includes('超过 2 MiB'))
+          setOversized((prev) => new Set(prev).add(tab.domKey))
         if (!pick && String(err).includes('已被外部修改')) {
           setTabs((prev) =>
             prev.map((t) => (t.domKey === tab.domKey ? { ...t, externalChanged: true } : t))
@@ -234,6 +256,7 @@ export function useDocumentSave({
   )
 
   return {
+    oversized,
     confirmCloseTabId,
     setConfirmCloseTabId,
     overwrite,

@@ -2,6 +2,8 @@ import { sessionKey, baseName, filterSessions } from '../utils'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  Bell,
+  RefreshCw,
   FileText,
   FolderOpen,
   FolderTree,
@@ -90,6 +92,9 @@ export function usePaletteEntries({
   onGroupByProject,
   onToggleDocDrawer,
   onToggleTheme,
+  onCheckUpdates,
+  notifications,
+  onToggleNotifications,
   query,
   debouncedQuery
 }: {
@@ -108,6 +113,9 @@ export function usePaletteEntries({
   onGroupByProject: () => void
   onToggleDocDrawer: () => void
   onToggleTheme: () => void
+  onCheckUpdates: () => void
+  notifications: boolean
+  onToggleNotifications: () => void
   query: string
   debouncedQuery: string
 }) {
@@ -116,7 +124,7 @@ export function usePaletteEntries({
     queryFn: () => api.searchSessionContents(debouncedQuery, 'palette'),
     retry: false,
     enabled: open && debouncedQuery.length >= 2,
-    staleTime: 20_000,
+    staleTime: 0,
     gcTime: 30_000
   })
 
@@ -214,6 +222,20 @@ export function usePaletteEntries({
       },
       {
         kind: 'command',
+        id: 'cmd-notifications',
+        label: notifications ? '关闭系统通知' : '开启系统通知',
+        icon: <Bell size={14} />,
+        run: onToggleNotifications
+      },
+      {
+        kind: 'command',
+        id: 'cmd-updates',
+        label: '检查版本更新',
+        icon: <RefreshCw size={14} />,
+        run: onCheckUpdates
+      },
+      {
+        kind: 'command',
         id: 'cmd-theme',
         label: isDark ? '切换到亮色主题' : '切换到暗色主题',
         icon: isDark ? (
@@ -268,7 +290,18 @@ export function usePaletteEntries({
           })
         : []
 
+    // Keep a body-only hit if its pane did not match the query.
+    const shownPanes = new Set(
+      sortedOpenPanes.flatMap((entry) => {
+        if (entry.kind !== 'pane') return []
+        const { boundProviderId, boundSessionId, status } = entry.pane
+        return status !== 'exited' && boundProviderId && boundSessionId
+          ? [sessionKey({ providerId: boundProviderId, sessionId: boundSessionId })]
+          : []
+      })
+    )
     const matchedSessions: PaletteEntry[] = [...metaSessions, ...bodySessions]
+      .filter((s) => !shownPanes.has(sessionKey(s)))
       .slice(0, 32)
       .map((s) => ({
         kind: 'session',
@@ -280,7 +313,7 @@ export function usePaletteEntries({
     if (q === '') {
       const topCmdCount = Math.min(matchedCommands.length, 5)
       return [
-        ...(openPanes.length > 1 ? sortedOpenPanes : []),
+        ...sortedOpenPanes,
         ...matchedCommands.slice(0, topCmdCount),
         ...matchedSessions.slice(0, 12),
         ...matchedCommands.slice(topCmdCount)
@@ -304,7 +337,10 @@ export function usePaletteEntries({
     onReopenClosedPane,
     onGroupByProject,
     onToggleDocDrawer,
-    onToggleTheme
+    onToggleTheme,
+    notifications,
+    onToggleNotifications,
+    onCheckUpdates
   ])
   return { contentSearchQuery, entries }
 }

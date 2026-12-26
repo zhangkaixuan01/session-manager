@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import {
   Calendar,
   ChevronLeft,
@@ -44,12 +44,13 @@ export const TodoPanel = memo(function TodoPanel({
     readError,
     setAttempt,
     flush,
+    pending,
     saveError,
     isToday,
     dayItems,
     completedCount,
     dateStatsMap
-  } = useDailyTodos({ flushRef })
+  } = useDailyTodos()
 
   const [dateMenuPos, setDateMenuPos] = useState<CalendarPosition | null>(null)
 
@@ -71,6 +72,27 @@ export const TodoPanel = memo(function TodoPanel({
     handleAddTodo,
     handleDeleteTodo
   } = editing
+
+  // A native close request can arrive before the focused field receives blur.
+  // Commit through React before asking the snapshot writer for its latest value.
+  const editor = useRef(editing)
+  editor.current = editing
+  useEffect(() => {
+    if (!flushRef) return
+    flushRef.current = {
+      pending: () => pending() || !!editor.current.editingId,
+      flush: async () => {
+        const current = editor.current
+        if (current.composing.current) throw new Error('请先完成待办输入法选字')
+        if (current.editingId) flushSync(current.commitInlineEdit)
+        if (current.draftError) throw new Error(current.draftError)
+        await flush()
+      }
+    }
+    return () => {
+      flushRef.current = null
+    }
+  }, [flushRef, pending, flush])
 
   useEffect(() => {
     if (!dateMenuPos && !todoCtxMenu) return
@@ -169,8 +191,22 @@ export const TodoPanel = memo(function TodoPanel({
   return (
     <section
       data-sm-todo-zone=""
+      onCompositionStart={() => {
+        editing.composing.current = true
+      }}
+      onCompositionEnd={() => {
+        editing.composing.current = false
+      }}
+      onBlur={() => {
+        editing.composing.current = false
+      }}
       className="flex h-full min-h-0 flex-col bg-[var(--sm-surface)] select-none"
     >
+      {editing.draftError && (
+        <div role="alert" className="px-2 py-1 text-xs text-red-500">
+          {editing.draftError}
+        </div>
+      )}
       {saveError && (
         <div role="alert" className="shrink-0 break-words bg-red-500/10 px-3 py-2 text-xs">
           待办暂未保存。{saveError}

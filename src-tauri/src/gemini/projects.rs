@@ -101,37 +101,37 @@ pub fn slugify_project_name(project_path: &str) -> String {
 /// Skips `logs`, `checkpoints`, `memory`, `plans`, `bin`, and nested `chats/<subagent>/` directories.
 /// Also skips `session-xxx.json` when migrated `session-xxx.jsonl` exists beside it.
 pub fn chat_files(tmp_root: &Path) -> Vec<PathBuf> {
+    chat_files_checked(tmp_root, &mut storage::ScanIssues::default())
+}
+
+pub(crate) fn chat_files_checked(
+    tmp_root: &Path,
+    issues: &mut storage::ScanIssues,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(buckets) = fs::read_dir(tmp_root) else {
-        return out;
-    };
-    for bucket_entry in buckets.flatten() {
-        let Ok(ft) = bucket_entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_dir() {
+    for (bucket, kind) in issues.entries(tmp_root) {
+        if !kind.is_dir() {
             continue;
         }
-        let chats_dir = bucket_entry.path().join("chats");
-        let Ok(chats_meta) = fs::symlink_metadata(&chats_dir) else {
-            continue;
-        };
-        if chats_meta.file_type().is_symlink() || !chats_meta.is_dir() {
-            continue;
-        }
-        let Ok(files) = fs::read_dir(&chats_dir) else {
-            continue;
-        };
-        for file_entry in files.flatten() {
-            let Ok(fft) = file_entry.file_type() else {
-                continue;
-            };
-            if fft.is_symlink() || !fft.is_file() {
+        let chats_dir = bucket.join("chats");
+        match fs::symlink_metadata(&chats_dir) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(meta) if meta.is_symlink() => continue,
+            Ok(_) => {
+                issues.record(&chats_dir, "不是目录");
                 continue;
             }
-            let path = file_entry.path();
-            let name = file_entry.file_name();
-            let name_str = name.to_string_lossy();
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                issues.record(&chats_dir, e);
+                continue;
+            }
+        }
+        for (path, kind) in issues.entries(&chats_dir) {
+            if !kind.is_file() {
+                continue;
+            }
+            let name_str = path.file_name().unwrap_or_default().to_string_lossy();
             if !name_str.starts_with(SESSION_FILE_PREFIX) {
                 continue;
             }

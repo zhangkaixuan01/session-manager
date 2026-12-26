@@ -54,6 +54,8 @@ export interface TerminalPaneCardProps {
     direction: SplitDirection,
     targetProvider: ProviderId
   ) => void
+  onConversionAction: (pane: TerminalPaneModel, action: 'resume' | 'dismiss') => void
+  onEditBinding: (paneId: string) => void
   onSessionAutoDetected: (
     paneId: string,
     detected: {

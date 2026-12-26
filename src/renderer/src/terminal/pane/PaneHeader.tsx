@@ -147,6 +147,16 @@ export function PaneHeader({
           </span>
         )}
 
+        {pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
+          <button
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => options.onEditBinding(pane.id)}
+            title="管理会话关联"
+            className="shrink-0 rounded border border-[var(--sm-border)] px-1 py-0.5 text-[10px] text-[var(--sm-muted)] hover:bg-[var(--sm-hover)]"
+          >
+            {pane.detectionPaused ? '识别已暂停' : '未关联'}
+          </button>
+        )}
         {/* 会话命名区：始终占据最高优先级弹性宽度，确保窄分屏也能看清任务名 */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {renaming ? (
@@ -259,7 +269,9 @@ export function PaneHeader({
         <div
           data-no-pane-drag=""
           className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
-            isFocused || moreMenuOpen ? 'opacity-100' : 'opacity-0 group-hover/pane:opacity-100'
+            isFocused || moreMenuOpen
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/pane:opacity-100 focus-within:opacity-100'
           }`}
         >
           {showInlineSplitActions && (

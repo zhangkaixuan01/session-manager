@@ -18,8 +18,8 @@
   --sm-inset: rgba(24, 24, 27, 0.04);
   --sm-fg: #18181b;
   --sm-fg-subtle: #3f3f46;
-  --sm-muted: #71717a;
-  --sm-faint: #a1a1aa;
+  --sm-muted: #61616b;
+  --sm-faint: #676771;
   --sm-border: rgba(24, 24, 27, 0.075);
   --sm-border-strong: rgba(24, 24, 27, 0.13);
   --sm-hover: rgba(24, 24, 27, 0.042);
@@ -34,12 +34,18 @@
   --sm-inset: rgba(255, 255, 255, 0.045);
   --sm-fg: #ececef;
   --sm-fg-subtle: #c8cad0;
-  --sm-muted: #828691;
-  --sm-faint: #565a64;
+  --sm-muted: #a0a5b1;
+  --sm-faint: #9297a4;
   --sm-border: rgba(255, 255, 255, 0.07);
   --sm-border-strong: rgba(255, 255, 255, 0.13);
   --sm-hover: rgba(255, 255, 255, 0.045);
   --sm-hover-strong: rgba(255, 255, 255, 0.085);
+}
+
+.sm-session-list :is(button, [data-item]):focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--sm-fg-subtle);
+  outline-offset: -2px;
 }
 
 html,

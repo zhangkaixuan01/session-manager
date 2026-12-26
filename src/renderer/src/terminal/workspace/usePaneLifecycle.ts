@@ -23,6 +23,7 @@ interface ClosedPaneSnapshot {
   customTitle: string | null
   boundSessionId: string | null
   boundProviderId: ProviderId | null
+  conversion?: TerminalPaneModel['conversion']
   boundSourcePath: string | null
   fontSize?: number
   anchorPaneId: string | null
@@ -36,6 +37,7 @@ export interface CreatePaneInput {
   customTitle?: string | null
   boundSessionId?: string | null
   boundProviderId?: ProviderId | null
+  conversion?: TerminalPaneModel['conversion']
   boundSourcePath?: string | null
   worktreeName?: string | null
   preferredAnchorPaneId?: string | null
@@ -100,6 +102,7 @@ export function usePaneLifecycle({
           input.customTitle && input.customTitle.trim() !== '' ? input.customTitle.trim() : null,
         boundSessionId: input.boundSessionId ?? null,
         boundProviderId: input.boundProviderId ?? null,
+        conversion: input.conversion,
         boundSourcePath: input.boundSourcePath ?? null,
         worktreeName: input.worktreeName ?? null,
         fontSize: DEFAULT_TERMINAL_FONT_SIZE,
@@ -202,6 +205,7 @@ export function usePaneLifecycle({
         customTitle: snap.customTitle,
         boundSessionId: snap.boundSessionId,
         boundProviderId: snap.boundProviderId,
+        conversion: snap.conversion,
         boundSourcePath: snap.boundSourcePath,
         split: anchorAlive
           ? { targetPaneId: snap.anchorPaneId, direction: 'horizontal' }
@@ -232,6 +236,7 @@ export function usePaneLifecycle({
           customTitle: closing.customTitle,
           boundSessionId: closing.boundSessionId,
           boundProviderId: closing.boundProviderId,
+          conversion: closing.conversion,
           boundSourcePath: closing.boundSourcePath,
           fontSize: closing.fontSize,
           anchorPaneId
@@ -264,6 +269,8 @@ export function usePaneLifecycle({
           TerminalPaneModel,
           | 'cwd'
           | 'shellLabel'
+          | 'detectionPaused'
+          | 'conversion'
           | 'customTitle'
           | 'agentKind'
           | 'launchKind'
@@ -281,6 +288,7 @@ export function usePaneLifecycle({
           incarnation !== undefined &&
           (target.incarnation !== incarnation ||
             target.status === 'exited' ||
+            target.detectionPaused ||
             target.boundSessionId)
         )
           return prev
@@ -329,6 +337,8 @@ export function usePaneLifecycle({
             turnSeq: 0,
             settledDoneTurnSeq: 0,
             settledNeedsInputTurnSeq: 0,
+            shellLabel: undefined,
+            detectionPaused: false,
             incarnation: target.incarnation + 1
           }
         }

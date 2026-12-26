@@ -1,5 +1,5 @@
 import { sessionKey, baseName, formatCompactTime, isImeComposing } from '../utils'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, Search, SquareTerminal } from 'lucide-react'
 import type {
   ProviderAvailability,
@@ -29,6 +29,9 @@ export function QuickPalette({
   onGroupByProject,
   onToggleDocDrawer,
   onToggleTheme,
+  onCheckUpdates,
+  notifications,
+  onToggleNotifications,
   onOpenSession
 }: {
   open: boolean
@@ -49,6 +52,9 @@ export function QuickPalette({
   onGroupByProject: () => void
   onToggleDocDrawer: () => void
   onToggleTheme: () => void
+  onCheckUpdates: () => void
+  notifications: boolean
+  onToggleNotifications: () => void
   onOpenSession: (s: SessionMeta) => void
 }) {
   const [query, setQuery] = useState('')
@@ -56,16 +62,19 @@ export function QuickPalette({
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const keyboardNavRef = useRef(false)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
-    setQuery('')
-    setDebouncedQuery('')
-    setActiveIndex(0)
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
-    })
+    const dialog = dialogRef.current!
+    const previous = document.activeElement
+    dialog.showModal()
+    inputRef.current?.focus()
+    return () => {
+      dialog.close()
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
   }, [open])
 
   useEffect(() => {
@@ -95,6 +104,9 @@ export function QuickPalette({
     onGroupByProject,
     onToggleDocDrawer,
     onToggleTheme,
+    onCheckUpdates,
+    notifications,
+    onToggleNotifications,
     query,
     debouncedQuery
   })
@@ -102,6 +114,9 @@ export function QuickPalette({
   useEffect(() => {
     setActiveIndex(0)
   }, [query])
+  useEffect(() => {
+    if (activeIndex >= entries.length) setActiveIndex(0)
+  }, [activeIndex, entries.length])
 
   // 键盘 ↑/↓ 导航时自动将当前高亮项平滑保持在可视窗口内
   useEffect(() => {
@@ -127,9 +142,33 @@ export function QuickPalette({
     }
   }
 
+  const searching =
+    query.trim().length >= 2 && (query.trim() !== debouncedQuery || contentSearchQuery.isFetching)
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh] backdrop-blur-[2px]"
+    <dialog
+      ref={dialogRef}
+      aria-label="快速切换与命令"
+      className="mx-auto mt-[12vh] max-w-[92vw] rounded-2xl bg-transparent text-[var(--sm-fg)] backdrop:bg-black/50 backdrop:backdrop-blur-[2px]"
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Tab') {
+          // The list is one keyboard control. Keep input focus while navigating its options.
+          e.preventDefault()
+          inputRef.current?.focus()
+          keyboardNavRef.current = true
+          setActiveIndex((i) =>
+            entries.length ? (i + (e.shiftKey ? -1 : 1) + entries.length) % entries.length : 0
+          )
+        } else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyK') {
+          e.preventDefault()
+          onClose()
+        }
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -139,11 +178,17 @@ export function QuickPalette({
           <Search className="h-4 w-4 shrink-0 text-[var(--sm-muted)]" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-label="搜索终端、命令或会话"
+            aria-expanded="true"
+            aria-controls="palette-list"
+            aria-activedescendant={entries[activeIndex] ? 'palette-' + activeIndex : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return
               if (e.key === 'Escape') {
+                e.preventDefault()
                 e.stopPropagation()
                 onClose()
               } else if (e.key === 'ArrowDown') {
@@ -180,10 +225,19 @@ export function QuickPalette({
                 : '部分文件未完整检索'}
           </p>
         )}
-        <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          role="listbox"
+          id="palette-list"
+          className="flex-1 overflow-y-auto p-1.5"
+        >
           {entries.length === 0 ? (
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">
-              没有匹配的终端、命令或会话
+              {searching
+                ? '正在检索正文…'
+                : contentSearchQuery.isError
+                  ? '正文检索失败，请重试'
+                  : '没有匹配的终端、命令或会话'}
             </div>
           ) : (
             entries.map((entry, idx) => {
@@ -196,6 +250,11 @@ export function QuickPalette({
                   <button
                     key={entry.id}
                     type="button"
+                    role="option"
+                    aria-selected={selected}
+                    id={'palette-' + idx}
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
                     data-palette-idx={idx}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => executeEntry(entry)}
@@ -246,6 +305,11 @@ export function QuickPalette({
                   <button
                     key={entry.id}
                     type="button"
+                    role="option"
+                    aria-selected={selected}
+                    id={'palette-' + idx}
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
                     data-palette-idx={idx}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => executeEntry(entry)}
@@ -271,6 +335,11 @@ export function QuickPalette({
               return (
                 <div
                   key={entry.id}
+                  role="option"
+                  aria-selected={selected}
+                  id={'palette-' + idx}
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
                   data-palette-idx={idx}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => executeEntry(entry)}
@@ -312,6 +381,6 @@ export function QuickPalette({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }

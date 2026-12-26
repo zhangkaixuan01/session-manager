@@ -193,7 +193,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
           !renaming &&
           !searchOpen &&
           target &&
-          !target.closest('button, input, textarea, a, [role="menu"]') &&
+          !target.closest('button, input, textarea, a, details, [role="menu"]') &&
           !e.currentTarget.contains(document.activeElement)
         ) {
           requestAnimationFrame(() => {

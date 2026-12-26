@@ -1,4 +1,4 @@
-import { sessionKey } from '../utils'
+import { sessionKey, providerShortLabel } from '../utils'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { ProviderAvailability, SessionMeta, TerminalPaneModel, AppInfo } from '@shared/types'
@@ -81,13 +81,13 @@ export function useSessionList({
     queryFn: () => api.searchSessionContents(debouncedKeyword, 'sidebar', providerFilter),
     enabled: debouncedKeyword.length >= 2,
     retry: false,
-    staleTime: 20_000,
+    staleTime: 0,
     gcTime: 30_000
   })
 
-  const claudeSessions = useMemo(() => claudeQuery.data ?? [], [claudeQuery.data])
-  const codexSessions = useMemo(() => codexQuery.data ?? [], [codexQuery.data])
-  const geminiSessions = useMemo(() => geminiQuery.data ?? [], [geminiQuery.data])
+  const claudeSessions = useMemo(() => claudeQuery.data?.sessions ?? [], [claudeQuery.data])
+  const codexSessions = useMemo(() => codexQuery.data?.sessions ?? [], [codexQuery.data])
+  const geminiSessions = useMemo(() => geminiQuery.data?.sessions ?? [], [geminiQuery.data])
 
   useEffect(() => {
     if (!previewing) return
@@ -98,7 +98,11 @@ export function useSessionList({
           ? codexQuery
           : geminiQuery
     if (!query.isSuccess || query.isFetching) return
-    const current = query.data.find((s) => sessionKey(s) === sessionKey(previewing))
+    const current =
+      query.data.sessions.find(
+        (s) => s.sourcePath === previewing.sourcePath && sessionKey(s) === sessionKey(previewing)
+      ) ?? query.data.sessions.find((s) => sessionKey(s) === sessionKey(previewing))
+    if (!current && query.data.issues.count) return
     if (current === previewing) return
     setPreviewing(current ?? null)
     if (!current) push('info', '会话已从列表移除')
@@ -217,10 +221,25 @@ export function useSessionList({
     }
   }, [providerFilter, providerAvailability.visible])
 
+  const refreshContents = useCallback(() => {
+    const key = { queryKey: ['session-content-search'] }
+    void queryClient.cancelQueries(key).then(() => queryClient.invalidateQueries(key))
+  }, [queryClient])
+
+  // React Query preserves unchanged lists. Invalidate body hits on actual history edits.
+  const previousLists = useRef([claudeSessions, codexSessions, geminiSessions])
+  useEffect(() => {
+    const next = [claudeSessions, codexSessions, geminiSessions]
+    if (next.some((rows, i) => rows !== previousLists.current[i])) refreshContents()
+    previousLists.current = next
+  }, [claudeSessions, codexSessions, geminiSessions, refreshContents])
+
   const handleRefreshSessions = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['sessions'] })
     void queryClient.invalidateQueries({ queryKey: ['appInfo'] })
-  }, [queryClient])
+    void queryClient.invalidateQueries({ queryKey: ['preview'] })
+    refreshContents()
+  }, [queryClient, refreshContents])
 
   const handleVisibleListChange = useCallback((list: SessionMeta[]) => {
     visibleOrderedRef.current = list
@@ -230,7 +249,9 @@ export function useSessionList({
     (delta: -1 | 1) => {
       if (!previewing) return
       const list = visibleOrderedRef.current
-      const idx = list.findIndex((s) => sessionKey(s) === sessionKey(previewing))
+      const idx = list.findIndex(
+        (s) => s.sourcePath === previewing.sourcePath && sessionKey(s) === sessionKey(previewing)
+      )
       if (idx === -1) return
       const next = list[idx + delta]
       if (next) setPreviewing(next)
@@ -238,17 +259,47 @@ export function useSessionList({
     [previewing]
   )
 
-  const loadingSessions = claudeQuery.isLoading && codexQuery.isLoading && geminiQuery.isLoading
+  const queries = { claude: claudeQuery, codex: codexQuery, gemini: geminiQuery }
+  const selected = (['claude', 'codex', 'gemini'] as const).filter(
+    (id) => providerFilter === 'all' || id === providerFilter
+  )
+  const loadingSessions = selected.some((id) => queries[id].isLoading)
+  const scanNotes = selected.flatMap((id) => {
+    const q = queries[id]
+    const label = providerShortLabel(id)
+    const issues = q.data?.issues
+    if (q.isError)
+      return [
+        {
+          id,
+          label: label + ' 读取失败' + (q.data ? '（显示上次结果）' : ''),
+          detail: String(q.error)
+        }
+      ]
+    if (issues?.count)
+      return [
+        { id, label: label + ' 有 ' + issues.count + ' 处未能读取', detail: issues.first ?? '' }
+      ]
+    return []
+  })
+  const retrySource = (id: keyof typeof queries) => {
+    void queries[id].refetch()
+    refreshContents()
+  }
   const contentMatches =
     debouncedKeyword === keyword.trim() ? contentSearchQuery.data?.hits : undefined
-  const searchingContents = contentSearchQuery.isFetching
-  const searchNote = contentSearchQuery.isError
-    ? '正文检索失败，请重试'
-    : contentSearchQuery.data?.limited
-      ? '正文已匹配 120 条，请缩小范围'
-      : contentSearchQuery.data?.incomplete
-        ? `${contentSearchQuery.data.incomplete} 个文件未完整检索`
-        : undefined
+  const searchingContents =
+    keyword.trim().length >= 2 &&
+    (debouncedKeyword !== keyword.trim() || contentSearchQuery.isFetching)
+  const searchNote = searchingContents
+    ? undefined
+    : contentSearchQuery.isError
+      ? '正文检索失败，请重试'
+      : contentSearchQuery.data?.limited
+        ? '正文已匹配 120 条，请缩小范围'
+        : contentSearchQuery.data?.incomplete
+          ? `${contentSearchQuery.data.incomplete} 处未完整检索`
+          : undefined
   const isFetchingAny = claudeQuery.isFetching || codexQuery.isFetching || geminiQuery.isFetching
   return {
     providerFilter,
@@ -257,6 +308,8 @@ export function useSessionList({
     setKeyword,
     pinnedKeys,
     loadingSessions,
+    scanNotes,
+    retrySource,
     contentMatches,
     searchNote,
     searchingContents,

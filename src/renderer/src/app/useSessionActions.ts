@@ -146,7 +146,9 @@ export function useSessionActions({
     () => ({
       onPreview: (s) => {
         if (Date.now() < suppressClickUntilRef.current) return
-        setPreviewing((curr) => (curr?.sessionId === s.sessionId ? null : s))
+        setPreviewing((curr) =>
+          curr && sessionKey(curr) === sessionKey(s) && curr.sourcePath === s.sourcePath ? null : s
+        )
       },
       onPrefetchPreview: handlePrefetchPreview,
       onOpenTerminal: (s) => handleOpenSessionInTerminal(s),

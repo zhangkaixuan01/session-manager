@@ -1,4 +1,5 @@
-import { sessionKey, isMacPlatform, providerDotClass } from './utils'
+import { ProviderLogo } from './components/ProviderLogo'
+import { sessionKey, isMacPlatform } from './utils'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -7,12 +8,15 @@ import { api } from './api'
 import { applyTheme, loadTheme, saveTheme, type Theme } from './theme'
 import { useTerminalWorkspace } from './terminal/useTerminalWorkspace'
 import { setWindowsPlatform } from './terminal/terminalRuntime'
+import { BindingDialog } from './terminal/BindingDialog'
 import { TerminalStage } from './terminal/TerminalStage'
+import { QuickPalette } from './components/QuickPalette'
 import { SessionDrawer } from './components/SessionDrawer'
 import { ToastStack, useToasts } from './components/Toast'
 import { loadPreviewDrawer, useSessionActions } from './app/useSessionActions'
 import { useDocumentDrawer } from './app/useDocumentDrawer'
 import { useSessionList } from './app/useSessionList'
+import { usePanelLayout } from './app/usePanelLayout'
 import { useGlobalShortcuts } from './app/useGlobalShortcuts'
 import { useWindowLifecycle } from './app/useWindowLifecycle'
 import { useTerminalActions } from './app/useTerminalActions'
@@ -22,9 +26,6 @@ import { useUpdateCheck } from './app/useUpdateCheck'
 const PreviewDrawer = lazy(() => loadPreviewDrawer().then((m) => ({ default: m.PreviewDrawer })))
 const DocDrawer = lazy(() =>
   import('./components/DocDrawer').then((m) => ({ default: m.DocDrawer }))
-)
-const QuickPalette = lazy(() =>
-  import('./components/QuickPalette').then((m) => ({ default: m.QuickPalette }))
 )
 const RenameDialog = lazy(() =>
   import('./components/RenameDialog').then((m) => ({ default: m.RenameDialog }))
@@ -41,8 +42,7 @@ const UpdateDialog = lazy(() =>
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => loadTheme())
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
-
+  const [bindingId, setBindingId] = useState<string | null>(null)
   const [quickOpen, setQuickOpen] = useState(false)
 
   const [previewing, setPreviewing] = useState<SessionMeta | null>(null)
@@ -78,9 +78,9 @@ export default function App() {
     setDocDirtyCount,
     docOpenRequest,
     flushDocRef,
-    handleToggleDocDrawer,
+    handleToggleDocDrawer: toggleDocs,
     handleCloseDocDrawer,
-    handleOpenDocFromTerminal,
+    handleOpenDocFromTerminal: openFile,
     handleInsertDocPathToTerminal
   } = useDocumentDrawer({ previewing, setPreviewing, push, isMac, activePaneId, focusPane })
 
@@ -91,6 +91,8 @@ export default function App() {
     setKeyword,
     pinnedKeys,
     loadingSessions,
+    scanNotes,
+    retrySource,
     contentMatches,
     searchNote,
     searchingContents,
@@ -105,8 +107,17 @@ export default function App() {
     isFetchingAny
   } = useSessionList({ previewing, setPreviewing, push, queryClient, appInfoQuery, workspace })
 
+  const {
+    collapsed,
+    toggleSidebar,
+    handleToggleDocDrawer,
+    handleOpenDocFromTerminal,
+    showDocs,
+    showPreview,
+    stageStyle
+  } = usePanelLayout({ workspace, docDrawerOpen, previewing, toggleDocs, openFile })
   useGlobalShortcuts({
-    setSidebarCollapsed,
+    toggleSidebar,
     setQuickOpen,
     handleToggleDocDrawer,
     isMac,
@@ -132,6 +143,7 @@ export default function App() {
   const {
     handleOpenSessionInTerminal,
     handleConvertAndOpenSplit,
+    handleConversionAction,
     handlePickDirectory,
     handleCreateTerminalFromDrawer,
     handlePickDirAndLaunch,
@@ -189,8 +201,6 @@ export default function App() {
     handleCheckUpdates
   } = useUpdateCheck({ push, appInfoQuery })
 
-  const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
-
   const handleOpenQuickPalette = useCallback(() => setQuickOpen(true), [])
 
   const toggleTheme = useCallback(() => {
@@ -206,17 +216,19 @@ export default function App() {
     <div className="flex h-full overflow-hidden bg-[var(--sm-surface)] text-[var(--sm-fg)]">
       {/* 工作台全高架构：左侧灰阶磨砂检视栏（折叠时化为 40px 窄轨） + 可选无遮罩预览 + 右侧无框一体化终端舞台 */}
       <SessionDrawer
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={handleToggleSidebar}
+        collapsed={collapsed}
+        onToggleCollapse={toggleSidebar}
         allSessions={allSessions}
         counts={counts}
         availability={providerAvailability}
         loading={loadingSessions}
+        scanNotes={scanNotes}
+        retrySource={retrySource}
         refreshing={isFetchingAny}
         onRefresh={handleRefreshSessions}
         isDark={theme === 'dark'}
         onToggleTheme={toggleTheme}
-        docDrawerOpen={docDrawerOpen && previewing === null}
+        docDrawerOpen={showDocs}
         docDirtyCount={docDirtyCount}
         onToggleDocDrawer={handleToggleDocDrawer}
         onOpenQuickPalette={handleOpenQuickPalette}
@@ -226,7 +238,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.8.1'}
+        version={appInfoQuery.data?.version ?? '0.9.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -251,7 +263,7 @@ export default function App() {
       {docDrawerMounted && (
         <Suspense fallback={null}>
           <DocDrawer
-            visible={docDrawerOpen && previewing === null}
+            visible={showDocs}
             activeCwd={
               (workspace.activePaneId && workspace.panes[workspace.activePaneId]?.cwd) ||
               workspace.selectedDir
@@ -268,14 +280,16 @@ export default function App() {
         </Suspense>
       )}
 
-      {previewing !== null && (
+      {showPreview && previewing !== null && (
         <Suspense fallback={null}>
           <PreviewDrawer
             session={previewing}
+            matchedKeyword={contentMatches?.[sessionKey(previewing)] ? keyword.trim() : undefined}
             availability={providerAvailability}
             isOpenInTerminal={workspace.boundSessionIds.has(sessionKey(previewing))}
             modalOpen={
               quickOpen ||
+              !!bindingId ||
               renaming !== null ||
               deleting !== null ||
               exitPrompt !== null ||
@@ -291,7 +305,7 @@ export default function App() {
         </Suspense>
       )}
 
-      <main className="min-h-0 min-w-0 flex-1 bg-[var(--sm-surface)]">
+      <main style={stageStyle} className="min-h-0 flex-1 bg-[var(--sm-surface)]">
         <TerminalStage
           layout={workspace.layout}
           panes={workspace.panes}
@@ -336,11 +350,13 @@ export default function App() {
           onClosePane={workspace.removePaneState}
           onRenamePane={handleRenamePane}
           onConvertCrossEngine={handleConvertPaneCrossEngine}
+          onConversionAction={handleConversionAction}
+          onEditBinding={setBindingId}
           onSessionAutoDetected={handleSessionAutoDetected}
           onSpawnMeta={handleSpawnMeta}
           onStatusChange={workspace.reportPaneStatus}
           onOpenQuickPalette={handleOpenQuickPalette}
-          onToggleSidebar={handleToggleSidebar}
+          onToggleSidebar={toggleSidebar}
           onOpenDocPath={handleOpenDocFromTerminal}
           onToast={push}
         />
@@ -358,43 +374,43 @@ export default function App() {
           }}
           className="pointer-events-none fixed z-50 flex max-w-64 items-center gap-2 rounded-lg border border-sky-400/50 bg-[#12161f]/95 px-3 py-1.5 text-xs text-zinc-100 shadow-2xl"
         >
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${providerDotClass(
-              sessionDrag.session.providerId
-            )}`}
-          />
+          <span className="dark">
+            <ProviderLogo provider={sessionDrag.session.providerId} />
+          </span>
           <span className="truncate font-medium">
             {sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 10)}
           </span>
         </div>
       )}
 
-      {/* 全局快速面板与模态框（全部按需懒加载拆包，首屏零脚本负担） */}
-      <Suspense fallback={null}>
-        {quickOpen && (
-          <QuickPalette
-            open={quickOpen}
-            sessions={allSessions}
-            openPanes={openPaneList}
-            activePaneId={workspace.activePaneId}
-            boundSessionIds={workspace.boundSessionIds}
-            availability={providerAvailability}
-            isDark={theme === 'dark'}
-            isMac={isMac}
-            docDrawerOpen={docDrawerOpen && previewing === null}
-            onClose={() => setQuickOpen(false)}
-            onFocusPane={handleJumpToOpenPane}
-            onLaunchTerminal={handleCreateTerminalFromDrawer}
-            onPickDirectory={handlePickDirAndLaunch}
-            onEqualize={workspace.equalizeAllPanes}
-            onReopenClosedPane={handleReopenClosedPane}
-            onGroupByProject={workspace.groupPanesByProject}
-            onToggleDocDrawer={handleToggleDocDrawer}
-            onToggleTheme={toggleTheme}
-            onOpenSession={(s) => handleOpenSessionInTerminal(s)}
-          />
-        )}
+      {quickOpen && (
+        <QuickPalette
+          open={quickOpen}
+          sessions={allSessions}
+          openPanes={openPaneList}
+          activePaneId={workspace.activePaneId}
+          boundSessionIds={workspace.boundSessionIds}
+          availability={providerAvailability}
+          isDark={theme === 'dark'}
+          isMac={isMac}
+          docDrawerOpen={showDocs}
+          onClose={() => setQuickOpen(false)}
+          onFocusPane={handleJumpToOpenPane}
+          onLaunchTerminal={handleCreateTerminalFromDrawer}
+          onPickDirectory={handlePickDirAndLaunch}
+          onEqualize={workspace.equalizeAllPanes}
+          onReopenClosedPane={handleReopenClosedPane}
+          onGroupByProject={workspace.groupPanesByProject}
+          onToggleDocDrawer={handleToggleDocDrawer}
+          onToggleTheme={toggleTheme}
+          onToggleNotifications={handleToggleDesktopNotify}
+          notifications={desktopNotifyEnabled}
+          onCheckUpdates={handleCheckUpdates}
+          onOpenSession={(s) => handleOpenSessionInTerminal(s)}
+        />
+      )}
 
+      <Suspense fallback={null}>
         {renaming !== null && (
           <RenameDialog
             session={renaming}
@@ -467,6 +483,17 @@ export default function App() {
         )}
       </Suspense>
 
+      {bindingId && workspace.panes[bindingId] && (
+        <BindingDialog
+          pane={workspace.panes[bindingId]}
+          workspace={workspace}
+          sessions={allSessions}
+          onClose={() => {
+            setBindingId(null)
+            focusPane(bindingId, true)
+          }}
+        />
+      )}
       <ToastStack toasts={toasts} dismiss={dismiss} />
     </div>
   )

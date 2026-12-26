@@ -21,7 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -68,11 +68,77 @@ fn looks_binary(buf: &[u8]) -> bool {
 }
 
 fn detect_line_ending(text: &str) -> &'static str {
-    if text.contains("\r\n") {
-        "crlf"
-    } else {
-        "lf"
+    let mut crlf = false;
+    let mut lf = false;
+    for line in text.split_inclusive('\n') {
+        if line.ends_with("\r\n") {
+            crlf = true;
+        } else if line.ends_with('\n') {
+            lf = true;
+        }
     }
+    match (crlf, lf) {
+        (true, true) => "mixed",
+        (true, false) => "crlf",
+        _ => "lf",
+    }
+}
+
+// Keep the original line endings on both sides of an insertion/deletion.
+// In the edited region reuse available separators, defaulting new ones to LF.
+fn restore_mixed(original: &str, edited: &str) -> String {
+    let mut endings: Vec<bool> = original
+        .split_inclusive('\n')
+        .filter(|s| s.ends_with('\n'))
+        .map(|s| s.ends_with("\r\n"))
+        .collect();
+    let count = edited.bytes().filter(|&b| b == b'\n').count();
+    if count != endings.len() {
+        let suffix = original
+            .split('\n')
+            .rev()
+            .zip(edited.split('\n').rev())
+            .take_while(|(a, b)| a.trim_end_matches('\r') == *b)
+            .count()
+            .saturating_sub(1)
+            .min(count)
+            .min(endings.len());
+        let rest = endings.split_off(endings.len() - suffix);
+        endings.resize(count - suffix, false);
+        endings.extend(rest);
+    }
+    let mut result = String::with_capacity(edited.len());
+    let mut segments = edited.split('\n');
+    result.push_str(segments.next().unwrap_or_default());
+    for (crlf, segment) in endings.into_iter().zip(segments) {
+        result.push_str(if crlf { "\r\n" } else { "\n" });
+        result.push_str(segment);
+    }
+    result
+}
+
+fn encode_doc(
+    content: &str,
+    ending: Option<&str>,
+    bom: Option<bool>,
+    original: Option<&[u8]>,
+) -> String {
+    let normalized = content.replace("\r\n", "\n");
+    let mut body = match ending {
+        Some("mixed") => restore_mixed(
+            original
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .unwrap_or_default(),
+            &normalized,
+        ),
+        Some("crlf") => normalized.replace('\n', "\r\n"),
+        None if cfg!(windows) => normalized.replace('\n', "\r\n"),
+        _ => normalized,
+    };
+    if bom == Some(true) && !body.starts_with('\u{feff}') {
+        body.insert(0, '\u{feff}');
+    }
+    body
 }
 
 fn trim_incomplete_utf8_tail(mut bytes: Vec<u8>) -> Vec<u8> {
@@ -152,7 +218,7 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
     let without_bom = decoded.strip_prefix('\u{feff}').unwrap_or(&decoded);
     let line_ending = detect_line_ending(without_bom).to_string();
     // 浏览器 textarea 内部统一使用 `\n`，读取时归一为 `\n`，写回时按 `line_ending` 与 `has_bom` 还原
-    let normalized = if line_ending == "crlf" {
+    let normalized = if line_ending != "lf" {
         without_bom.replace("\r\n", "\n")
     } else {
         without_bom.to_owned()
@@ -219,26 +285,6 @@ pub fn write_doc(
         }
     }
 
-    let lf_normalized = content.replace("\r\n", "\n");
-    let use_crlf = match line_ending {
-        Some("crlf") => true,
-        Some("lf") => false,
-        _ => cfg!(windows),
-    };
-    let body = if use_crlf {
-        lf_normalized.replace('\n', "\r\n")
-    } else {
-        lf_normalized
-    };
-    let with_bom = if has_bom == Some(true) && !body.starts_with('\u{feff}') {
-        let mut s = String::with_capacity(3 + body.len());
-        s.push('\u{feff}');
-        s.push_str(&body);
-        s
-    } else {
-        body
-    };
-
     // 无基线只允许新建。不要用时间戳判断同一毫秒内的外部修改。
     let original = if let Some(expected) = expected_version {
         let meta = fs::metadata(&path).map_err(|e| format!("无法核对原文件，请另存为：{e}"))?;
@@ -265,8 +311,27 @@ pub fn write_doc(
     } else {
         None
     };
-    checked_write(&path, with_bom.as_bytes(), original.as_deref())?;
-    let meta = fs::metadata(&path).map_err(|e| format!("读取保存后状态失败：{e}"))?;
+    let with_bom = encode_doc(content, line_ending, has_bom, original.as_deref());
+    if with_bom.len() as u64 > MAX_EDITABLE_BYTES {
+        return Err("编码后超过 2 MiB，未写入文件。请缩小内容或导出完整副本".into());
+    }
+    persist_doc(&path, &with_bom, original.as_deref())
+}
+
+/// Explicit export can exceed the editor limit, but can never replace an existing file.
+pub fn export_doc_copy(
+    raw_path: &str,
+    content: &str,
+    line_ending: Option<&str>,
+    has_bom: Option<bool>,
+) -> Result<DocFileStat> {
+    let body = encode_doc(content, line_ending, has_bom, None);
+    persist_doc(Path::new(raw_path), &body, None)
+}
+
+fn persist_doc(path: &Path, with_bom: &str, original: Option<&[u8]>) -> Result<DocFileStat> {
+    checked_write(path, with_bom.as_bytes(), original)?;
+    let meta = fs::metadata(path).map_err(|e| format!("读取保存后状态失败：{e}"))?;
     Ok(DocFileStat {
         exists: true,
         mtime_ms: mtime_millis(&meta),

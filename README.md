@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前正式版 **v0.8.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v0.9.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.8.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/session-manager-0.8.1-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.8.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/session-manager-portable-0.8.1.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.8.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/Session.Manager_0.8.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-0.9.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/session-manager-0.9.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-0.9.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/session-manager-portable-0.9.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_0.9.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/Session.Manager_0.9.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.8.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -57,10 +57,19 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 4. **任务命名与分屏拖拽重排**：点击任意终端窗格顶部的标题（或按 `F2`）即可随时为该窗格任务命名，窄分屏下操作按钮会自动收纳进 `···` 菜单以完整保留任务标题；开启多个分屏时，**按住任意窗格顶栏拖动**至另一窗格中心可原地互换位置，拖至另一窗格上/下/左/右边缘可重新停靠拆分，终端进程与输出全程不断连。
 5. **离线文档与每日待办**：点击左侧栏顶部的文档图标（或按 `Ctrl + Shift + B` / `⌘⇧B`）展开上下分屏面板；上半区可双击空白处新建 `untitled` 文件（按 `Ctrl + S` 选择保存位置）、拖拽文件标签换位，或在右侧终端按住 `Ctrl` / `⌘` 点击输出的文件路径直接打开；下半区可随时回车添加今日待办、右侧圆圈点击完成、按住上下拖动调整顺序、双击修改内容，昨日未完成项会自动顺延至今日，右键还可直接将待办发往右侧焦点终端。
 
+### 工作区与会话关联
+
+- 小窗口打开文档时会临时收起会话栏。分屏过窄或过矮时，使用顶部的窗格按钮切换，放大窗口即可恢复原布局。最大化当前终端时也会暂时收起两侧面板。
+- 打开窗格的「··· → 管理会话关联」查看 ID。自动识别有误时，核对 CLI 中实际运行的会话 ID，选择正确记录并确认，也可解除关联并暂停本次识别。此操作只更新本地关联和下次续接目标，当前进程继续运行。处于其他活动窗格的记录无法重复关联。
+- 布局无法解析或版本不兼容时，应用会暂停终端启动和布局写入。可选择上一次有效备份（若有）或从空布局开始。继续前会在本机保留损坏快照。旧版本的有效布局可直接使用。
+- 首次使用没有会话时，侧栏会显示各引擎的检测结果。扫描失败时可展开查看首条错误，按引擎重试。卸载 CLI 后仍可预览、导出保留的历史。
+
 ### 常用快捷键
 
 | 功能 | Windows | macOS |
 |---|---|---|
+| 会话栏逐行移动 / 首尾定位 | `↑` `↓` / `Home` `End` | `↑` `↓` / `Home` `End` |
+| 会话行预览 / 续接 | 空格 / 回车 | 空格 / 回车 |
 | 全局快速跳转 / 新建面板 | `Ctrl + K` | `⌘ + K` |
 | 折叠 / 展开左侧会话栏 | `Ctrl + B` | `⌘ + B` |
 | 展开 / 收起左侧文档与待办栏 | `Ctrl + Shift + B` | `⌘ + Shift + B` |
@@ -80,6 +89,9 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 文档与待办恢复
 
+- 可编辑文档以保存后的 UTF-8 字节数为准，包含 BOM 和换行，最大 2 MiB。超限时保留草稿和原文件，可缩小内容后重试或选择「导出完整副本」。副本只写入新文件，原标签仍保留为未保存。大于 2 MiB 的文件只能预览开头，大于 8 MiB 的文件请使用外部编辑器。
+- 混用 LF 与 CRLF 的文档原地保存时尽量保留各行换行符。插入、删除或重排行时部分行尾可能变化，混合换行文档另存到新文件时使用 LF。
+- 关窗和升级前会提交正在编辑的待办文字。尚未按回车的新待办只保留输入草稿，重新打开后可继续编辑。
 - 首次使用 v0.8.0 或更高版本打开文档栏时，应用会读取旧版缓存，等磁盘快照写入成功后再移除旧缓存。旧版草稿没有原文件版本信息，如果草稿与磁盘内容不同，会提示处理冲突。可以先右键标签选择「另存为…」保留两份内容。
 - 原文件读取失败时，普通保存不会改写原路径。文件确实丢失且有可用内容时，可以选择「重新创建」。外部程序修改文件后，可放弃草稿并重载、另存为或明确确认覆盖。
 - 关窗或一键升级前会等待草稿和待办写完。如果保存失败，请取消退出，检查磁盘空间和写入权限后重试。强制结束进程仍可能丢失最后的输入。
@@ -87,6 +99,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 检索、导出与清理
 
+- 点击刷新会同时重新检查列表、当前搜索和预览。正文命中会显示片段，打开预览时定位到最近的命中消息。若命中超出预览范围，可导出完整对话后查找。
 - 正文搜索从两个字符开始，按所选引擎检索，最多显示 120 条正文命中。全部引擎交替取最近更新的会话。搜索和导出使用与预览相同的可见消息规则，Claude 取当前分支。
 - 预览最多显示 500 条、1 MiB。JSONL 单条记录上限为 8 MiB，单个会话读取上限为解压后 64 MiB。损坏或超限会有提示。完整 Markdown 导出包含可见对话文本与图片占位符，遇到无法完整读取的记录时停止。导出请选择新文件名。
 - 当会话在应用内打开或被识别为运行中时，会阻止清理。外部 CLI 没有提供会话 ID 时可能需要再次确认。请核对所有关联路径后再移入回收站。
@@ -96,7 +109,9 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Claude / Codex / Gemini 打开**（自动列出本机已安装的目标引擎），应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude`、`⟲自Codex` 或 `⟲自Gemini` 标记），并直接在右侧新建分屏终端启动接力，原会话保持不变。
 
-转换用于延续文本对话和工具历史，存在以下限制：
+新窗格顶部会显示副本和终端进程的状态。展开摘要可查看目标 ID 和转换提示。请在目标 CLI 中核对接力内容。启动失败可重新启动，若已退回 Shell，可在摘要中选择「续接已有副本」。
+
+转换会保留可迁移的文本对话与工具历史，具体限制如下。
 
 - `thinking` / `reasoning` / `thought` 不迁移，图片和其他非文本内容可能无法保留。
 - 工具调用作为历史记录保留，不会重新执行；缺失或无法匹配的结果会补齐占位说明并提示。
@@ -120,6 +135,8 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 | Claude Code | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` 环境变量 |
 | Codex | `~/.codex/sessions`、`~/.codex/archived_sessions` | `CODEX_HOME` 环境变量 |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats` | `GEMINI_CLI_HOME` 环境变量 |
+
+WebView 本地存储会保留终端布局、上一份有效布局、恢复时保留的损坏布局、尚未提交的新待办文字和未关闭的转换摘要。这些记录可能包含目录、标题、会话 ID 和提示文字。清理 WebView 存储前请先提交待办并保存所需信息。
 
 文档草稿和工作区保存在 `doc-workspace-v2.json`，待办保存在 `todos.json`，上一份有效待办备份为 `todos.json.bak`。这些文件包含本地明文内容。macOS 默认目录为 `~/Library/Application Support/com.las.session-manager.tauri/`，Windows 为 `%LOCALAPPDATA%\com.las.session-manager.tauri`。
 

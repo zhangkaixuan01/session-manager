@@ -31,6 +31,8 @@ export interface SessionDrawerProps {
   counts: { all: number; claude: number; codex: number; gemini: number }
   availability: ProviderAvailability
   loading: boolean
+  scanNotes: { id: ProviderId; label: string; detail: string }[]
+  retrySource: (id: ProviderId) => void
   refreshing: boolean
   onRefresh: () => void
   isDark: boolean

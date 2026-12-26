@@ -323,7 +323,7 @@ export function useTerminalSession({
       if (activity.disposed || activity.phase !== 'running' || detecting) return
       if (typeof document !== 'undefined' && document.hidden) return
       const curr = latestRef.current.pane
-      if (curr.status === 'exited' || curr.boundSessionId) return
+      if (curr.status === 'exited' || curr.boundSessionId || curr.detectionPaused) return
       if (Date.now() - activity.lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000)
         return
 

@@ -14,12 +14,23 @@ async fn background<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct SessionList {
+    sessions: Vec<Session>,
+    issues: crate::storage::ScanIssues,
+}
+
 #[tauri::command]
 pub(crate) async fn list_sessions(
     state: State<'_, Shared>,
     provider_id: Provider,
-) -> Result<Vec<Session>> {
-    background(&state, move |b| Ok(b.list(provider_id))).await
+) -> Result<SessionList> {
+    background(&state, move |b| {
+        let mut issues = crate::storage::ScanIssues::default();
+        let sessions = b.list_checked(provider_id, &mut issues);
+        Ok(SessionList { sessions, issues })
+    })
+    .await
 }
 
 #[tauri::command]

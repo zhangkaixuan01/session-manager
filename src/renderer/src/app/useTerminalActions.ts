@@ -7,7 +7,7 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
-import { baseName, providerLabel, providerToLaunchKind } from '../utils'
+import { baseName, providerToLaunchKind } from '../utils'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import type { PushToast } from '../components/Toast'
 import type { QueryClient } from '@tanstack/react-query'
@@ -44,6 +44,7 @@ export function useTerminalActions({
     [openSessionInTerminal, push]
   )
 
+  const pendingConversions = useRef(new Set<string>())
   const handleConvertAndOpenSplit = useCallback(
     async (
       source: {
@@ -57,6 +58,12 @@ export function useTerminalActions({
       targetPaneId?: string | null,
       targetProvider?: ProviderId
     ) => {
+      const key = JSON.stringify([source.providerId, source.sourcePath, targetProvider])
+      if (pendingConversions.current.has(key)) {
+        push('info', '正在创建这个副本，请稍候')
+        return
+      }
+      pendingConversions.current.add(key)
       try {
         const res = await api.convertSession({
           providerId: source.providerId,
@@ -69,23 +76,51 @@ export function useTerminalActions({
           push('error', res.error ?? '转换失败')
           return
         }
-        for (const w of res.warnings) push('info', w)
+        setPreviewing((prev) => (prev?.sourcePath === source.sourcePath ? null : prev))
         void queryClient.invalidateQueries({ queryKey: ['sessions'] })
         createPane({
           cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
           launchKind: providerToLaunchKind(res.targetProvider),
           customTitle: res.newTitle ?? null,
+          conversion: {
+            source: source.providerId,
+            target: res.targetProvider,
+            sessionId: res.newSessionId,
+            path: res.newSourcePath ?? null,
+            cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
+            warnings: res.warnings ?? []
+          },
           boundSessionId: res.newSessionId,
           boundProviderId: res.targetProvider,
           boundSourcePath: res.newSourcePath ?? null,
           split: targetPaneId ? { targetPaneId, direction } : undefined
         })
-        push('success', `已转换为 ${providerLabel(res.targetProvider)} 会话并在分屏启动`)
       } catch (err) {
-        push('error', `转换失败：${String(err)}`)
+        push('error', '转换失败：' + String(err))
+      } finally {
+        pendingConversions.current.delete(key)
       }
     },
-    [createPane, queryClient, push]
+    [createPane, queryClient, push, setPreviewing]
+  )
+
+  const handleConversionAction = useCallback(
+    (pane: TerminalPaneModel, action: 'resume' | 'dismiss') => {
+      const info = pane.conversion
+      if (!info) return
+      if (action === 'resume') {
+        createPane({
+          cwd: info.cwd,
+          launchKind: providerToLaunchKind(info.target),
+          boundSessionId: info.sessionId,
+          boundSourcePath: info.path,
+          boundProviderId: info.target,
+          conversion: info
+        })
+      }
+      updatePaneMeta(pane.id, { conversion: undefined })
+    },
+    [createPane, updatePaneMeta]
   )
 
   const handlePickDirectory = useCallback(
@@ -218,6 +253,7 @@ export function useTerminalActions({
   return {
     handleOpenSessionInTerminal,
     handleConvertAndOpenSplit,
+    handleConversionAction,
     handlePickDirectory,
     handleCreateTerminalFromDrawer,
     handlePickDirAndLaunch,

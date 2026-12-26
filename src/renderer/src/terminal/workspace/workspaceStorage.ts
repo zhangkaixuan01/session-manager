@@ -22,10 +22,12 @@ export interface PersistedPaneSnapshot {
   boundSessionId: string | null
   boundProviderId: ProviderId | null
   boundSourcePath: string | null
+  conversion?: TerminalPaneModel['conversion']
   fontSize?: number
 }
 
 export interface PersistedWorkspaceSnapshot {
+  version?: 1
   layout: SplitLayoutNode | null
   panes: PersistedPaneSnapshot[]
   activePaneId: string | null
@@ -58,6 +60,65 @@ export function loadRecentDirs(): string[] {
   return []
 }
 
+export const BACKUP_LAYOUT_KEY = STORAGE_LAYOUT_KEY + '-backup'
+
+function validateTree(node: SplitLayoutNode, ids: Set<string>, splits: Set<string>) {
+  if (node.type === 'leaf' && ids.delete(node.paneId)) return
+  if (
+    node.type !== 'split' ||
+    typeof node.id !== 'string' ||
+    !node.id ||
+    splits.has(node.id) ||
+    !['horizontal', 'vertical'].includes(node.direction) ||
+    !Number.isFinite(node.ratio) ||
+    node.ratio <= 0 ||
+    node.ratio >= 1
+  ) {
+    throw new Error('分屏结构无效')
+  }
+  splits.add(node.id)
+  validateTree(node.first, ids, splits)
+  validateTree(node.second, ids, splits)
+}
+
+export function parseLayout(raw: string): PersistedWorkspaceSnapshot {
+  const parsed = JSON.parse(raw) as PersistedWorkspaceSnapshot
+  if ((parsed.version !== undefined && parsed.version !== 1) || !Array.isArray(parsed.panes))
+    throw new Error('布局格式或版本不受支持')
+  const ids = new Set<string>()
+  for (const pane of parsed.panes) {
+    if (typeof pane?.id !== 'string' || !pane.id || ids.has(pane.id) || pane.id in Object.prototype)
+      throw new Error('窗格标识无效')
+    if (
+      (pane.cwd != null && typeof pane.cwd !== 'string') ||
+      (pane.agentKind != null && pane.agentKind !== 'shell' && !isProviderId(pane.agentKind)) ||
+      (pane.launchKind != null &&
+        !['shell', 'claude', 'codex', 'gemini', 'claude-worktree'].includes(pane.launchKind)) ||
+      ((pane.boundSessionId != null || pane.boundProviderId != null) &&
+        (typeof pane.boundSessionId !== 'string' ||
+          !pane.boundSessionId.trim() ||
+          !isProviderId(pane.boundProviderId)))
+    )
+      throw new Error('窗格启动信息不完整')
+    ids.add(pane.id)
+  }
+  if (parsed.layout !== null) validateTree(parsed.layout, ids, new Set())
+  if (ids.size) throw new Error('布局缺少窗格')
+  return parsed
+}
+
+export function writeLayout(snapshot: PersistedWorkspaceSnapshot) {
+  const next = JSON.stringify(snapshot)
+  const prev = localStorage.getItem(STORAGE_LAYOUT_KEY)
+  if (prev === next) return
+  parseLayout(next)
+  if (prev !== null) {
+    parseLayout(prev)
+    localStorage.setItem(BACKUP_LAYOUT_KEY, prev)
+  }
+  localStorage.setItem(STORAGE_LAYOUT_KEY, next)
+}
+
 export function loadInitialWorkspace(): {
   layout: SplitLayoutNode | null
   panes: Record<string, TerminalPaneModel>
@@ -66,18 +127,8 @@ export function loadInitialWorkspace(): {
 } {
   try {
     const raw = localStorage.getItem(STORAGE_LAYOUT_KEY)
-    if (!raw) {
-      return { layout: null, panes: {}, activePaneId: null, selectedDir: '' }
-    }
-    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSnapshot>
-    if (!parsed.layout || !Array.isArray(parsed.panes) || parsed.panes.length === 0) {
-      return {
-        layout: null,
-        panes: {},
-        activePaneId: null,
-        selectedDir: typeof parsed.selectedDir === 'string' ? parsed.selectedDir : ''
-      }
-    }
+    if (raw === null) return { layout: null, panes: {}, activePaneId: null, selectedDir: '' }
+    const parsed = parseLayout(raw)
     const panes: Record<string, TerminalPaneModel> = {}
     const now = Date.now()
     for (const p of parsed.panes) {
@@ -117,6 +168,17 @@ export function loadInitialWorkspace(): {
         launchKind: restoredLaunchKind,
         customTitle:
           typeof p.customTitle === 'string' && p.customTitle.trim() !== '' ? p.customTitle : null,
+        conversion:
+          isProviderId(p.conversion?.source) &&
+          isProviderId(p.conversion?.target) &&
+          typeof p.conversion?.sessionId === 'string' &&
+          !!p.conversion.sessionId.trim() &&
+          typeof p.conversion.cwd === 'string' &&
+          (typeof p.conversion.path === 'string' || p.conversion.path === null) &&
+          Array.isArray(p.conversion.warnings) &&
+          p.conversion.warnings.every((w) => typeof w === 'string')
+            ? p.conversion
+            : undefined,
         boundSessionId: hasBoundSession ? savedSessionId : null,
         boundProviderId: hasBoundSession ? savedProvider : null,
         boundSourcePath:

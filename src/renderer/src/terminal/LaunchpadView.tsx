@@ -38,7 +38,7 @@ export function LaunchpadView({
                 新建终端会话
               </h1>
               <p className="mt-0.5 text-xs text-[var(--sm-muted)]">
-                选择启动环境，或从左侧会话列表点击恢复、拖入此处分屏
+                选择启动环境，或在左侧单击预览、双击续接、拖入此处分屏
               </p>
             </div>
             <button

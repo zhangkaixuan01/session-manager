@@ -1,14 +1,18 @@
+import { ProviderLogo } from '../ProviderLogo'
+import type { ProviderId } from '@shared/types'
 import type { SessionDrawerProps } from './drawerTypes'
 import { Clock, FolderTree, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import type { DrawerViewMode } from './drawerTypes'
 
 function FilterTab({
+  provider,
   active,
   compact,
   label,
   count,
   onClick
 }: {
+  provider?: ProviderId
   active: boolean
   compact?: boolean
   label: string
@@ -19,16 +23,31 @@ function FilterTab({
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
+      title={label + ' · ' + count}
+      aria-label={label + ' ' + count}
       className={`inline-flex items-center gap-1 rounded py-0.5 transition-colors ${
-        compact ? 'px-1.5' : 'px-2'
+        compact ? 'px-1' : 'px-1.5'
       } ${
         active
           ? 'bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs ring-1 ring-[var(--sm-border)]'
           : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]'
       }`}
     >
-      <span>{label}</span>
-      <span className="font-mono text-[10px] tabular-nums text-[var(--sm-faint)]">{count}</span>
+      {provider && <ProviderLogo provider={provider} size={13} decorative />}
+      <span
+        className={provider ? (compact ? 'hidden @[360px]:inline' : 'hidden @[284px]:inline') : ''}
+      >
+        {label}
+      </span>
+      <span
+        className={
+          'font-mono text-[10px] tabular-nums text-[var(--sm-faint)] ' +
+          (provider && compact && count >= 1000 ? 'hidden @[264px]:inline' : '')
+        }
+      >
+        {count}
+      </span>
     </button>
   )
 }
@@ -61,7 +80,7 @@ export function SessionFilters({
   } = options
 
   return (
-    <div className="space-y-2 border-b border-[var(--sm-border)] px-2.5 pb-2.5">
+    <div className="@container space-y-2 border-b border-[var(--sm-border)] px-2.5 pb-2.5">
       <div className="flex h-[28px] items-center gap-1.5 rounded-md border border-transparent bg-[var(--sm-inset)] px-2 transition-colors focus-within:border-[var(--sm-border-strong)] focus-within:bg-[var(--sm-surface)]">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" strokeWidth={1.75} />
         <input
@@ -82,6 +101,7 @@ export function SessionFilters({
         {keyword !== '' ? (
           <button
             type="button"
+            aria-label="清空搜索"
             onClick={() => onKeywordChange('')}
             className="text-[var(--sm-muted)] hover:text-[var(--sm-fg)]"
           >
@@ -99,6 +119,9 @@ export function SessionFilters({
         )}
       </div>
 
+      {keyword.trim().length === 1 && (
+        <div className="text-[11px] text-[var(--sm-muted)]">再输入一个字即可搜索对话正文</div>
+      )}
       {searchNote && keyword.trim().length >= 2 && (
         <div className="text-[11px] text-[var(--sm-muted)]">{searchNote}</div>
       )}
@@ -115,6 +138,7 @@ export function SessionFilters({
             <FilterTab
               active={providerFilter === 'claude'}
               compact={allThreeProvidersVisible}
+              provider="claude"
               label="Claude"
               count={counts.claude}
               onClick={() => onProviderFilterChange('claude')}
@@ -124,6 +148,7 @@ export function SessionFilters({
             <FilterTab
               active={providerFilter === 'codex'}
               compact={allThreeProvidersVisible}
+              provider="codex"
               label="Codex"
               count={counts.codex}
               onClick={() => onProviderFilterChange('codex')}
@@ -133,6 +158,7 @@ export function SessionFilters({
             <FilterTab
               active={providerFilter === 'gemini'}
               compact={allThreeProvidersVisible}
+              provider="gemini"
               label="Gemini"
               count={counts.gemini}
               onClick={() => onProviderFilterChange('gemini')}

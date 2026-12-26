@@ -40,13 +40,24 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
     if provider == Provider::Gemini {
         return crate::gemini::dialog(path, full);
     }
+    // Determine the active Claude lineage before merging fragments or applying
+    // the preview budget. Only retain links in the first pass, never discarded bodies.
+    let stamp = || {
+        std::fs::metadata(path)
+            .ok()
+            .map(|s| (s.len(), s.modified().ok()))
+    };
+    let initial_stamp = (provider == Provider::Claude).then(stamp);
+    let active = if provider == Provider::Claude {
+        claude_lineage(path)?
+    } else {
+        None
+    };
     let max_messages = if full { usize::MAX } else { 500 };
     let max_bytes = if full { usize::MAX } else { 1024 * 1024 };
     let mut input = storage::Records::open(path, false)?;
     let mut session_id = None;
-    let mut messages: VecDeque<(Option<String>, PreviewMessage)> = VecDeque::new();
-    let mut uuid_to_parent: HashMap<String, Option<String>> = HashMap::new();
-    let mut tip_uuid: Option<String> = None;
+    let mut messages: VecDeque<PreviewMessage> = VecDeque::new();
     let mut total_bytes = 0usize;
     let mut truncated = false;
     let mut previous_id = String::new();
@@ -63,15 +74,11 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
             }
             .map(str::to_owned);
         }
-        let mut rec_uuid: Option<String> = None;
         let (p, role) = if provider == Provider::Claude {
-            if let Some(u) = v["uuid"].as_str().filter(|s| !s.is_empty()) {
-                let parent = v["parentUuid"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                uuid_to_parent.insert(u.to_owned(), parent);
-                rec_uuid = Some(u.to_owned());
+            if let (Some(branch), Some(id)) = (&active, v["uuid"].as_str()) {
+                if !id.is_empty() && !branch.contains(id) {
+                    continue;
+                }
             }
             let kind = v["type"].as_str().unwrap_or_default();
             if (kind != "user" && kind != "assistant")
@@ -79,9 +86,6 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
                 || v["isSidechain"] == true
             {
                 continue;
-            }
-            if let Some(ref u) = rec_uuid {
-                tip_uuid = Some(u.clone());
             }
             (&v["message"], kind)
         } else {
@@ -122,12 +126,9 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
             && role == "assistant"
             && !id.is_empty()
             && previous_id == id
-            && messages.back().is_some_and(|(_, m)| m.role == role)
+            && messages.back().is_some_and(|m| m.role == role)
         {
-            let (last_u, m) = messages.back_mut().expect("checked back exists");
-            if rec_uuid.is_some() {
-                *last_u = rec_uuid;
-            }
+            let m = messages.back_mut().expect("checked back exists");
             let before = m.text.len();
             if body.starts_with(&m.text) {
                 m.text = body;
@@ -142,48 +143,64 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
             total_bytes = total_bytes + m.text.len() - before;
         } else {
             total_bytes += body.len();
-            messages.push_back((
-                rec_uuid,
-                PreviewMessage {
-                    role: role.into(),
-                    ts: storage::timestamp(&v["timestamp"]),
-                    text: body,
-                },
-            ));
+            messages.push_back(PreviewMessage {
+                role: role.into(),
+                ts: storage::timestamp(&v["timestamp"]),
+                text: body,
+            });
         }
         previous_id = id.into();
 
         while messages.len() > max_messages || (total_bytes > max_bytes && messages.len() > 1) {
-            if let Some((_, removed)) = messages.pop_front() {
+            if let Some(removed) = messages.pop_front() {
                 total_bytes = total_bytes.saturating_sub(removed.text.len());
                 truncated = true;
             }
         }
     }
 
-    let final_messages: Vec<PreviewMessage> =
-        if provider == Provider::Claude && tip_uuid.is_some() && !uuid_to_parent.is_empty() {
-            let mut active = HashSet::new();
-            let mut curr = tip_uuid.as_deref();
-            while let Some(u) = curr {
-                if !active.insert(u) {
-                    break;
-                }
-                curr = uuid_to_parent.get(u).and_then(Option::as_deref);
-            }
-            messages
-                .into_iter()
-                .filter(|(u, _)| u.as_deref().is_none_or(|id| active.contains(id)))
-                .map(|(_, m)| m)
-                .collect()
-        } else {
-            messages.into_iter().map(|(_, m)| m).collect()
-        };
-
+    let warning = if initial_stamp.is_some_and(|before| before != stamp()) {
+        Some("会话正在写入，当前内容可能不完整，请刷新后重试".to_string())
+    } else {
+        input.warning()
+    };
     Ok(Preview {
-        messages: final_messages,
+        messages: messages.into(),
         session_id,
-        warning: input.warning(),
+        warning,
         truncated,
     })
+}
+
+fn claude_lineage(path: &Path) -> Result<Option<HashSet<String>>> {
+    let mut records = storage::Records::open(path, false)?;
+    let mut parents = HashMap::new();
+    let mut tip = None;
+    while let Some(v) = records.next_record()? {
+        let Some(id) = v["uuid"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let parent = v["parentUuid"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        parents.insert(id.to_owned(), parent);
+        if matches!(v["type"].as_str(), Some("assistant" | "user"))
+            && v["isMeta"] != true
+            && v["isSidechain"] != true
+        {
+            tip = Some(id.to_owned());
+        }
+    }
+    if tip.is_none() {
+        return Ok(None);
+    }
+    let mut active = HashSet::new();
+    while let Some(id) = tip {
+        tip = parents.remove(&id).flatten();
+        if !active.insert(id) {
+            break;
+        }
+    }
+    Ok(Some(active))
 }

@@ -1,164 +1,6 @@
-import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
-import path from 'node:path'
-import { before, after, test as runTest } from 'node:test'
-const root = path.resolve('dist/web')
-let browser
-before(async () => {
-  browser = await chromium.launch({
-    channel: process.env.CI ? undefined : 'chrome',
-    args: ['--disable-webgl']
-  })
-})
-after(async () => browser?.close())
-function test(name, run) {
-  runTest(name, async (t) => {
-    const { page, errors } = await setup(browser, name)
-    t.after(() => page.close())
-    await run(page)
-    assert.deepEqual(errors, [])
-  })
-}
-async function setup(browser, scenario) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 880 } })
-  page.setDefaultTimeout(10000)
-  const errors = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  await page.route('**/*', (r) => {
-    const url = new URL(r.request().url())
-    if (url.host !== 'sm.test') return r.abort()
-    return r.fulfill({
-      path: path.join(root, url.pathname === '/' ? 'index.html' : url.pathname)
-    })
-  })
-  await page.addInitScript((s) => {
-    const state = {
-      reads: 0,
-      writes: [],
-      todos: [],
-      starts: 0,
-      inputs: [],
-      detection: [],
-      channels: {},
-      version: 1,
-      previewReads: 0,
-      renames: []
-    }
-    window.state = state
-    if (s.startsWith('term')) {
-      const two = s === 'term-collision' || s === 'term-split'
-      const pane = (id) => ({
-        id,
-        cwd: '/demo',
-        launchKind: 'codex',
-        agentKind: 'codex',
-        customTitle: 'pane ' + id,
-        ...(two || s === 'term-controls'
-          ? {}
-          : {
-              boundProviderId: 'codex',
-              boundSessionId: 'abcd',
-              boundSourcePath: '/demo/a.jsonl'
-            })
-      })
-      const leaf = (paneId) => ({ type: 'leaf', paneId })
-      const layout = two
-        ? {
-            type: 'split',
-            id: 'split',
-            direction: s === 'term-split' ? 'vertical' : 'horizontal',
-            ratio: s === 'term-split' ? 0.65 : 0.5,
-            first: leaf('a'),
-            second: leaf('b')
-          }
-        : leaf('a')
-      localStorage.setItem(
-        'sm-terminal-workspace-v1',
-        JSON.stringify({
-          panes: two ? [pane('a'), pane('b')] : [pane('a')],
-          layout,
-          activePaneId: 'a',
-          selectedDir: '/demo'
-        })
-      )
-    }
-    let n = 0
-    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
-    window.__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-      transformCallback: () => ++n,
-      unregisterCallback: () => {},
-      invoke: async (cmd, a) => {
-        if (cmd === 'notify_desktop') {
-          state.notice = a.args
-          return
-        }
-        if (cmd === 'app_info')
-          return {
-            version: '0.8.1',
-            os: 'macos',
-            homeDir: '/demo',
-            installedProviders: { claude: true, codex: true, gemini: true }
-          }
-        if (cmd === 'list_sessions')
-          return s === 'preview' && a.providerId === 'codex'
-            ? [
-                {
-                  providerId: 'codex',
-                  sessionId: 'abcd',
-                  title: 'title-v' + state.version,
-                  projectDir: '/demo',
-                  createdAt: 1,
-                  lastActiveAt: state.version,
-                  sourcePath: '/demo/a.jsonl',
-                  archived: false,
-                  running: false
-                }
-              ]
-            : []
-        if (cmd === 'preview_session') {
-          state.previewReads++
-          return {
-            messages: [{ role: 'assistant', text: 'text-v' + state.version }],
-            truncated: false
-          }
-        }
-        if (cmd === 'pty_spawn') {
-          state.starts++
-          if (s === 'term-fail' && state.starts === 1) throw Error('spawn failed')
-          state.channels[a.args.paneId] = a.onEvent
-          return { effectiveCwd: a.args.cwd, shellLabel: 'zsh', cwdFallback: false }
-        }
-        if (cmd === 'pty_write') {
-          state.inputs.push(a.data)
-          return
-        }
-        if (cmd === 'pty_inspect') {
-          if (s === 'term-close') throw Error('inspection failed')
-          return { alive: true, hasRunningChildren: s === 'term-cwd', childNames: [] }
-        }
-        if (cmd === 'pty_detect_session' && s === 'term-collision') {
-          state.detection.push(a.claimedIds)
-          await new Promise((r) => setTimeout(r, 600))
-          return {
-            sessionId: 'same-id',
-            providerId: 'codex',
-            sourcePath: '/demo/same.jsonl',
-            title: 'same'
-          }
-        }
-        if (cmd === 'rename_session') {
-          state.renames.push(a.args)
-          throw Error('rename failed')
-        }
-        if (cmd === 'check_updates') return { hasUpdate: false }
-        return null
-      }
-    }
-  }, scenario)
-  await page.goto('https://sm.test/')
-  return { page, errors }
-}
+import { test } from './terminal-fixture.mjs'
+
 const wait = (p) => p.waitForTimeout(470)
 const savedPanes = (p) =>
   p.evaluate(() => JSON.parse(localStorage.getItem('sm-terminal-workspace-v1')).panes)
@@ -286,4 +128,189 @@ test('term-controls', async (p) => {
   await p.waitForFunction(() => state.inputs.includes('\r'))
   assert.equal(await p.evaluate(() => state.starts), 1)
   assert.deepEqual(await p.evaluate(() => state.renames), [])
+})
+
+for (const name of ['term-palette', 'term-palette-win']) {
+  test(name, async (p) => {
+    await p.waitForFunction(() => state.starts === 2)
+    const term = pane(p).locator('.xterm-helper-textarea')
+    const shortcut = name.endsWith('-win') ? 'Control+k' : 'Meta+k'
+    await term.press(shortcut)
+    const box = p.getByRole('combobox')
+    await box.waitFor()
+    await p.keyboard.press('Shift+Tab')
+    await p.keyboard.type('demo')
+    assert.equal(await box.inputValue(), 'demo')
+    await p.keyboard.press('Escape')
+    await p.waitForFunction(
+      () => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === 'a'
+    )
+    assert.ok(await term.evaluate((el) => el === document.activeElement))
+    assert.deepEqual(await p.evaluate(() => state.inputs), [])
+    await term.press(shortcut)
+    await box.fill('pane b')
+    await box.press('Enter')
+    await p.waitForFunction(
+      () => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === 'b'
+    )
+  })
+}
+for (const name of ['term-restore', 'term-restore-version']) {
+  test(name, async (p) => {
+    const restore = p.getByText(/恢复上次有效布局/)
+    await restore.waitFor()
+    await wait(p)
+    assert.ok(
+      await p.evaluate(
+        () =>
+          state.ready &&
+          !state.starts &&
+          localStorage.getItem('sm-terminal-workspace-v1') === state.damaged
+      )
+    )
+    if (name === 'term-restore') {
+      await restore.click()
+      await p.waitForFunction(() => state.starts === 1)
+      assert.equal((await savedPanes(p))[0].boundSessionId, 'abcd')
+    } else {
+      await p.getByText('从空布局开始').click()
+      await wait(p)
+      assert.equal(await p.evaluate(() => state.starts), 0)
+      assert.deepEqual(await savedPanes(p), [])
+    }
+    assert.ok(
+      await p.evaluate(() =>
+        Object.keys(localStorage).some(
+          (k) => k.includes('-damaged-') && localStorage.getItem(k) === state.damaged
+        )
+      )
+    )
+  })
+}
+test('term-compact', async (p) => {
+  await p.waitForFunction(() => state.starts === 2)
+  await p
+    .getByTitle(/文档与待办/)
+    .first()
+    .click()
+  await p.getByPlaceholder('添加今日待办…').waitFor()
+  const term = pane(p).locator('.xterm-helper-textarea')
+  await term.press('Meta+Shift+Enter')
+  await p.getByPlaceholder('添加今日待办…').waitFor({ state: 'hidden' })
+  await term.press('Meta+Shift+Enter')
+  await p.getByPlaceholder('添加今日待办…').waitFor()
+  await p.setViewportSize({ width: 900, height: 560 })
+  const switcher = p.getByRole('group', { name: '窄屏窗格切换' })
+  await switcher.getByText('pane b').click()
+  await pane(p).waitFor({ state: 'hidden' })
+  assert.ok((await p.locator('[data-pane-card-id=b]').boundingBox()).width >= 310)
+  await p.setViewportSize({ width: 1560, height: 860 })
+  await switcher.waitFor({ state: 'hidden' })
+  await pane(p).waitFor()
+  assert.equal(await p.evaluate(() => state.starts), 2)
+  assert.equal(await p.evaluate(() => localStorage.getItem('sm-drawer-width-v1')), '450')
+})
+test('term-binding', async (p) => {
+  await p.waitForFunction(() => !!state.channels.a)
+  const open = async () => {
+    await pane(p).getByTitle('更多终端与会话操作').click()
+    await p.getByText('管理会话关联', { exact: true }).click()
+  }
+  await open()
+  await p.getByText('解除关联并暂停识别').click()
+  await wait(p)
+  assert.equal((await savedPanes(p))[0].boundSessionId, null)
+  await open()
+  await p
+    .getByRole('dialog')
+    .getByText(/Codex · codex-0/)
+    .click()
+  await p.getByText('确认关联').click()
+  await wait(p)
+  assert.equal((await savedPanes(p))[0].boundSourcePath, '/demo/codex0')
+  assert.deepEqual(await p.evaluate(() => [state.starts, state.inputs, state.renames]), [1, [], []])
+})
+test('pair', async (p) => {
+  for (const id of ['claude', 'codex']) {
+    await p.getByText(id + '-0', { exact: true }).click()
+    await p.getByText(id + ' preview').waitFor()
+  }
+})
+test('convert', async (p) => {
+  await p.getByText('codex-0', { exact: true }).click()
+  await p.getByTitle('转换为 Claude 会话并分屏打开').click()
+  await p.getByText(/副本已创建 · 终端已停止/).click()
+  await p.getByText('已跳过图像', { exact: true }).waitFor()
+  await p.getByText('重新启动 (Enter)').click()
+  await p.getByText(/副本已创建 · 终端已启动/).waitFor()
+  assert.deepEqual(await p.evaluate(() => [state.conversions, state.resume]), [
+    1,
+    ['copy-id', 'copy-id']
+  ])
+  // A CLI can quit back to its parent shell even though PTY spawn succeeded.
+  await p.evaluate(() =>
+    Object.values(state.channels)[0].onmessage({ type: 'output', text: '\x1b]7;file:///demo\x07' })
+  )
+  await p.getByText(/已解除关联，可续接/).waitFor()
+  const resume = p.getByText('续接已有副本')
+  if (!(await resume.isVisible())) await p.getByText(/已解除关联，可续接/).click()
+  await resume.click()
+  await p.waitForFunction(() => state.starts === 3)
+  assert.deepEqual(await p.evaluate(() => [state.conversions, state.resume[2]]), [1, 'copy-id'])
+})
+test('virtual', async (p) => {
+  await p.getByText('codex-0', { exact: true }).waitFor()
+  const rows = p.locator('.sm-session-list [data-item]')
+  assert.ok((await rows.count()) < 60)
+  await p.mouse.move(1250, 330)
+  await rows.first().focus()
+  await p.keyboard.press('ArrowDown')
+  await p.keyboard.press('Tab')
+  await wait(p)
+  assert.ok(
+    await p.evaluate(() => {
+      let el = document.activeElement
+      if (el.tagName !== 'BUTTON') return false
+      for (; el; el = el.parentElement) if (getComputedStyle(el).opacity === '0') return false
+      return true
+    })
+  )
+  await p.keyboard.press('End')
+  await p.getByText('codex-4999', { exact: true }).waitFor()
+  await p.keyboard.press('Space')
+  await p.getByText('text-v1').waitFor()
+  await p.keyboard.press('Home')
+  await p.keyboard.press('ArrowDown')
+  await p.getByText('codex-0', { exact: true }).first().waitFor()
+  assert.ok((await rows.count()) < 60)
+})
+test('search', async (p) => {
+  await p.getByPlaceholder('搜索标题、对话内容或目录…').fill('库存调整')
+  await p.getByText('没有匹配的会话').waitFor()
+  await p.evaluate(() => (state.hit = true))
+  await p.getByTitle('刷新会话列表').click()
+  await p.getByText('codex-0', { exact: true }).click()
+  await p.locator('mark').getByText('库存调整').waitFor()
+  await p.waitForFunction(
+    () => document.querySelector('[data-preview-hit]')?.getBoundingClientRect().top > 0
+  )
+  assert.ok(await p.evaluate(() => state.searches >= 2))
+})
+test('scan', async (p) => {
+  await p.getByText('Codex 读取失败').waitFor()
+  assert.equal(await p.getByText('暂无历史会话记录').count(), 0)
+  await p.evaluate(() => (state.partial = true))
+  await p.getByText('重试', { exact: true }).click()
+  await p.getByText('Codex 有 1 处未能读取').waitFor()
+  await p.getByText('codex-0', { exact: true }).waitFor()
+  await p.evaluate(() => (state.recovered = true))
+  await p.getByText('重试', { exact: true }).click()
+  await p.getByText('Codex 有 1 处未能读取').waitFor({ state: 'hidden' })
+})
+
+test('double-click', async (p) => {
+  await p.setViewportSize({ width: 900, height: 560 })
+  await p.getByText('codex-0', { exact: true }).dblclick()
+  await p.waitForFunction(() => state.starts === 1)
+  assert.equal(await p.getByTitle('关闭预览 (Esc)').count(), 0)
 })

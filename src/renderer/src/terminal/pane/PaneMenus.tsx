@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import type { Terminal } from '@xterm/xterm'
 import {
   ArrowRightLeft,
+  Link2,
   Columns2,
   Eraser,
   Maximize2,
@@ -104,7 +105,7 @@ export function PaneMenus({
             ref={moreMenuElRef}
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${moreMenuPos.x}px`, top: `${moreMenuPos.y}px` }}
-            className="fixed z-50 w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             {/* 窄窗格自动收纳进来的拆分与最大化操作 */}
             {!showInlineSplitActions && (
@@ -152,6 +153,14 @@ export function PaneMenus({
               label="重命名会话"
               shortcut="F2"
               onClick={startInlineRename}
+            />
+            <MenuRow
+              icon={<Link2 className="h-3.5 w-3.5" />}
+              label="管理会话关联"
+              onClick={() => {
+                setMoreMenuPos(null)
+                options.onEditBinding(pane.id)
+              }}
             />
             {pane.customTitle && (
               <MenuRow

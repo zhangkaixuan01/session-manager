@@ -93,18 +93,19 @@ pub fn search_filtered(
     let mut probe = String::new();
     // Interleave providers in recency order so a single large archive cannot starve the others.
     let mut lists = Vec::new();
+    let mut issues = storage::ScanIssues::default();
     for provider in [Provider::Claude, Provider::Codex, Provider::Gemini] {
         if selected.is_some_and(|s| s != provider) {
             continue;
         }
         check()?;
         let mut paths = if provider == Provider::Gemini {
-            crate::gemini::chat_files(&roots.gemini.join("tmp"))
+            crate::gemini::chat_files_checked(&roots.gemini.join("tmp"), &mut issues)
         } else {
             roots
                 .session_roots(provider)
                 .iter()
-                .flat_map(|r| storage::files(r))
+                .flat_map(|r| issues.files(r))
                 .filter(|p| {
                     let name = p.file_name().unwrap_or_default().to_string_lossy();
                     if provider == Provider::Claude {
@@ -121,6 +122,7 @@ pub fn search_filtered(
         paths.sort_by_cached_key(|p| mtime(p).unwrap_or_default());
         lists.push((provider, paths));
     }
+    result.incomplete += issues.count;
     while lists.iter().any(|(_, v)| !v.is_empty()) {
         for (provider, paths) in &mut lists {
             let Some(path) = paths.pop() else { continue };
@@ -140,6 +142,9 @@ pub fn search_filtered(
                     .and_then(|f| f.take(cap + 1).read_to_string(&mut probe))
                     .is_ok_and(|n| n as u64 <= cap)
                     && !probe.contains('\\')
+                    // Text arrays are joined for display and can synthesize matches
+                    // across block boundaries or from image placeholders.
+                    && !probe.contains('[')
                     && !probe.contains("<system-reminder>")
                     && !pattern.is_match(&probe)
                 {

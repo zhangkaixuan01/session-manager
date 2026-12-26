@@ -94,7 +94,10 @@ export interface AppInfo {
 }
 
 export type UpdateInstallKind =
-  'windows-installer' | 'windows-portable' | 'macos-dmg' | 'browser-only'
+  | 'windows-installer'
+  | 'windows-portable'
+  | 'macos-dmg'
+  | 'browser-only'
 
 /** 检查更新结果（GitHub Releases latest） */
 export interface UpdateCheckResult {
@@ -210,6 +213,15 @@ export interface TerminalPaneModel {
   boundSourcePath: string | null
   worktreeName?: string | null
   shellLabel?: string
+  detectionPaused?: boolean
+  conversion?: {
+    source: ProviderId
+    target: ProviderId
+    sessionId: string
+    path: string | null
+    cwd: string
+    warnings: string[]
+  }
   /** 当前窗格独立终端字号（默认 13.5，支持每个分屏独立 Ctrl+滚轮缩放） */
   fontSize?: number
   /** 冷启动恢复多窗格时的梯次错峰延迟毫秒数（焦点窗格与手动新建窗格均为 0） */
