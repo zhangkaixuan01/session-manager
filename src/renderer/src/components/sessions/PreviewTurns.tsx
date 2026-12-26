@@ -26,11 +26,9 @@ export function groupConsecutiveTurns(messages: PreviewMessage[]): MessageTurnGr
 
 export const TurnGroupView = memo(function TurnGroupView({
   group,
-  hit,
   providerId
 }: {
   group: MessageTurnGroup
-  hit?: PreviewMessage
   providerId: ProviderId
 }) {
   if (group.role === 'user') {
@@ -51,7 +49,7 @@ export const TurnGroupView = memo(function TurnGroupView({
         {group.steps.map((step, i) => (
           <div
             key={i}
-            data-preview-hit={step === hit ? true : undefined}
+            data-preview-message=""
             className="max-w-full rounded-2xl rounded-tr-sm border border-sky-500/20 bg-[#eef4fb] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#141821] dark:border-sky-400/22 dark:bg-[#192334] dark:text-[#eef2ff]"
           >
             <MarkdownContent text={step.text} />
@@ -107,7 +105,7 @@ export const TurnGroupView = memo(function TurnGroupView({
           return (
             <div
               key={i}
-              data-preview-hit={step === hit ? true : undefined}
+              data-preview-message=""
               className={
                 isIntermediateCommentary
                   ? 'border-b border-[var(--sm-border)]/50 pb-2 text-[12px] text-[var(--sm-fg-subtle)]'

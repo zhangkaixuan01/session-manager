@@ -1,6 +1,6 @@
 import { ProviderLogo } from '../components/ProviderLogo'
 import { sessionKey, baseName } from '../utils'
-import { lazy, Suspense, memo, useMemo } from 'react'
+import { lazy, Suspense, memo, useMemo, useRef, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
 import type {
@@ -118,7 +118,7 @@ export const TerminalStage = memo(function TerminalStage({
   onSetSplitRatio: (splitId: string, ratio: number) => void
   onMoveOrSwapPane: (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => void
   onClosePane: (paneId: string) => void
-  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
+  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
   onConvertCrossEngine: (
     pane: TerminalPaneModel,
     direction: SplitDirection,
@@ -178,6 +178,17 @@ export const TerminalStage = memo(function TerminalStage({
     () => ({ ...zoomedRect, top: 32, height: Math.max(0, zoomedRect.height - 32) }),
     [zoomedRect]
   )
+
+  const tabs = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const strip = tabs.current
+    const current = strip?.querySelector<HTMLElement>('[aria-pressed=true]')
+    if (!strip || !current) return
+    const left = current.offsetLeft
+    if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 4)
+    else if (left + current.offsetWidth > strip.scrollLeft + strip.clientWidth)
+      strip.scrollLeft = left + current.offsetWidth - strip.clientWidth
+  }, [compactId, compactRect.width, leafIds, focusPulse])
 
   const allClaimedSessionIds = useMemo(
     () =>
@@ -254,6 +265,7 @@ export const TerminalStage = memo(function TerminalStage({
           {compact && (
             <div
               role="group"
+              ref={tabs}
               aria-label="窄屏窗格切换"
               className="absolute inset-x-0 top-0 z-20 flex h-8 items-center gap-1 overflow-x-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1"
             >
@@ -261,18 +273,36 @@ export const TerminalStage = memo(function TerminalStage({
                 const pane = panes[id]
                 if (!pane) return null
                 const label = pane.customTitle || baseName(pane.cwd) || '终端'
+                const status =
+                  pane.attention === 'needs-input'
+                    ? '待确认'
+                    : pane.attention === 'error'
+                      ? '失败'
+                      : ''
+                const suffix = label.length > 10 ? Array.from(label).slice(-4).join('') : ''
                 return (
                   <button
                     key={id}
                     aria-pressed={id === compactId}
-                    title={label}
+                    title={label + ' · ' + pane.cwd}
+                    aria-label={label + (status ? ' · ' + status : '')}
                     onClick={() => onFocusPane(id)}
-                    className="flex h-6 min-w-14 max-w-44 items-center gap-1 truncate rounded px-2 text-xs hover:bg-[var(--sm-hover)] aria-pressed:bg-[var(--sm-surface)] aria-pressed:font-semibold"
+                    className="flex h-6 min-w-24 max-w-44 items-center gap-1 truncate rounded px-2 text-xs hover:bg-[var(--sm-hover)] aria-pressed:bg-[var(--sm-surface)] aria-pressed:font-semibold"
                   >
                     {pane.agentKind !== 'shell' && (
                       <ProviderLogo provider={pane.agentKind} size={13} />
                     )}
-                    <span className="truncate">{label}</span>
+                    <span className="flex min-w-0 gap-0">
+                      <span className="truncate">
+                        {suffix ? label.slice(0, -suffix.length) : label}
+                      </span>
+                      {suffix && <span className="shrink-0">{suffix}</span>}
+                    </span>
+                    {status && (
+                      <span className="shrink-0 text-[10px] text-amber-700 dark:text-amber-300">
+                        {status}
+                      </span>
+                    )}
                   </button>
                 )
               })}

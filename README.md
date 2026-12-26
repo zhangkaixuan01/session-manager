@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前正式版 **v0.9.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v1.0.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-0.9.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/session-manager-0.9.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-0.9.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/session-manager-portable-0.9.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_0.9.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/Session.Manager_0.9.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-1.0.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.0.0/session-manager-1.0.0-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-1.0.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.0.0/session-manager-portable-1.0.0.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_1.0.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.0.0/Session.Manager_1.0.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v0.9.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.0.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -59,10 +59,13 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 工作区与会话关联
 
-- 小窗口打开文档时会临时收起会话栏。分屏过窄或过矮时，使用顶部的窗格按钮切换，放大窗口即可恢复原布局。最大化当前终端时也会暂时收起两侧面板。
-- 打开窗格的「··· → 管理会话关联」查看 ID。自动识别有误时，核对 CLI 中实际运行的会话 ID，选择正确记录并确认，也可解除关联并暂停本次识别。此操作只更新本地关联和下次续接目标，当前进程继续运行。处于其他活动窗格的记录无法重复关联。
+- 小窗口打开文档时会临时收起会话栏，恢复后保留列表位置。分屏过窄或过矮时，使用顶部的窗格按钮切换，放大窗口即可恢复原布局。最大化当前终端时也会暂时收起两侧面板。
+- 打开窗格的「··· → 管理会话关联」查看 ID。自动识别有误时，核对 CLI 中实际运行的会话 ID，选择正确记录并确认，也可解除关联并暂停本次识别。当前进程继续运行。此后的续接和 F2 同步改名都指向新关联的历史。在改名输入框右侧点击「同步历史」可切到「仅窗格」，本次改名只更新本地窗格。处于其他活动窗格的记录无法重复关联。
 - 布局无法解析或版本不兼容时，应用会暂停终端启动和布局写入。可选择上一次有效备份（若有）或从空布局开始。继续前会在本机保留损坏快照。旧版本的有效布局可直接使用。
-- 首次使用没有会话时，侧栏会显示各引擎的检测结果。扫描失败时可展开查看首条错误，按引擎重试。卸载 CLI 后仍可预览、导出保留的历史。
+- 首次使用没有会话时，侧栏会显示各引擎的检测结果。扫描失败时可展开查看首条错误，按引擎重试。未检测到 CLI 时，预览可重新检测、导出完整对话或选择「仍尝试启动」。
+
+- 侧栏搜索后用 ↓ 进入第一条会话，↑ 从第一行返回搜索框。空格预览，回车续接。快速面板会保持已选任务，结果更新导致选项消失时需重新选择。
+- 终端启动期间暂不能输入。就绪后不会自动发送启动前的按键。
 
 ### 常用快捷键
 
@@ -99,7 +102,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 检索、导出与清理
 
-- 点击刷新会同时重新检查列表、当前搜索和预览。正文命中会显示片段，打开预览时定位到最近的命中消息。若命中超出预览范围，可导出完整对话后查找。
+- 点击刷新会同时重新检查列表、当前搜索和预览。正文命中会显示片段，打开预览时定位到最后一处正文匹配。用摘要旁的上下按钮在命中位置间切换。若命中超出预览范围，可导出完整对话后查找。
 - 正文搜索从两个字符开始，按所选引擎检索，最多显示 120 条正文命中。全部引擎交替取最近更新的会话。搜索和导出使用与预览相同的可见消息规则，Claude 取当前分支。
 - 预览最多显示 500 条、1 MiB。JSONL 单条记录上限为 8 MiB，单个会话读取上限为解压后 64 MiB。损坏或超限会有提示。完整 Markdown 导出包含可见对话文本与图片占位符，遇到无法完整读取的记录时停止。导出请选择新文件名。
 - 当会话在应用内打开或被识别为运行中时，会阻止清理。外部 CLI 没有提供会话 ID 时可能需要再次确认。请核对所有关联路径后再移入回收站。
@@ -107,7 +110,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ### 会话互转
 
-在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Claude / Codex / Gemini 打开**（自动列出本机已安装的目标引擎），应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude`、`⟲自Codex` 或 `⟲自Gemini` 标记），并直接在右侧新建分屏终端启动接力，原会话保持不变。
+在会话右键/`···` 菜单、预览面板或终端窗格菜单中点击 **转为 Claude / Codex / Gemini 打开**（自动列出本机已安装的目标引擎），应用会在本地生成目标 CLI 格式的新会话（标题自动附带 `⟲自Claude`、`⟲自Codex` 或 `⟲自Gemini` 标记），原会话保持不变。默认自动分屏接力。若在等待时切换任务，完成后点击「前往副本」再打开，也可以从历史中找到生成的副本。
 
 新窗格顶部会显示副本和终端进程的状态。展开摘要可查看目标 ID 和转换提示。请在目标 CLI 中核对接力内容。启动失败可重新启动，若已退回 Shell，可在摘要中选择「续接已有副本」。
 

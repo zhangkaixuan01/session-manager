@@ -54,7 +54,7 @@ function mockDesktop({ name, os }) {
       'sm-auto-update-cached-v1',
       JSON.stringify({
         hasUpdate: true,
-        latestVersion: '0.10.0',
+        latestVersion: '1.1.0',
         installKind: 'macos-dmg'
       })
     )
@@ -96,14 +96,14 @@ function mockDesktop({ name, os }) {
         return 1
       }
       if (cmd === 'plugin:window|destroy') state.closed = true
-      if (cmd === 'prepare_update') return { version: '0.10.0' }
+      if (cmd === 'prepare_update') return { version: '1.1.0' }
       if (cmd === 'apply_update') {
         state.applied = state.workspace
         return { exiting: false }
       }
       if (cmd === 'app_info')
         return {
-          version: '0.9.0',
+          version: '1.0.0',
           os,
           homeDir: '/demo',
           installedProviders: { claude: true, codex: true, gemini: true }
@@ -296,7 +296,7 @@ scenario('no-space', async (p, ed) => {
 scenario('update', async (p, ed) => {
   await ed.fill('draft before update')
   await p
-    .getByTitle(/发现新版本 v0.10.0/)
+    .getByTitle(/发现新版本 v1.1.0/)
     .first()
     .click()
   await p.getByText('更新并重启', { exact: true }).click()

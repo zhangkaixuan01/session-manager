@@ -1,9 +1,9 @@
 import { sessionKey, filterSessions, groupByProject } from '../utils'
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { Loader2 } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
 import type { SessionDrawerProps, DrawerViewMode } from './sessions/drawerTypes'
-import { SessionList } from './sessions/SessionList'
+import { SessionList, type ListAnchor } from './sessions/SessionList'
 import { useSessionMenus } from './sessions/useSessionMenus'
 import { CollapsedRail, SessionToolbar } from './sessions/SessionToolbar'
 import { SourceHelp } from './sessions/SourceHelp'
@@ -34,6 +34,9 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
   const [viewMode, setViewMode] = useState<DrawerViewMode>(() => {
     return localStorage.getItem(DRAWER_VIEW_KEY) === 'timeline' ? 'timeline' : 'grouped'
   })
+  const anchor = useRef<ListAnchor | null>(null)
+  const focusResults = useRef<(() => void) | null>(null)
+  const searchField = useRef<HTMLInputElement>(null)
   const [foldedKeys, setFoldedKeys] = useState<Record<string, boolean>>({})
 
   const mod = isMac ? '⌘' : 'Ctrl+'
@@ -137,6 +140,8 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
 
       {/* 搜索与引擎筛选 */}
       <SessionFilters
+        searchField={searchField}
+        onResults={() => focusResults.current?.()}
         viewMode={viewMode}
         mod={mod}
         allThreeProvidersVisible={allThreeProvidersVisible}
@@ -179,6 +184,9 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         </div>
       ) : (
         <SessionList
+          anchor={anchor}
+          focusResults={focusResults}
+          searchField={searchField}
           grouped={viewMode === 'grouped' && !keyword.trim()}
           groups={groups}
           filtered={filtered}

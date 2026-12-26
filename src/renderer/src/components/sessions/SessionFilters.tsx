@@ -1,3 +1,4 @@
+import { isImeComposing } from '../../utils'
 import { ProviderLogo } from '../ProviderLogo'
 import type { ProviderId } from '@shared/types'
 import type { SessionDrawerProps } from './drawerTypes'
@@ -53,12 +54,16 @@ function FilterTab({
 }
 
 export function SessionFilters({
+  searchField,
+  onResults,
   viewMode,
   mod,
   allThreeProvidersVisible,
   switchView,
   options
 }: {
+  searchField: React.RefObject<HTMLInputElement | null>
+  onResults: () => void
   viewMode: DrawerViewMode
   mod: '⌘' | 'Ctrl+'
   allThreeProvidersVisible: boolean
@@ -84,9 +89,16 @@ export function SessionFilters({
       <div className="flex h-[28px] items-center gap-1.5 rounded-md border border-transparent bg-[var(--sm-inset)] px-2 transition-colors focus-within:border-[var(--sm-border-strong)] focus-within:bg-[var(--sm-surface)]">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" strokeWidth={1.75} />
         <input
+          ref={searchField}
           value={keyword}
           onChange={(e) => onKeywordChange(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return
+            if (e.key === 'ArrowDown' && !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey) {
+              e.preventDefault()
+              e.stopPropagation()
+              onResults()
+            }
             if (e.key === 'Escape' && keyword !== '') {
               e.stopPropagation()
               onKeywordChange('')

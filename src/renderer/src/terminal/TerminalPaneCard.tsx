@@ -128,7 +128,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     return true
   }, [])
 
-  useTerminalSession({
+  const starting = useTerminalSession({
     pane,
     fontSize,
     useDarkSurface,
@@ -243,6 +243,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
         showInlineSplitActions={showInlineSplitActions}
       />
 
+      {starting && (
+        <div role="status" className="truncate px-3 py-1 text-xs text-[var(--sm-muted)]">
+          终端启动中，暂不能输入…
+        </div>
+      )}
       <PaneMessages options={props} controls={controls} />
 
       {/* 终端主体 + 浮层区 */}

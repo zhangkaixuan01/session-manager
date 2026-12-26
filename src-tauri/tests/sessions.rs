@@ -1148,3 +1148,54 @@ fn git_branch_is_read_from_head_files_without_git_binary() {
             || temp.path().ancestors().any(|a| a.join(".git").exists())
     );
 }
+
+#[test]
+fn all_six_handoffs_preserve_source_and_readable_context() {
+    use Provider::{Claude, Codex, Gemini};
+    let f = Fixture::new();
+    let _db = f.db();
+    let project = f._temp.path().join("项目 1");
+    fs::create_dir(&project).unwrap();
+    let path = f.claude(ID, &[
+        json!({"type":"user","uuid":"q","sessionId":ID,"cwd":project,"timestamp":"2026-12-20T01:00:00Z","message":{"role":"user","content":"交接样本 42"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"q","sessionId":ID,"cwd":project,"timestamp":"2026-12-20T01:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"确认保留中文与数字"}]}})
+    ]);
+    let handoff = |from, path: &Path, id: &str, to| {
+        let original = fs::read(path).unwrap();
+        let converted = convert::convert(
+            &f.roots,
+            &ConvertArgs {
+                provider_id: from,
+                target_provider: Some(to),
+                source_path: path.to_string_lossy().into(),
+                session_id: id.into(),
+                title: Some("交接验证".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(converted["ok"], true, "{from:?} → {to:?}");
+        assert_eq!(fs::read(path).unwrap(), original);
+        let copy = PathBuf::from(converted["newSourcePath"].as_str().unwrap());
+        let new_id = converted["newSessionId"].as_str().unwrap().to_string();
+        assert_ne!(new_id, id);
+        f.roots
+            .verify(to, &copy.to_string_lossy(), Some(&new_id))
+            .unwrap();
+        let preview = sessions::preview(&copy, to).unwrap();
+        let texts: Vec<_> = preview.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["交接样本 42", "确认保留中文与数字"],
+            "{from:?} → {to:?}"
+        );
+        (copy, new_id)
+    };
+    for source in [Codex, Gemini] {
+        let (path, id) = handoff(Claude, &path, ID, source);
+        for target in [Claude, Codex, Gemini] {
+            if target != source {
+                handoff(source, &path, &id, target);
+            }
+        }
+    }
+}

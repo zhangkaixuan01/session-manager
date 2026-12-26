@@ -34,7 +34,9 @@ try {
 } catch {
     "Update $env:SM_VERSION failed at $step. $_" | Out-File -FilePath $log -ErrorAction SilentlyContinue
     if ($step -eq 'launch' -and (!$child -or $child.HasExited) -and [IO.File]::Exists($backup)) {
-        [IO.File]::Replace($backup, $dst, $null)
+        # Windows PowerShell can coerce a null string argument to an empty path.
+        # Use the now-vacant staging path for the failed executable.
+        [IO.File]::Replace($backup, $dst, $stage)
         Start-Process -FilePath $dst
     }
     Start-Process -FilePath explorer.exe -ArgumentList (Split-Path $env:SM_SRC)

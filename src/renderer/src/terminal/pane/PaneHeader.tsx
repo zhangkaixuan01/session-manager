@@ -160,34 +160,64 @@ export function PaneHeader({
         {/* 会话命名区：始终占据最高优先级弹性宽度，确保窄分屏也能看清任务名 */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {renaming ? (
-            <input
-              ref={renameInputRef}
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              onPointerDown={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                e.stopPropagation()
-                if (e.key === 'Enter' && !isImeComposing(e)) {
-                  skipBlurSubmitRef.current = true
-                  submitRename()
-                } else if (e.key === 'Escape') {
-                  skipBlurSubmitRef.current = true
-                  setRenaming(false)
-                  restoreTerminalFocus()
-                }
+            <div
+              className="flex min-w-0 flex-1 items-center gap-1"
+              onBlur={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget)) return
+                if (!skipBlurSubmitRef.current) submitRename(false)
+                skipBlurSubmitRef.current = false
               }}
-              onBlur={() => {
-                if (skipBlurSubmitRef.current) {
-                  skipBlurSubmitRef.current = false
-                  return
+            >
+              <input
+                ref={renameInputRef}
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onPointerDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation()
+                  if (e.key === 'Enter' && !isImeComposing(e)) {
+                    skipBlurSubmitRef.current = true
+                    submitRename()
+                  } else if (e.key === 'Escape') {
+                    skipBlurSubmitRef.current = true
+                    setRenaming(false)
+                    restoreTerminalFocus()
+                  }
+                }}
+                aria-invalid={titleBytes(renameDraft) > TITLE_LIMIT}
+                title={
+                  controls.localOnly
+                    ? '仅改窗格名'
+                    : controls.renameTarget?.boundSourcePath || '仅改窗格名'
                 }
-                submitRename()
-              }}
-              aria-invalid={titleBytes(renameDraft) > TITLE_LIMIT}
-              title={titleBytes(renameDraft) + ' / ' + TITLE_LIMIT + ' 字节'}
-              placeholder="输入任务/会话名称…"
-              className="h-[22px] w-full max-w-52 min-w-0 rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1.5 text-xs font-medium text-[var(--sm-fg)] outline-none"
-            />
+                placeholder="输入任务/会话名称…"
+                className="h-[22px] w-full max-w-52 min-w-0 rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-1.5 text-xs font-medium text-[var(--sm-fg)] outline-none"
+              />
+              {controls.renameTarget?.boundSourcePath && (
+                <button
+                  type="button"
+                  aria-pressed={controls.localOnly}
+                  title={
+                    '关联历史 ' +
+                    controls.renameTarget.boundSessionId +
+                    ' · ' +
+                    controls.renameTarget.boundSourcePath +
+                    '，点击切换改名范围'
+                  }
+                  aria-label="仅改窗格名"
+                  className="shrink-0 rounded bg-[var(--sm-inset)] px-1 py-0.5 text-[10px]"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    controls.setLocalOnly(!controls.localOnly)
+                    renameInputRef.current?.focus()
+                  }}
+                >
+                  {controls.localOnly || !renameDraft.trim()
+                    ? '仅窗格'
+                    : '同步历史 · ' + controls.renameTarget.boundSessionId?.slice(-6)}
+                </button>
+              )}
+            </div>
           ) : pane.customTitle ? (
             <>
               <button

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import type { SearchAddon } from '@xterm/addon-search'
@@ -50,6 +50,7 @@ export function useTerminalSession({
   handleSmartPaste: () => Promise<void>
   handleCopySelection: () => Promise<boolean>
 }) {
+  const [starting, setStarting] = useState(true)
   // Mount xterm.js + spawn PTY once real slot dimensions are latched (re-runs only on pane.id / pane.incarnation)
   useEffect(() => {
     if (!canBoot) return
@@ -62,6 +63,7 @@ export function useTerminalSession({
       pendingPtyKills.delete(pane.id)
     }
 
+    setStarting(true)
     const activity = new TerminalActivity(latestRef)
 
     let detecting = false
@@ -112,14 +114,6 @@ export function useTerminalSession({
         fitAddon.fit()
       } catch {
         // Container may still be measuring; fallback dimensions apply
-      }
-      if (
-        latestRef.current.isFocused &&
-        latestRef.current.visible &&
-        !latestRef.current.renaming &&
-        !latestRef.current.searchOpen
-      ) {
-        term.focus()
       }
       const cols = Math.max(20, term.cols || 90)
       const rows = Math.max(6, term.rows || 26)
@@ -281,14 +275,6 @@ export function useTerminalSession({
           } catch {
             // ignore
           }
-          if (
-            latestRef.current.isFocused &&
-            latestRef.current.visible &&
-            !latestRef.current.renaming &&
-            !latestRef.current.searchOpen
-          ) {
-            term.focus()
-          }
         })
         .catch((err) => {
           if (!activity.disposed) {
@@ -301,9 +287,11 @@ export function useTerminalSession({
               undefined,
               activity.turnSeq
             )
-            if (latestRef.current.isFocused) term.focus()
             term.writeln(`\r\n\x1b[31m启动终端失败：${String(err)}\x1b[0m`)
           }
+        })
+        .finally(() => {
+          if (!activity.disposed) setStarting(false)
         })
     }
 
@@ -378,4 +366,5 @@ export function useTerminalSession({
     // Note: useDarkSurface is synced dynamically in the separate effect below so theme changes never restart PTY!
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canBoot, pane.id, pane.incarnation])
+  return starting
 }

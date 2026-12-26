@@ -17,12 +17,16 @@ import { api } from '../api'
 import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
 import { ProviderLogo } from './ProviderLogo'
 
+import { usePreviewMatches } from './sessions/usePreviewMatches'
 import { TurnGroupView, groupConsecutiveTurns } from './sessions/PreviewTurns'
 
 /** 无黑遮罩悬浮对话检视面板：自动定位最新对话，支持完整 GFM Markdown 渲染、连续回合聚合与一键置顶/置底 */
 export function PreviewDrawer({
   session,
   matchedKeyword,
+  isConverting,
+  onRefresh,
+  refreshing,
   availability,
   isOpenInTerminal,
   modalOpen = false,
@@ -33,6 +37,9 @@ export function PreviewDrawer({
 }: {
   session: SessionMeta | null
   matchedKeyword?: string
+  isConverting: (s: SessionMeta, target: ProviderId) => boolean
+  onRefresh: () => void
+  refreshing: boolean
   availability: ProviderAvailability
   isOpenInTerminal: boolean
   modalOpen?: boolean
@@ -60,13 +67,8 @@ export function PreviewDrawer({
     [q.data?.messages]
   )
 
-  const hit = useMemo(() => {
-    if (!matchedKeyword) return undefined
-    const key = matchedKeyword.toLowerCase()
-    return q.data?.messages.findLast((m) => m.text.toLowerCase().includes(key))
-  }, [matchedKeyword, q.data])
-  const hitIndex =
-    hit && matchedKeyword ? hit.text.toLowerCase().indexOf(matchedKeyword.toLowerCase()) : -1
+  const matches = usePreviewMatches(scrollRef, matchedKeyword, q.data?.messages)
+  const hit = matches.active
 
   const [exportNote, setExportNote] = useState('')
   const [copiedAll, setCopiedAll] = useState(false)
@@ -132,15 +134,14 @@ export function PreviewDrawer({
     if (!q.data || !scrollRef.current) return
     const el = scrollRef.current
     const frame = requestAnimationFrame(() => {
-      const target = el.querySelector<HTMLElement>('[data-preview-hit]')
+      if (el.querySelector('[data-preview-hit]')) {
+        syncScrollEdgeState()
+        return
+      }
       const viewKey = JSON.stringify([session?.providerId, session?.sourcePath, matchedKeyword])
       const changed = viewed.current !== viewKey
       el.scrollTop =
-        target && changed
-          ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 20
-          : changed || scrollAnchor.current.bottom
-            ? el.scrollHeight
-            : scrollAnchor.current.top
+        changed || scrollAnchor.current.bottom ? el.scrollHeight : scrollAnchor.current.top
       viewed.current = viewKey
       syncScrollEdgeState()
     })
@@ -165,6 +166,12 @@ export function PreviewDrawer({
     }
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [])
+
+  const missing =
+    !!session &&
+    !isOpenInTerminal &&
+    !availability.detecting &&
+    !availability.installed[session.providerId]
 
   // 键盘连览：↑/↓ 秒切相邻会话，Enter 直接开启终端，Esc 收起面板（严格隔离顶层弹窗与右侧终端舞台焦点）
   useEffect(() => {
@@ -192,6 +199,7 @@ export function PreviewDrawer({
         e.preventDefault()
         onNavigate(-1)
       } else if (
+        !missing &&
         e.key === 'Enter' &&
         !e.metaKey &&
         !e.ctrlKey &&
@@ -205,11 +213,22 @@ export function PreviewDrawer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [session, modalOpen, onClose, onNavigate, onOpenTerminal])
+  }, [session, modalOpen, missing, onClose, onNavigate, onOpenTerminal])
 
   if (session === null) return null
 
   const convertTargets = conversionTargetsFor(session.providerId, availability)
+  const exportFull = async () => {
+    try {
+      const count = await api.exportSession({
+        providerId: session.providerId,
+        sourcePath: session.sourcePath
+      })
+      if (count != null) setExportNote('已导出 ' + count + ' 条消息')
+    } catch (e) {
+      setExportNote(String(e))
+    }
+  }
   const hasMessages = turnGroups.length > 0
 
   return (
@@ -250,17 +269,7 @@ export function PreviewDrawer({
               type="button"
               title="导出完整对话为 Markdown"
               className="rounded p-1 hover:bg-[var(--sm-hover)]"
-              onClick={async () => {
-                try {
-                  const count = await api.exportSession({
-                    providerId: session.providerId,
-                    sourcePath: session.sourcePath
-                  })
-                  if (count != null) setExportNote(`已导出 ${count} 条消息`)
-                } catch (e) {
-                  setExportNote(String(e))
-                }
-              }}
+              onClick={exportFull}
             >
               <Download className="h-4 w-4" />
             </button>
@@ -296,14 +305,22 @@ export function PreviewDrawer({
               onOpenTerminal(session)
               onClose()
             }}
-            className="inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--sm-fg)] px-2.5 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
+            className={
+              'inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ' +
+              (missing
+                ? 'border border-[var(--sm-border-strong)]'
+                : 'bg-[var(--sm-fg)] text-[var(--sm-surface)]')
+            }
           >
             <Play className="h-3 w-3 shrink-0 fill-current" />
-            <span className="truncate">{isOpenInTerminal ? '定位到该终端' : '在终端打开'}</span>
+            <span className="truncate">
+              {isOpenInTerminal ? '定位到该终端' : missing ? '仍尝试启动' : '在终端打开'}
+            </span>
           </button>
           {convertTargets.map((tp) => (
             <button
               key={tp}
+              disabled={isConverting(session, tp)}
               type="button"
               title={`转换为 ${providerShortLabel(tp)} 会话并分屏打开`}
               onClick={() => {
@@ -312,33 +329,58 @@ export function PreviewDrawer({
               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 py-1.5 text-xs whitespace-nowrap text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
-              <span>转 {providerShortLabel(tp)}</span>
+              <span>
+                {isConverting(session, tp) ? '正在创建副本…' : '转 ' + providerShortLabel(tp)}
+              </span>
             </button>
           ))}
         </div>
-        {!isOpenInTerminal &&
-          !availability.detecting &&
-          !availability.installed[session.providerId] && (
-            <p className="mt-2 text-xs text-[var(--sm-muted)]">
-              未检测到 {providerShortLabel(session.providerId)}{' '}
-              CLI。可继续预览和导出。续接前请检查安装路径，再刷新会话列表。
-            </p>
-          )}
+        {missing && (
+          <div className="mt-2 text-xs text-[var(--sm-muted)]">
+            未检测到 {providerShortLabel(session.providerId)}{' '}
+            CLI。可继续预览和导出，请检查安装路径。
+            <div className="mt-1 flex gap-3 text-[var(--sm-fg)]">
+              <button className="underline" disabled={refreshing} onClick={onRefresh}>
+                {refreshing ? '检测中…' : '重新检测'}
+              </button>
+              <button className="underline" onClick={exportFull}>
+                导出完整对话
+              </button>
+            </div>
+          </div>
+        )}
+        {convertTargets.some((tp) => !availability.installed[tp]) && (
+          <p className="mt-1 text-xs text-[var(--sm-muted)]">
+            目标 CLI 未检测到。可以创建副本，启动可能需要安装并登录。
+          </p>
+        )}
       </header>
 
       {/* 对话内容流 + 右下角悬浮置顶 / 置底圆钮 */}
       {matchedKeyword && q.data && (
         <div
-          className="truncate border-b border-[var(--sm-border)] px-4 py-1.5 text-xs"
+          className="flex items-center gap-2 border-b border-[var(--sm-border)] px-4 py-1.5 text-xs"
           role="status"
         >
           {hit ? (
             <>
-              命中 · {hit.text.slice(Math.max(0, hitIndex - 10), hitIndex)}
-              <mark>{hit.text.slice(hitIndex, hitIndex + matchedKeyword.length)}</mark>
-              {hit.text.slice(
-                hitIndex + matchedKeyword.length,
-                hitIndex + matchedKeyword.length + 26
+              <span className="min-w-0 flex-1 truncate">
+                命中 · {hit.line.text.slice(Math.max(0, hit.start - 10), hit.start)}
+                <mark>{hit.line.text.slice(hit.start, hit.end)}</mark>
+                {hit.line.text.slice(hit.end, hit.end + 26)}
+              </span>
+              <span className="tabular-nums">
+                {matches.index + 1} / {matches.count}
+              </span>
+              {matches.count > 1 && (
+                <>
+                  <button className="p-1" title="上一个匹配" onClick={() => matches.move(-1)}>
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button className="p-1" title="下一个匹配" onClick={() => matches.move(1)}>
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                </>
               )}
             </>
           ) : (
@@ -381,7 +423,7 @@ export function PreviewDrawer({
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">没有可显示的消息</div>
           )}
           {turnGroups.map((group, idx) => (
-            <TurnGroupView key={idx} group={group} hit={hit} providerId={session.providerId} />
+            <TurnGroupView key={idx} group={group} providerId={session.providerId} />
           ))}
         </div>
 

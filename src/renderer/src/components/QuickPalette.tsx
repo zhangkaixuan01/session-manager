@@ -1,5 +1,6 @@
 import { sessionKey, baseName, formatCompactTime, isImeComposing } from '../utils'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { paletteLabels } from './paletteLabels'
 import { Loader2, Search, SquareTerminal } from 'lucide-react'
 import type {
   ProviderAvailability,
@@ -59,11 +60,11 @@ export function QuickPalette({
 }) {
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [selectedId, select] = useState<string | null>(null)
+  const [limit, setLimit] = useState(32)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const keyboardNavRef = useRef(false)
 
   useLayoutEffect(() => {
     if (!open) return
@@ -88,7 +89,12 @@ export function QuickPalette({
     return () => clearTimeout(timer)
   }, [open, query])
 
-  const { contentSearchQuery, entries } = usePaletteEntries({
+  const {
+    contentSearchQuery,
+    entries: results,
+    nextId,
+    remaining
+  } = usePaletteEntries({
     open,
     sessions,
     openPanes,
@@ -108,30 +114,53 @@ export function QuickPalette({
     notifications,
     onToggleNotifications,
     query,
-    debouncedQuery
+    debouncedQuery,
+    limit
   })
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [query])
-  useEffect(() => {
-    if (activeIndex >= entries.length) setActiveIndex(0)
-  }, [activeIndex, entries.length])
-
-  // 键盘 ↑/↓ 导航时自动将当前高亮项平滑保持在可视窗口内
-  useEffect(() => {
-    if (!keyboardNavRef.current) return
-    keyboardNavRef.current = false
-    const targetEl = listRef.current?.querySelector<HTMLElement>(
-      `[data-palette-idx="${activeIndex}"]`
-    )
-    targetEl?.scrollIntoView({ block: 'nearest' })
-  }, [activeIndex])
+  let entries: PaletteEntry[] = results
+  const labels = useMemo(() => paletteLabels(results), [results])
+  const more = 'cmd-load-more'
+  if (remaining > 0) {
+    entries = [
+      ...entries,
+      {
+        kind: 'command',
+        icon: <Search className="h-3.5 w-3.5" />,
+        id: more,
+        label: '显示更多历史',
+        hint: '还有 ' + remaining + ' 条',
+        run: () => {
+          setLimit(limit + 32)
+          select(nextId ?? null)
+        }
+      }
+    ]
+  }
+  // Pin the result identity, including the initial highlight, across async refreshes.
+  const activeIndex = selectedId === null ? 0 : entries.findIndex((e) => e.id === selectedId)
+  const active = entries[activeIndex]
+  useLayoutEffect(() => {
+    if (selectedId === null && active) select(active.id)
+    if (activeIndex >= 0)
+      listRef.current
+        ?.querySelector<HTMLElement>('[data-palette-idx="' + activeIndex + '"]')
+        ?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, active?.id, selectedId])
+  const move = (by: number) => {
+    if (!entries.length) return
+    const from = activeIndex < 0 ? (by > 0 ? -1 : 0) : activeIndex
+    select(entries[(from + by + entries.length) % entries.length].id)
+  }
 
   if (!open) return null
 
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry) return
+    if (entry.kind === 'command' && entry.id === more) {
+      entry.run()
+      return
+    }
     onClose()
     if (entry.kind === 'pane') {
       onFocusPane(entry.pane.id)
@@ -160,10 +189,7 @@ export function QuickPalette({
           // The list is one keyboard control. Keep input focus while navigating its options.
           e.preventDefault()
           inputRef.current?.focus()
-          keyboardNavRef.current = true
-          setActiveIndex((i) =>
-            entries.length ? (i + (e.shiftKey ? -1 : 1) + entries.length) % entries.length : 0
-          )
+          move(e.shiftKey ? -1 : 1)
         } else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyK') {
           e.preventDefault()
           onClose()
@@ -184,7 +210,11 @@ export function QuickPalette({
             aria-controls="palette-list"
             aria-activedescendant={entries[activeIndex] ? 'palette-' + activeIndex : undefined}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              select(null)
+              setLimit(32)
+            }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return
               if (e.key === 'Escape') {
@@ -193,14 +223,10 @@ export function QuickPalette({
                 onClose()
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                keyboardNavRef.current = true
-                setActiveIndex((i) => (entries.length === 0 ? 0 : (i + 1) % entries.length))
+                move(1)
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
-                keyboardNavRef.current = true
-                setActiveIndex((i) =>
-                  entries.length === 0 ? 0 : (i - 1 + entries.length) % entries.length
-                )
+                move(-1)
               } else if (e.key === 'Enter') {
                 e.preventDefault()
                 executeEntry(entries[activeIndex])
@@ -214,6 +240,11 @@ export function QuickPalette({
           )}
         </div>
 
+        {activeIndex < 0 && (
+          <p role="status" className="px-4 py-1 text-xs text-[var(--sm-muted)]">
+            原选项已变化，请重新选择
+          </p>
+        )}
         {(contentSearchQuery.isError ||
           contentSearchQuery.data?.limited ||
           !!contentSearchQuery.data?.incomplete) && (
@@ -244,8 +275,8 @@ export function QuickPalette({
               const selected = idx === activeIndex
               if (entry.kind === 'pane') {
                 const p = entry.pane
-                const dirName = p.cwd ? baseName(p.cwd) : '~'
-                const label = p.customTitle ? p.customTitle : dirName
+                const dirName = labels.get(entry.id) ?? (p.cwd ? baseName(p.cwd) : '~')
+                const label = p.customTitle || (p.cwd ? baseName(p.cwd) : '~')
                 return (
                   <button
                     key={entry.id}
@@ -256,7 +287,7 @@ export function QuickPalette({
                     tabIndex={-1}
                     onMouseDown={(e) => e.preventDefault()}
                     data-palette-idx={idx}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseMove={() => select(entry.id)}
                     onClick={() => executeEntry(entry)}
                     className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
                       selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
@@ -293,7 +324,10 @@ export function QuickPalette({
                         </span>
                       )}
                     </div>
-                    <span className="max-w-36 shrink-0 truncate font-mono text-[11px] text-[var(--sm-muted)]">
+                    <span
+                      title={p.cwd}
+                      className="max-w-60 shrink-0 truncate font-mono text-[11px] text-[var(--sm-muted)]"
+                    >
                       切换至 · {dirName}
                     </span>
                   </button>
@@ -311,7 +345,7 @@ export function QuickPalette({
                     tabIndex={-1}
                     onMouseDown={(e) => e.preventDefault()}
                     data-palette-idx={idx}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseMove={() => select(entry.id)}
                     onClick={() => executeEntry(entry)}
                     className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
                       selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
@@ -341,7 +375,7 @@ export function QuickPalette({
                   tabIndex={-1}
                   onMouseDown={(e) => e.preventDefault()}
                   data-palette-idx={idx}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseMove={() => select(entry.id)}
                   onClick={() => executeEntry(entry)}
                   className={`cursor-pointer rounded-lg px-3 py-2 text-xs transition-colors ${
                     selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
@@ -360,9 +394,12 @@ export function QuickPalette({
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--sm-muted)]">
-                      {s.projectDir && (
-                        <span className="max-w-28 truncate font-mono">
-                          {baseName(s.projectDir)}
+                      {(s.projectDir || labels.has(entry.id)) && (
+                        <span
+                          title={s.projectDir + ' · ' + s.sessionId}
+                          className="max-w-56 truncate font-mono"
+                        >
+                          {labels.get(entry.id) ?? baseName(s.projectDir || '~')}
                         </span>
                       )}
                       <span className="tabular-nums">

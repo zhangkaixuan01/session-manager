@@ -36,8 +36,43 @@ pub fn release_url(url: &str) -> bool {
     })
 }
 
+// The macOS predefined Quit item calls NSApplication.terminate: directly.
+// Ask the main window to close so the same busy check and draft flush run for ⌘Q.
+#[cfg(target_os = "macos")]
+fn desktop_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(handle)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.first() {
+        for (position, item) in app_menu.items()?.into_iter().enumerate() {
+            if let MenuItemKind::Predefined(quit) = item {
+                let label = quit.text()?;
+                if label == "Quit" || label.starts_with("Quit ") {
+                    let guarded =
+                        MenuItem::with_id(handle, "quit-after-save", label, true, Some("Cmd+Q"))?;
+                    app_menu.remove(&quit)?;
+                    app_menu.insert(&guarded, position)?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(menu)
+}
+
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(desktop_menu).on_menu_event(|app, event| {
+        if event.id().as_ref() == "quit-after-save" {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+                let _ = main.close();
+            }
+        }
+    });
+    let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();

@@ -68,6 +68,7 @@ function matchOpenPane(pane: TerminalPaneModel, q: string): boolean {
             ? '运行中'
             : ''
   return (
+    pane.boundSessionId?.toLowerCase().includes(q) ||
     title.includes(q) ||
     dirBase.includes(q) ||
     cwd.includes(q) ||
@@ -96,7 +97,8 @@ export function usePaletteEntries({
   notifications,
   onToggleNotifications,
   query,
-  debouncedQuery
+  debouncedQuery,
+  limit
 }: {
   open: boolean
   sessions: SessionMeta[]
@@ -118,6 +120,7 @@ export function usePaletteEntries({
   onToggleNotifications: () => void
   query: string
   debouncedQuery: string
+  limit: number
 }) {
   const contentSearchQuery = useQuery({
     queryKey: ['session-content-search', 'palette', debouncedQuery],
@@ -128,7 +131,7 @@ export function usePaletteEntries({
     gcTime: 30_000
   })
 
-  const entries = useMemo<PaletteEntry[]>(() => {
+  const result = useMemo(() => {
     const commands: PaletteEntry[] = [
       ...(availability.installed.claude
         ? ([
@@ -300,27 +303,36 @@ export function usePaletteEntries({
           : []
       })
     )
-    const matchedSessions: PaletteEntry[] = [...metaSessions, ...bodySessions]
-      .filter((s) => !shownPanes.has(sessionKey(s)))
-      .slice(0, 32)
-      .map((s) => ({
-        kind: 'session',
-        id: `${s.providerId}:${s.sessionId}:${s.sourcePath}`,
-        session: s,
-        snippet: q.length >= 2 ? contentHits?.[sessionKey(s)] : undefined
-      }))
+    const candidates = [...metaSessions, ...bodySessions].filter(
+      (s) => !shownPanes.has(sessionKey(s))
+    )
+    const matchedSessions: PaletteEntry[] = candidates.slice(0, q ? limit : 12).map((s) => ({
+      kind: 'session',
+      id: `${s.providerId}:${s.sessionId}:${s.sourcePath}`,
+      session: s,
+      snippet: q.length >= 2 ? contentHits?.[sessionKey(s)] : undefined
+    }))
 
     if (q === '') {
       const topCmdCount = Math.min(matchedCommands.length, 5)
-      return [
-        ...sortedOpenPanes,
-        ...matchedCommands.slice(0, topCmdCount),
-        ...matchedSessions.slice(0, 12),
-        ...matchedCommands.slice(topCmdCount)
-      ]
+      return {
+        remaining: 0,
+        entries: [
+          ...sortedOpenPanes,
+          ...matchedCommands.slice(0, topCmdCount),
+          ...matchedSessions,
+          ...matchedCommands.slice(topCmdCount)
+        ]
+      }
     }
-    return [...sortedOpenPanes, ...matchedCommands, ...matchedSessions]
+    const next = candidates[limit]
+    return {
+      nextId: next && [next.providerId, next.sessionId, next.sourcePath].join(':'),
+      remaining: candidates.length - matchedSessions.length,
+      entries: [...sortedOpenPanes, ...matchedCommands, ...matchedSessions]
+    }
   }, [
+    limit,
     query,
     sessions,
     openPanes,
@@ -342,5 +354,5 @@ export function usePaletteEntries({
     onToggleNotifications,
     onCheckUpdates
   ])
-  return { contentSearchQuery, entries }
+  return { contentSearchQuery, ...result }
 }

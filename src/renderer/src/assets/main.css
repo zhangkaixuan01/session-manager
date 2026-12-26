@@ -134,3 +134,8 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+::highlight(preview-match) {
+  background: #ffd575;
+  color: #20180b;
+}

@@ -24,7 +24,7 @@ export function usePaneControls({
   fontSize: number
   availability: ProviderAvailability
   onCloseConfirmed: (paneId: string) => void
-  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
+  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
   termRef: React.RefObject<Terminal | null>
   canSessionForkOrConvert: boolean
@@ -34,6 +34,8 @@ export function usePaneControls({
   const [renaming, setRenaming] = useState(false)
   const [gitBranch, setGitBranch] = useState<string | null>(null)
   const gitRefreshRef = useRef<() => void>(() => {})
+  const [localOnly, setLocalOnly] = useState(false)
+  const [renameTarget, setRenameTarget] = useState<TerminalPaneModel | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   const skipBlurSubmitRef = useRef(false)
@@ -75,11 +77,13 @@ export function usePaneControls({
   const startInlineRename = useCallback(() => {
     if (Date.now() < suppressTitleClickUntilRef.current) return
     skipBlurSubmitRef.current = false
+    setLocalOnly(false)
+    setRenameTarget(pane)
     setRenameDraft(pane.customTitle ?? '')
     setRenaming(true)
     setCtxMenu(null)
     setMoreMenuPos(null)
-  }, [pane.customTitle])
+  }, [pane])
 
   useEffect(() => {
     if (renaming) {
@@ -156,16 +160,24 @@ export function usePaneControls({
     }
   }, [moreMenuPos, ctxMenu])
 
-  const submitRename = useCallback(() => {
-    const trimmed = renameDraft.trim()
-    if (titleBytes(trimmed) > TITLE_LIMIT) {
-      onToast('error', '标题超过 512 字节，请缩短后再保存')
-      return
-    }
-    setRenaming(false)
-    onRenamePane(pane, trimmed === '' ? null : trimmed)
-    restoreTerminalFocus()
-  }, [onToast, pane, renameDraft, onRenamePane, restoreTerminalFocus])
+  const submitRename = useCallback(
+    (refocus = true) => {
+      const trimmed = renameDraft.trim()
+      if (titleBytes(trimmed) > TITLE_LIMIT) {
+        onToast('error', '标题超过 512 字节，请缩短后再保存')
+        return
+      }
+      setRenaming(false)
+      const target = renameTarget ?? pane
+      if (!localOnly && target.boundSourcePath !== pane.boundSourcePath) {
+        onToast('error', '关联已改变，请核对后重新命名')
+        return
+      }
+      onRenamePane(target, trimmed === '' ? null : trimmed, localOnly)
+      if (refocus) restoreTerminalFocus()
+    },
+    [onToast, pane, renameDraft, onRenamePane, restoreTerminalFocus, renameTarget, localOnly]
+  )
 
   const toggleMoreMenu = (anchorEl: HTMLElement) => {
     setCtxMenu(null)
@@ -200,6 +212,9 @@ export function usePaneControls({
     gitBranch,
     gitRefreshRef,
     renameDraft,
+    renameTarget,
+    localOnly,
+    setLocalOnly,
     setRenameDraft,
     renameInputRef,
     skipBlurSubmitRef,

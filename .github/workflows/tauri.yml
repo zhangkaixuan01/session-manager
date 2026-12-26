@@ -50,6 +50,16 @@ jobs:
         run: pnpm dist:win
       - if: runner.os == 'macOS'
         run: pnpm dist:mac
+      - name: Launch packaged desktop and check native readiness
+        run: node tests/native-smoke.mjs
+        timeout-minutes: 4
+      - if: runner.os == 'macOS'
+        name: Exercise bundle update and rollback
+        run: sh tests/rollback-macos.sh src-tauri/target/release/bundle/dmg/*.dmg
+      - if: runner.os == 'Windows'
+        name: Exercise portable update and rollback
+        shell: powershell
+        run: .\tests\rollback-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: session-manager-${{ matrix.os }}

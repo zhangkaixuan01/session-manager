@@ -1,4 +1,4 @@
-import { useMemo, useLayoutEffect, useRef, useState } from 'react'
+import { useMemo, useLayoutEffect, useRef, useState, useImperativeHandle } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
@@ -9,8 +9,7 @@ import type { useSessionMenus } from './useSessionMenus'
 
 type Group = ReturnType<typeof groupByProject>[number]
 type Row = { key: string; top: number; height: number } & (
-  | { group: Group; folded: boolean }
-  | { session: SessionMeta }
+  { group: Group; folded: boolean } | { session: SessionMeta }
 )
 
 function rowAt(rows: Row[], top: number) {
@@ -24,7 +23,12 @@ function rowAt(rows: Row[], top: number) {
   return lo
 }
 
+export type ListAnchor = { scope: string; key: string; offset: number; index: number }
+
 export function SessionList({
+  anchor,
+  focusResults,
+  searchField,
   grouped,
   groups,
   filtered,
@@ -33,6 +37,9 @@ export function SessionList({
   menus,
   options
 }: {
+  anchor: React.RefObject<ListAnchor | null>
+  focusResults: React.RefObject<(() => void) | null>
+  searchField: React.RefObject<HTMLInputElement | null>
   grouped: boolean
   groups: Group[]
   filtered: SessionMeta[]
@@ -84,10 +91,28 @@ export function SessionList({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  const scope = JSON.stringify([keyword, providerFilter, grouped])
+  // The drawer outlives its virtual list, including temporary compact mode.
   useLayoutEffect(() => {
-    viewport.current!.scrollTop = 0
-    setScroll(0)
-  }, [keyword, providerFilter, grouped])
+    const el = viewport.current!
+    const saved = anchor.current
+    let top = 0
+    if (saved && saved.scope === scope) {
+      const index = rows.findIndex((row) => row.key === saved.key)
+      const row = rows[index >= 0 ? index : Math.min(saved.index, rows.length - 1)]
+      if (row) top = row.top + saved.offset
+    }
+    el.scrollTop = top
+    setScroll(el.scrollTop)
+    return () => {
+      const index = rowAt(rows, el.scrollTop)
+      const row = rows[index]
+      anchor.current =
+        row && el.scrollTop > 0
+          ? { scope, index, key: row.key, offset: el.scrollTop - row.top }
+          : null
+    }
+  }, [rows, scope, anchor])
 
   const reveal = (row: Row) => {
     const el = viewport.current!
@@ -96,28 +121,6 @@ export function SessionList({
       el.scrollTop = row.top + row.height + 12 - el.clientHeight
     setScroll(el.scrollTop)
   }
-  // Anchor the first visible row when background refresh reorders the list.
-  const previous = useRef({ rows, keyword, providerFilter, grouped })
-  useLayoutEffect(() => {
-    const before = previous.current
-    previous.current = { rows, keyword, providerFilter, grouped }
-    const el = viewport.current!
-    if (
-      before.rows === rows ||
-      before.keyword !== keyword ||
-      before.providerFilter !== providerFilter ||
-      before.grouped !== grouped ||
-      el.scrollTop < 51
-    )
-      return
-    const anchor = before.rows[rowAt(before.rows, el.scrollTop)]
-    if (!anchor) return
-    const shift = rows.find((row) => row.key === anchor.key)
-    if (shift && shift.top !== anchor.top) {
-      el.scrollTop += shift.top - anchor.top
-      setScroll(el.scrollTop)
-    }
-  }, [rows, keyword, providerFilter, grouped])
   const lastPreview = useRef<string | null>(null)
   useLayoutEffect(() => {
     if (previewingId && lastPreview.current !== previewingId) {
@@ -130,6 +133,19 @@ export function SessionList({
   const start = Math.max(0, rowAt(rows, top) - 6)
   const rendered = rows.slice(start, rowAt(rows, top + size) + 7)
   const current = rendered.find((r) => r.key === focused) ?? rows[rowAt(rows, top)] ?? rendered[0]
+
+  const focusRow = (index: number) => {
+    const row = rows[index]
+    if (!row) return
+    flushSync(() => {
+      reveal(row)
+      setFocused(row.key)
+    })
+    viewport.current
+      ?.querySelector<HTMLElement>('[data-index="' + index + '"] [data-item]')
+      ?.focus({ preventScroll: true })
+  }
+  useImperativeHandle(focusResults, () => () => focusRow(rows.findIndex((r) => 'session' in r)))
 
   const navigate = (e: React.KeyboardEvent, index: number) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return
@@ -155,14 +171,11 @@ export function SessionList({
       while (rows[next] && 'group' in rows[next]) next += delta
     }
     const row = rows[next]
-    if (!row) return
-    flushSync(() => {
-      reveal(row)
-      setFocused(row.key)
-    })
-    viewport.current
-      ?.querySelector<HTMLElement>('[data-index="' + next + '"] [data-item]')
-      ?.focus({ preventScroll: true })
+    if (!row) {
+      if (e.key === 'ArrowUp') searchField.current?.focus()
+      return
+    }
+    focusRow(next)
     if (previewingId && 'session' in row && sessionKey(row.session) !== previewingId)
       actions.onPreview(row.session)
   }

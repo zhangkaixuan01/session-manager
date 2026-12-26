@@ -1,23 +1,26 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type {
   ProviderId,
+  ProviderAvailability,
   PtyLaunchKind,
   SessionMeta,
   SplitDirection,
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
-import { baseName, providerToLaunchKind } from '../utils'
+import { baseName, providerToLaunchKind, sessionKey, providerShortLabel } from '../utils'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import type { PushToast } from '../components/Toast'
 import type { QueryClient } from '@tanstack/react-query'
 
 export function useTerminalActions({
+  availability,
   setPreviewing,
   push,
   queryClient,
   workspace
 }: {
+  availability: ProviderAvailability
   setPreviewing: React.Dispatch<React.SetStateAction<SessionMeta | null>>
   push: PushToast
   queryClient: QueryClient
@@ -30,21 +33,50 @@ export function useTerminalActions({
   const selectedDirRef = useRef(workspace.selectedDir)
   selectedDirRef.current = workspace.selectedDir
 
+  const { boundSessionIds, zoomedPaneId, toggleZoomPane } = workspace
   const handleOpenSessionInTerminal = useCallback(
     (
       session: SessionMeta,
-      split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
+      split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean },
+      allowUndetected = false
     ) => {
+      if (
+        !allowUndetected &&
+        !availability.detecting &&
+        !availability.installed[session.providerId] &&
+        !boundSessionIds.has(sessionKey(session))
+      ) {
+        if (zoomedPaneId) toggleZoomPane(zoomedPaneId)
+        setPreviewing(session)
+        push(
+          'info',
+          '未检测到 ' +
+            providerShortLabel(session.providerId) +
+            ' CLI，可重新检测或在预览中尝试启动'
+        )
+        return
+      }
       setPreviewing(null)
       const { reused } = openSessionInTerminal(session, split)
       if (reused) {
         push('info', '该会话已在终端中开启，已为您跳转聚焦')
       }
     },
-    [openSessionInTerminal, push]
+    [
+      availability,
+      boundSessionIds,
+      zoomedPaneId,
+      toggleZoomPane,
+      openSessionInTerminal,
+      push,
+      setPreviewing
+    ]
   )
 
   const pendingConversions = useRef(new Set<string>())
+  const [conversions, setConversions] = useState<string[]>([])
+  const isConverting = (session: SessionMeta, target: ProviderId) =>
+    conversions.includes(JSON.stringify([session.providerId, session.sourcePath, target]))
   const handleConvertAndOpenSplit = useCallback(
     async (
       source: {
@@ -64,6 +96,17 @@ export function useTerminalActions({
         return
       }
       pendingConversions.current.add(key)
+      setConversions([...pendingConversions.current])
+      // A later interaction supersedes the original request to open a split.
+      const moved = new AbortController()
+      const cancelFocus = () => moved.abort()
+      for (const event of ['pointerdown', 'keydown', 'input', 'blur']) {
+        window.addEventListener(event, cancelFocus, {
+          capture: event !== 'blur',
+          signal: moved.signal
+        })
+      }
+      if (targetPaneId) push('info', '正在创建会话副本…')
       try {
         const res = await api.convertSession({
           providerId: source.providerId,
@@ -76,29 +119,46 @@ export function useTerminalActions({
           push('error', res.error ?? '转换失败')
           return
         }
-        setPreviewing((prev) => (prev?.sourcePath === source.sourcePath ? null : prev))
         void queryClient.invalidateQueries({ queryKey: ['sessions'] })
-        createPane({
-          cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
-          launchKind: providerToLaunchKind(res.targetProvider),
-          customTitle: res.newTitle ?? null,
-          conversion: {
-            source: source.providerId,
-            target: res.targetProvider,
-            sessionId: res.newSessionId,
-            path: res.newSourcePath ?? null,
+        const provider = res.targetProvider
+        const sessionId = res.newSessionId
+        const openCopy = () =>
+          createPane({
             cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
-            warnings: res.warnings ?? []
-          },
-          boundSessionId: res.newSessionId,
-          boundProviderId: res.targetProvider,
-          boundSourcePath: res.newSourcePath ?? null,
-          split: targetPaneId ? { targetPaneId, direction } : undefined
-        })
+            launchKind: providerToLaunchKind(provider),
+            customTitle: res.newTitle ?? null,
+            conversion: {
+              source: source.providerId,
+              target: provider,
+              sessionId,
+              path: res.newSourcePath ?? null,
+              cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
+              warnings: res.warnings ?? []
+            },
+            boundSessionId: sessionId,
+            boundProviderId: provider,
+            boundSourcePath: res.newSourcePath ?? null,
+            split:
+              targetPaneId && workspacePanesRef.current[targetPaneId]
+                ? { targetPaneId, direction }
+                : undefined
+          })
+        if (moved.signal.aborted || (targetPaneId && !workspacePanesRef.current[targetPaneId])) {
+          const warnings = res.warnings?.length ? '，有 ' + res.warnings.length + ' 条转换提示' : ''
+          push('success', (res.newTitle || '会话') + ' 副本已创建' + warnings, {
+            label: '前往副本',
+            run: openCopy
+          })
+        } else {
+          setPreviewing((prev) => (prev?.sourcePath === source.sourcePath ? null : prev))
+          openCopy()
+        }
       } catch (err) {
         push('error', '转换失败：' + String(err))
       } finally {
+        moved.abort()
         pendingConversions.current.delete(key)
+        setConversions([...pendingConversions.current])
       }
     },
     [createPane, queryClient, push, setPreviewing]
@@ -253,6 +313,7 @@ export function useTerminalActions({
   return {
     handleOpenSessionInTerminal,
     handleConvertAndOpenSplit,
+    isConverting,
     handleConversionAction,
     handlePickDirectory,
     handleCreateTerminalFromDrawer,

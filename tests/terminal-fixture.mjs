@@ -88,6 +88,31 @@ async function setup(browser, scenario) {
         })
       )
     }
+    if (s === 'term-many') {
+      const key = 'sm-terminal-workspace-v1'
+      const snapshot = JSON.parse(localStorage.getItem(key))
+      const layout = (first, last) =>
+        last - first === 1
+          ? { type: 'leaf', paneId: 'test-' + first }
+          : {
+              type: 'split',
+              id: 'split-' + first + '-' + last,
+              ratio: 0.5,
+              direction: 'horizontal',
+              first: layout(first, (first + last) / 2),
+              second: layout((first + last) / 2, last)
+            }
+      snapshot.layout = layout(0, 8)
+      snapshot.activePaneId = 'test-0'
+      snapshot.panes = Array.from({ length: 8 }, (_, i) => ({
+        ...snapshot.panes[0],
+        id: 'test-' + i,
+        customTitle: '同一项任务的第几个窗口 id-' + i,
+        boundSessionId: 'session-' + i,
+        boundSourcePath: '/demo/' + i
+      }))
+      localStorage.setItem(key, JSON.stringify(snapshot))
+    }
     if (s === 'term-compact') {
       localStorage.setItem('sm-drawer-width-v1', '450')
     }
@@ -99,12 +124,25 @@ async function setup(browser, scenario) {
       localStorage.setItem(key, state.damaged)
     }
     let n = 0
+    const callbacks = new Map()
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-      transformCallback: () => ++n,
+      transformCallback: (fn) => {
+        callbacks.set(++n, fn)
+        return n
+      },
       unregisterCallback: () => {},
       invoke: async (cmd, a) => {
+        if (cmd === 'app_info') state.scans = (state.scans || 0) + 1
+        if (cmd === 'list_sessions' && s === 'late-list' && a.providerId === 'claude') {
+          if (!state.resolveList) await new Promise((resolve) => (state.resolveList = resolve))
+        }
+        if (cmd === 'plugin:event|listen' && a.event === 'notification-activated') {
+          state.activate = (paneId) =>
+            callbacks.get(a.handler)({ event: a.event, payload: { paneId } })
+          return 1
+        }
         if (cmd === 'notify_desktop') {
           state.notice = a.args
           return
@@ -112,10 +150,14 @@ async function setup(browser, scenario) {
         if (cmd === 'app_info') state.ready = true
         if (cmd === 'app_info')
           return {
-            version: '0.9.0',
+            version: '1.0.0',
             os: s.endsWith('-win') ? 'windows' : 'macos',
             homeDir: '/demo',
-            installedProviders: { claude: true, codex: true, gemini: true }
+            installedProviders: {
+              claude: true,
+              codex: s !== 'missing-cli' || state.scans > 1,
+              gemini: true
+            }
           }
         if (cmd === 'load_doc_workspace' && s === 'term-compact') return { width: 700, tabs: [] }
         if (cmd === 'load_todos' || cmd === 'list_project_docs') return []
@@ -128,6 +170,7 @@ async function setup(browser, scenario) {
           }
         }
         if (cmd === 'convert_session') {
+          if (s === 'term-background') await new Promise((resolve) => (state.convert = resolve))
           state.conversions = (state.conversions ?? 0) + 1
           return {
             ok: true,
@@ -139,25 +182,54 @@ async function setup(browser, scenario) {
         }
         if (
           cmd === 'list_sessions' &&
-          ['virtual', 'double-click', 'term-binding', 'pair', 'convert', 'search', 'scan'].includes(
-            s
-          )
+          [
+            'late-list',
+            'more',
+            'rename',
+            'term-background',
+            'missing-cli',
+            'long-hit',
+            'virtual',
+            'double-click',
+            'term-binding',
+            'pair',
+            'convert',
+            'search',
+            'scan'
+          ].includes(s)
         ) {
           const id = a.providerId
           const empty = { count: 0, first: null }
-          if (id !== 'codex' && !(s === 'pair' && id === 'claude'))
+          if (id !== 'codex' && !(['pair', 'late-list'].includes(s) && id === 'claude'))
             return { sessions: [], issues: empty }
-          const rows = Array.from({ length: s === 'virtual' ? 5000 : 1 }, (_, i) => ({
-            providerId: id,
-            sessionId: i === 0 ? 'abcd' : 'id' + i,
-            title: id + '-' + i,
-            projectDir: '/demo',
-            createdAt: 1,
-            lastActiveAt: 10000 - i,
-            sourcePath: '/demo/' + id + i,
-            archived: false,
-            running: false
-          }))
+          const rows = Array.from(
+            {
+              length:
+                s === 'virtual'
+                  ? 5000
+                  : s === 'more'
+                    ? 50
+                    : ['late-list', 'rename'].includes(s)
+                      ? 3
+                      : 1
+            },
+            (_, i) => ({
+              providerId: id,
+              sessionId: i === 0 ? 'abcd' : 'id' + i,
+              title: s === 'more' ? '发布记录' : (s === 'late-list' ? '任务' : '') + id + '-' + i,
+              projectDir:
+                s === 'more'
+                  ? i % 2
+                    ? '/work/internal/mobile'
+                    : '/work/customer/mobile'
+                  : '/demo',
+              createdAt: 1,
+              lastActiveAt: 10000 - i + (id === 'claude' && s === 'late-list' ? 100 : 0),
+              sourcePath: '/demo/' + id + i,
+              archived: false,
+              running: false
+            })
+          )
           const broken = s === 'scan' && !state.recovered
           return {
             sessions: broken && !state.partial ? [] : rows,
@@ -182,6 +254,20 @@ async function setup(browser, scenario) {
             : []
         if (cmd === 'preview_session') {
           state.previewReads++
+          if (s === 'long-hit')
+            return {
+              messages: [
+                { role: 'user', text: '库存**调整**' },
+                {
+                  role: 'assistant',
+                  text:
+                    '\x60\x60\x60js\n库存调整\n\x60\x60\x60\n\n' +
+                    '内容。'.repeat(3500) +
+                    '库存调整'
+                }
+              ],
+              truncated: false
+            }
           if (s === 'search')
             return {
               messages: [
@@ -205,6 +291,11 @@ async function setup(browser, scenario) {
         }
         if (cmd === 'pty_spawn') {
           state.starts++
+          state.lastLaunch = a.args
+          if (s.startsWith('term-late')) {
+            await new Promise((resolve) => (state.boot = resolve))
+            if (s.endsWith('fail')) throw Error('boot error')
+          }
           if (s === 'convert') {
             ;(state.resume ??= []).push(a.args.resumeSessionId)
             if (state.starts === 1) throw Error('launch failed')
@@ -233,6 +324,10 @@ async function setup(browser, scenario) {
         }
         if (cmd === 'rename_session') {
           state.renames.push(a.args)
+          if (s === 'rename') {
+            if (state.renames.length === 1) await new Promise((resolve) => (state.rename = resolve))
+            return { ok: true, warnings: [] }
+          }
           throw Error('rename failed')
         }
         if (cmd === 'check_updates') return { hasUpdate: false }

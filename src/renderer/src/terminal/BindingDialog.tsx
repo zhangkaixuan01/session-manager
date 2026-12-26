@@ -23,9 +23,11 @@ export function BindingDialog({
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  const matches = filterSessions(sessions, query)
-    .filter((s) => pane.agentKind === 'shell' || pane.agentKind === s.providerId)
-    .slice(0, 50)
+  const [limit, setLimit] = useState(50)
+  const candidates = filterSessions(sessions, query).filter(
+    (s) => pane.agentKind === 'shell' || pane.agentKind === s.providerId
+  )
+  const matches = candidates.slice(0, limit)
   const taken = (s: SessionMeta) => {
     const owner = workspace.boundSessionIds.get(sessionKey(s))
     return !!owner && owner !== pane.id
@@ -53,7 +55,7 @@ export function BindingDialog({
       ref={ref}
       onCancel={onClose}
       aria-label="管理会话关联"
-      className="m-auto w-[480px] rounded-xl border border-[var(--sm-border)] bg-[var(--sm-surface)] p-4 text-xs text-[var(--sm-fg)] shadow-xl backdrop:bg-black/35"
+      className="m-auto max-h-[92vh] w-[480px] overflow-y-auto rounded-xl border border-[var(--sm-border)] bg-[var(--sm-surface)] p-4 text-xs text-[var(--sm-fg)] shadow-xl backdrop:bg-black/35"
     >
       <h2 className="mb-2 text-sm font-semibold">管理会话关联 · {pane.customTitle || pane.cwd}</h2>
       <p className="mb-2 break-all text-[var(--sm-muted)]">
@@ -62,13 +64,27 @@ export function BindingDialog({
           : pane.detectionPaused
             ? '本次运行已暂停自动识别'
             : '正在自动识别'}
-        。只更新本地关联及下次续接目标，当前进程继续运行。请核对 CLI 中的会话 ID。
+        。当前进程继续运行，请核对 CLI 中的会话 ID。
       </p>
+      <div className="mb-2 break-all rounded bg-[var(--sm-inset)] p-2">
+        <div>当前目录 · {pane.cwd}</div>
+        <div>
+          下次续接及 F2 同步历史 · {(selected?.sessionId ?? pane.boundSessionId) || '无关联'}
+        </div>
+        {selected && (
+          <div>
+            目标项目 · {selected.projectDir || '未知'}
+            {selected.projectDir && selected.projectDir !== pane.cwd ? '（与当前目录不同）' : ''}
+          </div>
+        )}
+        <div className="text-[var(--sm-muted)]">F2 时可切换为仅改窗格名。</div>
+      </div>
       <input
         className="w-full rounded bg-[var(--sm-inset)] px-2 py-2"
         placeholder="按标题、目录或会话 ID 查找"
         value={query}
         onChange={(e) => {
+          setLimit(50)
           setQuery(e.target.value)
           choose('')
         }}
@@ -95,6 +111,15 @@ export function BindingDialog({
             </span>
           </button>
         ))}
+        {candidates.length > limit && (
+          <button
+            type="button"
+            className="w-full p-2 underline"
+            onClick={() => setLimit(limit + 50)}
+          >
+            已显示 {limit} / {candidates.length}，显示更多
+          </button>
+        )}
       </div>
       <div className="flex items-center justify-end gap-3">
         {pane.boundSessionId && (

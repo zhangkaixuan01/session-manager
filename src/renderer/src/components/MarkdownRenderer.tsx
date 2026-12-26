@@ -6,7 +6,10 @@ function CodeFence({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-sidebar)] text-[var(--sm-fg)]">
-      <div className="flex items-center justify-between border-b border-[var(--sm-border)] px-2.5 py-1 text-[10px] text-[var(--sm-muted)]">
+      <div
+        data-preview-ignore=""
+        className="flex items-center justify-between border-b border-[var(--sm-border)] px-2.5 py-1 text-[10px] text-[var(--sm-muted)]"
+      >
         <span className="font-mono">{lang || 'code'}</span>
         <button
           type="button"

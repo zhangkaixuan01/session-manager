@@ -143,6 +143,7 @@ export default function App() {
   const {
     handleOpenSessionInTerminal,
     handleConvertAndOpenSplit,
+    isConverting,
     handleConversionAction,
     handlePickDirectory,
     handleCreateTerminalFromDrawer,
@@ -157,6 +158,7 @@ export default function App() {
     handleSessionAutoDetected,
     handleSpawnMeta
   } = useTerminalActions({
+    availability: providerAvailability,
     setPreviewing,
     push,
     queryClient,
@@ -238,7 +240,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '0.9.0'}
+        version={appInfoQuery.data?.version ?? '1.0.0'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -284,6 +286,9 @@ export default function App() {
         <Suspense fallback={null}>
           <PreviewDrawer
             session={previewing}
+            isConverting={isConverting}
+            onRefresh={handleRefreshSessions}
+            refreshing={appInfoQuery.isFetching}
             matchedKeyword={contentMatches?.[sessionKey(previewing)] ? keyword.trim() : undefined}
             availability={providerAvailability}
             isOpenInTerminal={workspace.boundSessionIds.has(sessionKey(previewing))}
@@ -297,7 +302,7 @@ export default function App() {
             }
             onClose={() => setPreviewing(null)}
             onNavigate={navigatePreview}
-            onOpenTerminal={(s) => handleOpenSessionInTerminal(s)}
+            onOpenTerminal={(s) => handleOpenSessionInTerminal(s, undefined, true)}
             onConvertToSplit={(s, targetProvider) =>
               void handleConvertAndOpenSplit(s, 'horizontal', undefined, targetProvider)
             }
@@ -416,14 +421,16 @@ export default function App() {
             session={renaming}
             running={renaming.running || workspace.boundSessionIds.has(sessionKey(renaming))}
             onClose={() => setRenaming(null)}
-            onSubmit={(title) =>
-              renameMutation.mutate({
+            onSubmit={async (title) => {
+              const result = await renameMutation.mutateAsync({
                 providerId: renaming.providerId,
                 sessionId: renaming.sessionId,
                 sourcePath: renaming.sourcePath,
                 title
               })
-            }
+              if (result.ok) setRenaming((current) => (current === renaming ? null : current))
+              return result.ok
+            }}
           />
         )}
 

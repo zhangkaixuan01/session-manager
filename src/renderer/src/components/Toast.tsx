@@ -5,6 +5,7 @@ export interface ToastItem {
   id: number
   kind: 'success' | 'error' | 'info'
   text: string
+  action?: { label: string; run: () => void }
 }
 
 let nextId = 1
@@ -23,12 +24,12 @@ export function useToasts() {
   }, [])
 
   const push = useCallback(
-    (kind: ToastItem['kind'], text: string) => {
+    (kind: ToastItem['kind'], text: string, action?: ToastItem['action']) => {
       const id = nextId++
-      setToasts((ts) => [...ts.slice(-3), { id, kind, text }])
+      setToasts((ts) => [...ts.slice(-3), { id, kind, text, action }])
       timers.current.set(
         id,
-        setTimeout(() => dismiss(id), kind === 'error' ? 5500 : 2800)
+        setTimeout(() => dismiss(id), action ? 12000 : kind === 'error' ? 5500 : 2800)
       )
     },
     [dismiss]
@@ -70,15 +71,33 @@ export function ToastStack({
       {toasts.map((t) => {
         const Icon = ICONS[t.kind]
         return (
-          <button
+          <div
             key={t.id}
-            type="button"
-            onClick={() => dismiss(t.id)}
+            role="status"
             className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-xl backdrop-blur"
           >
             <Icon className={`h-3.5 w-3.5 shrink-0 ${ICON_CLS[t.kind]}`} />
-            <span className="leading-snug">{t.text}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => dismiss(t.id)}
+              className="min-w-0 break-all text-left leading-snug"
+              title={t.text}
+            >
+              {t.text}
+            </button>
+            {t.action && (
+              <button
+                type="button"
+                className="shrink-0 underline"
+                onClick={() => {
+                  dismiss(t.id)
+                  t.action?.run()
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+          </div>
         )
       })}
     </div>

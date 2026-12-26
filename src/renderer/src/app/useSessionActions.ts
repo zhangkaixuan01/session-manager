@@ -71,7 +71,6 @@ export function useSessionActions({
       } else {
         push('error', result.error ?? '重命名失败')
       }
-      setRenaming(null)
       void queryClient.invalidateQueries({ queryKey: ['sessions', vars.providerId] })
     }
   })
@@ -111,9 +110,10 @@ export function useSessionActions({
   })
 
   const handleRenamePane = useCallback(
-    (pane: TerminalPaneModel, nextTitle: string | null) => {
+    (pane: TerminalPaneModel, nextTitle: string | null, localOnly = false) => {
       if (pane.customTitle === nextTitle) return
       if (
+        !localOnly &&
         nextTitle !== null &&
         pane.boundSessionId &&
         pane.boundProviderId &&
@@ -160,7 +160,7 @@ export function useSessionActions({
           .then(() => push('success', `已复制：${s.resumeCommand}`))
           .catch(() => push('error', '复制失败'))
       },
-      onRename: (s) => setRenaming(s),
+      onRename: (s) => setRenaming({ ...s }),
       onDelete: (s) => {
         setDeleteCheck(null)
         setDeleting(s)

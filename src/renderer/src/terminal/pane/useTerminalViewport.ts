@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import type { TerminalPaneModel } from '@shared/types'
@@ -149,12 +149,19 @@ export function useTerminalViewport({
     }
   }, [pane.id, rect?.width, rect?.height, visible])
 
-  // Respond to explicit focus requests
+  // PTY readiness is independent of keyboard focus. Cancel a queued request
+  // if the user moves to another control before the next paint.
+  const handled = useRef<number | null>(null)
   useEffect(() => {
-    if (canBoot && hasValidRect && isFocused && visible && !renaming && !searchOpen) {
-      requestAnimationFrame(() => {
+    if (!canBoot || !hasValidRect || !isFocused || !visible || renaming || searchOpen) return
+    const explicit = focusSeq != null && handled.current !== focusSeq
+    handled.current = focusSeq
+    const previous = document.activeElement
+    if (!explicit && previous !== document.body && !cardRef.current?.contains(previous)) return
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === previous || document.activeElement === document.body)
         termRef.current?.focus()
-      })
-    }
-  }, [canBoot, hasValidRect, isFocused, visible, focusSeq, renaming, searchOpen])
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [canBoot, hasValidRect, isFocused, visible, focusSeq, renaming, searchOpen, pane.incarnation])
 }

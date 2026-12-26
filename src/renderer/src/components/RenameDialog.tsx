@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { SessionMeta } from '@shared/types'
 import { isImeComposing, TITLE_LIMIT, titleBytes } from '../utils'
 import { Modal } from './Modal'
@@ -13,22 +13,41 @@ export function RenameDialog({
   session: SessionMeta
   running: boolean
   onClose: () => void
-  onSubmit: (title: string) => void
+  onSubmit: (title: string) => Promise<boolean>
 }) {
   const [title, setTitle] = useState(session.title ?? '')
 
-  useEffect(() => {
-    setTitle(session.title ?? '')
-  }, [session.sessionId])
-
-  const submit = () => {
-    if (title.trim() === '' || titleBytes(title) > TITLE_LIMIT) return
-    onSubmit(title.trim())
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const submitted = useRef(false)
+  const submit = async () => {
+    if (submitted.current || !title.trim() || titleBytes(title) > TITLE_LIMIT) return
+    submitted.current = true
+    setSaving(true)
+    setFailed(false)
+    try {
+      if (!(await onSubmit(title.trim()))) setFailed(true)
+    } catch {
+      setFailed(true)
+    } finally {
+      submitted.current = false
+      setSaving(false)
+    }
   }
 
   return (
     <Modal title="重命名会话" onClose={onClose}>
       <div className="space-y-4 px-5 py-4">
+        {saving && (
+          <p role="status" className="text-xs">
+            正在保存，关闭窗口不会撤销已提交的修改。
+          </p>
+        )}
+        {failed && (
+          <p role="alert" className="text-xs">
+            名称未保存，请重试。
+          </p>
+        )}
         {running && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-500 dark:text-amber-300">
             该会话正在运行，CLI 退出时可能写入新内容；如被覆盖可结束后再次修改。
@@ -39,6 +58,7 @@ export function RenameDialog({
             会话标题 · {titleBytes(title)} / {TITLE_LIMIT} 字节
           </label>
           <input
+            readOnly={saving}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
@@ -65,16 +85,16 @@ export function RenameDialog({
           onClick={onClose}
           className="rounded-lg px-3.5 py-1.5 text-xs text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]"
         >
-          取消
+          {saving ? '关闭' : '取消'}
         </button>
         <button
           type="button"
           data-primary="true"
           onClick={submit}
-          disabled={title.trim() === '' || titleBytes(title) > TITLE_LIMIT}
+          disabled={saving || title.trim() === '' || titleBytes(title) > TITLE_LIMIT}
           className="rounded-lg bg-[var(--sm-fg)] px-4 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          保存名称
+          {saving ? '保存中…' : '保存名称'}
         </button>
       </div>
     </Modal>

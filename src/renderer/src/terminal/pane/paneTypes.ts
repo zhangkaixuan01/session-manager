@@ -48,7 +48,7 @@ export interface TerminalPaneCardProps {
   onEqualize: () => void
   onGroupByProject: () => void
   onCloseConfirmed: (paneId: string) => void
-  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null) => void
+  onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
   onConvertCrossEngine: (
     pane: TerminalPaneModel,
     direction: SplitDirection,
