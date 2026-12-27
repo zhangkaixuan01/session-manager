@@ -56,11 +56,20 @@ export function inspectNativePrompt(
     const task = normalized(paste)
     for (let y = start; y >= 0; y--) {
       if (!marker.test(rows[y]) || selectedOption.test(rows[y])) continue
-      const fragment = rows.slice(y, cursor + 1)
-      if (
-        normalized(fragment.join(' ').replace(marker, '')) === task ||
-        normalized(fragment.join('').replace(marker, '')) === task
-      ) {
+      // A CLI can indent hard-wrapped continuations even inside a word.
+      // Match one row at a time. Only consume a space at a row boundary
+      // when the original task contains one there.
+      let offset = 0
+      for (let i = y; i <= cursor; i++) {
+        const part = normalized(i === y ? rows[i].replace(marker, '') : rows[i])
+        if (i !== y && task[offset] === ' ') offset++
+        if (!task.startsWith(part, offset)) {
+          offset = -1
+          break
+        }
+        offset += part.length
+      }
+      if (offset === task.length) {
         start = y
         echo = true
         break

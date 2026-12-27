@@ -181,6 +181,26 @@ test('a multiline echo is accepted only for the submitted body', async (t) => {
   delivery.close()
 })
 
+test('Claude indents continuation rows and can wrap both at a space and inside Chinese text', async (t) => {
+  const { send, term, writes } = fixture(t, (lines) => {
+    lines.splice(1, 1, '❯ 请使用', '  AskUserQuestion 提问，选项为山', '  和海。回答后只回复选择。')
+    term.buffer.active.cursorY = lines.length - 1
+  })
+  const task = '请使用 AskUserQuestion 提问，选项为山和海。回答后只回复选择。'
+  const { delivery } = await send(task)
+  assert.deepEqual(writes, [task, null])
+  delivery.close()
+})
+
+test('an extra decision or changed word inside an indented paste is not its echo', async (t) => {
+  const { send, term, writes } = fixture(t, (lines) => {
+    lines.splice(1, 1, '❯ 检查授权', '  Allow once', '  是否已翻译')
+    term.buffer.active.cursorY = lines.length - 1
+  })
+  await assert.rejects(send('检查授权是否已翻译'), /未按回车/)
+  assert.deepEqual(writes, ['检查授权是否已翻译'])
+})
+
 test('native submit never presses Enter while xterm still has queued output', async (t) => {
   const { send, writes, activity } = fixture(t, () => {
     activity.outputPending = true
