@@ -133,12 +133,14 @@ function mockDesktop({ name, os }) {
       }
       if (cmd === 'app_info')
         return {
+          workspaceSaved: name === 'missing-layout' || name === 'reset-layout',
           version: '1.1.1',
           trial: name === 'update-trial',
           os,
           homeDir: '/demo',
           installedProviders: { claude: true, codex: true, gemini: true }
         }
+      if (cmd === 'pick_directory') return '/demo/changed'
       if (cmd === 'list_sessions' || cmd === 'list_project_docs') return []
       if (cmd === 'load_doc_workspace')
         return JSON.parse(sessionStorage.getItem('workspace') || 'null')
@@ -791,20 +793,54 @@ scenario('close-new-activity', async (p, editor) => {
   await editor.fill('still here')
 })
 
+scenario('missing-layout', async (p) => {
+  await p.getByText('暂未读到上次的工作区').waitFor()
+  assert.equal(await p.getByTitle(/^新建默认目录/).count(), 0)
+  const old = JSON.stringify({ panes: [], layout: null, activePaneId: null, selectedDir: '/old' })
+  await p.evaluate((old) => localStorage.setItem('sm-terminal-workspace-v1', old), old)
+  await p.getByText('重新读取工作区').click()
+  await p.getByTitle(/^新建默认目录：\/old/).waitFor()
+})
+
+scenario('reset-layout', async (p) => {
+  await p.getByText('从空布局开始', { exact: true }).click()
+  await p.getByTitle(/^新建默认目录/).waitFor()
+  await p.reload()
+  await p.getByTitle(/^新建默认目录/).waitFor()
+})
+
+scenario('blank-layout-exit', async (p, editor) => {
+  await editor.waitFor()
+  const old = JSON.stringify({ panes: [], layout: null, activePaneId: null, selectedDir: '/old' })
+  await p.evaluate((old) => localStorage.setItem('sm-terminal-workspace-v1', old), old)
+  await flush(p)
+  await p.waitForFunction(() => state.closed)
+  assert.equal(await p.evaluate(() => localStorage.getItem('sm-terminal-workspace-v1')), old)
+})
+
+scenario('layout-changed-elsewhere', async (p, editor) => {
+  await editor.waitFor()
+  const old = JSON.stringify({ panes: [], layout: null, activePaneId: null, selectedDir: '/old' })
+  await p.evaluate((old) => localStorage.setItem('sm-terminal-workspace-v1', old), old)
+  await p.getByTitle(/^新建默认目录/).click()
+  await p.getByTitle(/^新建默认目录：\/demo\/changed/).waitFor()
+  await flush(p)
+  await p.getByRole('dialog').getByText(/存储中的布局已变化/).waitFor()
+  assert.equal(await p.evaluate(() => localStorage.getItem('sm-terminal-workspace-v1')), old)
+})
+
 scenario('close-layout-fails', async (p, editor) => {
   await editor.waitFor()
   await p.evaluate(() => {
     const key = 'sm-terminal-workspace-v1'
-    // Force a changed layout even when the initial debounce has already fired.
-    localStorage.setItem(key, JSON.stringify({
-      panes: [], layout: null, activePaneId: null, selectedDir: '/previous'
-    }))
     const set = Storage.prototype.setItem
     Storage.prototype.setItem = function (k, value) {
       if (k === key) throw Error('layout quota exceeded')
       return set.call(this, k, value)
     }
   })
+  await p.getByTitle(/^新建默认目录/).click()
+  await p.getByTitle(/^新建默认目录：\/demo\/changed/).waitFor()
   await editor.fill('save independently from layout')
   await flush(p)
   const dialog = p.getByRole('dialog')

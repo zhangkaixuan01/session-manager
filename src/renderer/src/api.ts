@@ -211,6 +211,7 @@ export const api = {
   openWebLink: (url: string) => invoke<void>('open_web_link', { url }),
 
   appInfo: () => invoke<AppInfo>('app_info'),
+  markWorkspaceSaved: () => invoke<void>('mark_workspace_saved'),
 
   copyText: (text: string) => writeText(text),
 

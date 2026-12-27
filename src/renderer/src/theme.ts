@@ -10,11 +10,11 @@ export function loadTheme(): Theme {
   return v === 'light' || v === 'dark' ? v : 'dark'
 }
 
-export function applyTheme(t: Theme): void {
+export function applyTheme(t: Theme, syncNative = true): void {
   document.documentElement.classList.toggle('dark', t === 'dark')
   document.documentElement.style.colorScheme = t
   // 同步主进程：标题栏/边框深浅（DWM）+ 原生窗口背景色
-  void api.setTheme(t).catch(() => {})
+  if (syncNative || readPreference(KEY) === t) void api.setTheme(t).catch(() => {})
 }
 
 export function saveTheme(t: Theme): void {

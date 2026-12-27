@@ -155,6 +155,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             commands::terminal::pty_detect_session,
             commands::terminal::resolve_git_branch,
             window::set_theme,
+            window::mark_workspace_saved,
             window::set_window_attention,
             commands::desktop::notify_desktop,
             commands::desktop::open_external,

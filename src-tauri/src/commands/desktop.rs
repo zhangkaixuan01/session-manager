@@ -39,7 +39,10 @@ pub(crate) fn open_web_link(app: tauri::AppHandle, url: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub(crate) fn app_info(app: tauri::AppHandle) -> Value {
+pub(crate) fn app_info(
+    app: tauri::AppHandle,
+    ui_state: tauri::State<'_, crate::window::SharedUiState>,
+) -> Value {
     updater::signal_ready(&app.package_info().version.to_string());
     let mut installed = json!({});
     let mut versions = json!({});
@@ -54,6 +57,7 @@ pub(crate) fn app_info(app: tauri::AppHandle) -> Value {
         }
     }
     json!({
+        "workspaceSaved": ui_state.lock().map(|state| state.1.workspace_saved).unwrap_or(true),
         "version": app.package_info().version.to_string(),
         "os": std::env::consts::OS,
         "homeDir": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),

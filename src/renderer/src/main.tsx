@@ -7,7 +7,7 @@ import { applyTheme, loadTheme } from './theme'
 import './assets/main.css'
 
 // 渲染前同步主题，避免深浅色闪烁
-applyTheme(loadTheme())
+applyTheme(loadTheme(), false)
 
 const queryClient = new QueryClient({
   defaultOptions: {

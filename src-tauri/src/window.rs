@@ -10,9 +10,18 @@ fn default_theme_str() -> String {
     "dark".to_owned()
 }
 
+// Older releases always wrote a workspace on startup. A missing field in
+// an existing preferences file is different from a new installation.
+fn legacy_workspace_saved() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UiWindowState {
+    // Keep only a presence flag outside WebView storage, never the pane data.
+    #[serde(default = "legacy_workspace_saved")]
+    pub(crate) workspace_saved: bool,
     #[serde(default = "default_theme_str")]
     theme: String,
     x: Option<i32>,
@@ -26,6 +35,7 @@ pub(crate) struct UiWindowState {
 impl Default for UiWindowState {
     fn default() -> Self {
         Self {
+            workspace_saved: false,
             theme: default_theme_str(),
             x: None,
             y: None,
@@ -176,6 +186,18 @@ pub(crate) fn initialize(app: &tauri::App, local_data_dir: Option<PathBuf>) {
 }
 
 #[tauri::command]
+pub(crate) fn mark_workspace_saved(ui_state: State<'_, SharedUiState>) -> Result<()> {
+    let mut guard = ui_state.lock().map_err(|e| e.to_string())?;
+    if !guard.1.workspace_saved {
+        guard.1.workspace_saved = true;
+        drop(guard);
+        let shared = ui_state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || flush_ui_window_state(&shared));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) fn set_theme(
     window: tauri::WebviewWindow,
     ui_state: State<'_, SharedUiState>,
@@ -218,6 +240,18 @@ pub(crate) fn set_window_attention(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguish_missing_webview_data_from_first_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("window.json");
+        let first = load_ui_window_state(Some(&path));
+        assert!(!first.workspace_saved);
+        fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
+        assert!(!load_ui_window_state(Some(&path)).workspace_saved);
+        fs::write(&path, br#"{"theme":"light","maximized":false}"#).unwrap();
+        assert!(load_ui_window_state(Some(&path)).workspace_saved);
+    }
+
     #[test]
     fn late_window_writes_use_latest_snapshot() {
         let tmp = tempfile::tempdir().unwrap();

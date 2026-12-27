@@ -1,7 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../../api'
-import { useState, type ReactNode } from 'react'
-import { BACKUP_LAYOUT_KEY, STORAGE_LAYOUT_KEY, parseLayout } from './workspaceStorage'
+import { api, isTauriRuntime } from '../../api'
+import { useEffect, useState, type ReactNode } from 'react'
+import { BACKUP_LAYOUT_KEY, STORAGE_LAYOUT_KEY, parseLayout, writeLayout, type PersistedWorkspaceSnapshot } from './workspaceStorage'
+
+const emptyLayout: PersistedWorkspaceSnapshot = {
+  version: 1, layout: null, panes: [], activePaneId: null, selectedDir: ''
+}
 
 function inspect() {
   try {
@@ -13,7 +17,7 @@ function inspect() {
 
 function inspectStored() {
   const original = localStorage.getItem(STORAGE_LAYOUT_KEY)
-  if (original === null) return null
+  if (original === null) return isTauriRuntime() ? { missing: true } as const : null
   try {
     parseLayout(original)
     return null
@@ -36,14 +40,50 @@ export function WorkspaceRecovery({ children }: { children: ReactNode }) {
   const [exporting, setExporting] = useState(false)
   const [external, setExternal] = useState<string | null>(null)
   // The updater requires the app_info startup receipt even while the user is choosing a layout.
-  useQuery({
+  const info = useQuery({
     queryKey: ['appInfo'],
     queryFn: () => api.appInfo(),
     enabled: !!problem,
     staleTime: Infinity
   })
+  const missing = !!problem && 'missing' in problem
+  useEffect(() => {
+    if (!missing || !info.isSuccess) return
+    // Recheck after native startup. Never auto-start a stale backup or
+    // assume a previously initialized store is a first run.
+    const next = inspect()
+    if (!next || !('missing' in next)) setProblem(next)
+    else if (!info.data.workspaceSaved) setProblem(null)
+  }, [missing, info.isSuccess, info.data])
   if (!problem) return children
 
+  if ('missing' in problem) {
+    if (info.isPending || (info.isSuccess && !info.data.workspaceSaved))
+      return <main role="status" className="p-6 text-sm">正在核对工作区…</main>
+    const startEmpty = () => {
+      const next = inspect()
+      if (!next || !('missing' in next)) return setProblem(next)
+      try {
+        writeLayout(emptyLayout, null)
+        setProblem(null)
+      } catch (err) {
+        setError('暂时无法建立空布局。' + String(err))
+      }
+    }
+    return (
+      <main className="grid h-full place-items-center bg-[var(--sm-canvas)] text-[var(--sm-fg)]">
+        <section role="alert" className="max-w-md space-y-4 p-6 text-sm">
+          <h1 className="font-semibold">暂未读到上次的工作区</h1>
+          <p>已暂停自动启动和保存。请先重新读取，仍未恢复时退出并重新打开应用。确认已清除本地数据后，可从空布局开始。</p>
+          {error && <p className="text-red-500">{error}</p>}
+          <div className="flex gap-3">
+            <button className="rounded border px-3 py-2" onClick={() => window.location.reload()}>重新读取工作区</button>
+            <button className="rounded border px-3 py-2" onClick={startEmpty}>从空布局开始</button>
+          </div>
+        </section>
+      </main>
+    )
+  }
   if ('unavailable' in problem) {
     return (
       <main className="grid h-full place-items-center bg-[var(--sm-canvas)] text-[var(--sm-fg)]">
@@ -75,8 +115,7 @@ export function WorkspaceRecovery({ children }: { children: ReactNode }) {
       }
       if (!exportFirst)
         localStorage.setItem(STORAGE_LAYOUT_KEY + '-damaged-' + Date.now(), problem.original)
-      if (next === null) localStorage.removeItem(STORAGE_LAYOUT_KEY)
-      else localStorage.setItem(STORAGE_LAYOUT_KEY, next)
+      localStorage.setItem(STORAGE_LAYOUT_KEY, next ?? JSON.stringify(emptyLayout))
       setProblem(null)
     } catch (err) {
       setError('无法备份或恢复布局，原布局已保留。' + String(err))

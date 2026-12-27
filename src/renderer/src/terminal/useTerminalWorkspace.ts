@@ -140,6 +140,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   )
 
   const { snapshotError, persistSnapshot } = useWorkspaceSnapshot({
+    initialRaw: initial.raw,
     layout,
     panes,
     activePaneId,

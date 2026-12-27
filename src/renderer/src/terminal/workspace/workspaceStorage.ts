@@ -145,19 +145,22 @@ export function parseLayout(raw: string): PersistedWorkspaceSnapshot {
   return parsed
 }
 
-export function writeLayout(snapshot: PersistedWorkspaceSnapshot) {
+export function writeLayout(snapshot: PersistedWorkspaceSnapshot, expected: string | null) {
   const next = JSON.stringify(snapshot)
   const prev = localStorage.getItem(STORAGE_LAYOUT_KEY)
-  if (prev === next) return
+  if (prev === next) return next
+  if (prev !== expected) throw Error('存储中的布局已变化，请先重新打开应用核对。')
   parseLayout(next)
   if (prev !== null) {
     parseLayout(prev)
     localStorage.setItem(BACKUP_LAYOUT_KEY, prev)
   }
   localStorage.setItem(STORAGE_LAYOUT_KEY, next)
+  return next
 }
 
 export function loadInitialWorkspace(): {
+  raw: string | null
   layout: SplitLayoutNode | null
   panes: Record<string, TerminalPaneModel>
   activePaneId: string | null
@@ -165,7 +168,7 @@ export function loadInitialWorkspace(): {
 } {
   try {
     const raw = localStorage.getItem(STORAGE_LAYOUT_KEY)
-    if (raw === null) return { layout: null, panes: {}, activePaneId: null, selectedDir: '' }
+    if (raw === null) return { raw, layout: null, panes: {}, activePaneId: null, selectedDir: '' }
     const parsed = uniqueBindings(parseLayout(raw))
     const panes: Record<string, TerminalPaneModel> = {}
     const now = Date.now()
@@ -241,6 +244,7 @@ export function loadInitialWorkspace(): {
     const leaves = collectLeafIds(cleanLayout)
     if (!cleanLayout || leaves.length === 0) {
       return {
+        raw,
         layout: null,
         panes: {},
         activePaneId: null,
@@ -257,12 +261,13 @@ export function loadInitialWorkspace(): {
       model.bootDelayMs = leafId === active ? 0 : Math.min(450, bgOrder++ * 90)
     }
     return {
+      raw,
       layout: cleanLayout,
       panes,
       activePaneId: active ?? null,
       selectedDir: typeof parsed.selectedDir === 'string' ? parsed.selectedDir : ''
     }
   } catch {
-    return { layout: null, panes: {}, activePaneId: null, selectedDir: '' }
+    return { raw: null, layout: null, panes: {}, activePaneId: null, selectedDir: '' }
   }
 }

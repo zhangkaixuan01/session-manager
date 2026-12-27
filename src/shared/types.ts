@@ -87,6 +87,7 @@ export interface ConvertResult {
 }
 
 export interface AppInfo {
+  workspaceSaved?: boolean
   trial?: boolean
   installKind?: UpdateInstallKind
   /** 应用版本（package.json version） */
