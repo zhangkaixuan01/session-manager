@@ -282,8 +282,17 @@ async function setup(browser, scenario) {
           }
         if (cmd === 'load_doc_workspace' && s === 'term-compact') return { width: 700, tabs: [] }
         if (cmd === 'load_todos' || cmd === 'list_project_docs') return []
+        if (cmd === 'cancel_session_search') {
+          state.cancelledSearch = a
+          return
+        }
         if (cmd === 'search_session_contents') {
+          if (s === 'cancel-search') {
+            state.pendingSearch = a
+            return new Promise(resolve => { state.finishSearch = () => resolve({ hits: {} }) })
+          }
           state.searches = (state.searches ?? 0) + 1
+          if (s === 'history-identity') return { hits: { 'codex:abcd': '同名检索' }, bySource: { 'codex:abcd:/demo/B': '同名检索', 'codex:replaced:/demo/codex0': '同名检索' } }
           return {
             hits: state.hit ? { 'codex:abcd': '库存调整' } : {},
             incomplete: 0,
@@ -291,6 +300,10 @@ async function setup(browser, scenario) {
           }
         }
         if (cmd === 'convert_session') {
+          if (s === 'stale-conversion') {
+            state.conversionArgs = a.args
+            if (a.args.contentRevision !== 'updated') throw Error('源会话已变化，请刷新列表并重新选择')
+          }
           if (s === 'term-background') await new Promise((resolve) => (state.convert = resolve))
           state.conversions = (state.conversions ?? 0) + 1
           return {
@@ -310,6 +323,8 @@ async function setup(browser, scenario) {
             'term-background',
             'missing-cli',
             'long-hit',
+            'history-identity',
+            'stale-conversion',
             'virtual',
             'double-click',
             'term-binding',
@@ -338,6 +353,7 @@ async function setup(browser, scenario) {
               providerId: id,
               sessionId: i === 0 ? 'abcd' : 'id' + i,
               title: s === 'more' ? '发布记录' : (s === 'late-list' ? '任务' : '') + id + '-' + i,
+              editableTitle: s === 'rename' && i === 0 ? 'a'.repeat(200) + '  结尾' : undefined,
               projectDir:
                 s === 'more'
                   ? i % 2
@@ -351,6 +367,13 @@ async function setup(browser, scenario) {
               running: false
             })
           )
+          if (s === 'stale-conversion') {
+            rows[0].contentRevision = state.edited ? 'updated' : 'original'
+          }
+          if (s === 'history-identity') {
+            rows[0].contentRevision = state.edited ? 'edited' : 'original'
+            rows.push({ ...rows[0], sourcePath: '/demo/B', title: '目标 B' })
+          }
           const broken = s === 'scan' && !state.recovered
           return {
             sessions: broken && !state.partial ? [] : rows,
@@ -373,6 +396,17 @@ async function setup(browser, scenario) {
                 }
               ]
             : []
+        if (s === 'history-identity' && cmd === 'export_session') {
+          state.exported = a.args
+          return new Promise(resolve => { state.finishExport = () => resolve(2) })
+        }
+        if (s === 'history-identity' && cmd === 'preview_session') {
+          const text = a.args.sourcePath + '-' + a.args.contentRevision
+          return { messages: [{ role: 'user', text }], warning: '记录不完整' }
+        }
+        if (s === 'stale-conversion' && cmd === 'preview_session') {
+          return { messages: [{ role: 'user', text: 'snapshot-' + a.args.contentRevision }] }
+        }
         if (cmd === 'preview_session') {
           state.previewReads++
           if (state.reply) return { messages: state.reply }

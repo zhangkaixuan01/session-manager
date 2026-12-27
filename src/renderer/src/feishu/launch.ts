@@ -257,6 +257,7 @@ export class Launcher {
           now.status === 'exited' ||
           now.boundProviderId !== provider ||
           now.boundSessionId !== snapshot.boundSessionId ||
+          (now.boundSourcePath && now.boundSourcePath !== session.sourcePath) ||
           now.boundSessionId?.toLowerCase() !== session.sessionId.toLowerCase() ||
           !this.projects.includes(cwd)
         )
@@ -338,9 +339,9 @@ export class Launcher {
     }
     if (!this.projects.includes(cwd) || !this.engines.includes(provider))
       throw Error('项目或引擎不可用。')
-    if (
+    const currentSession =
       session &&
-      (!allSessions.some(
+      allSessions.find(
         (s) =>
           s.providerId === provider &&
           s.sourcePath === session.sourcePath &&
@@ -348,18 +349,20 @@ export class Launcher {
           s.projectDir === cwd &&
           !s.running &&
           !s.archived
-      ) ||
-        ownerOf(workspace.panes, provider, session.sessionId))
-    )
+      )
+    if (session && (!currentSession || ownerOf(workspace.panes, provider, session.sessionId)))
       throw Error('会话状态已变化，请刷新。')
     if (fork) {
       const now = workspace.panes[fork.id]
+      if (now?.structured && !now.boundSourcePath)
+        throw Error('会话历史尚未就绪，请稍后刷新再接续。')
       if (
         !samePane(fork, now) ||
         !canSharePane(now, this.projects, allSessions) ||
         now.status !== 'idle' ||
         now.cwd !== cwd ||
         now.boundProviderId !== provider ||
+        now.boundSourcePath !== fork.boundSourcePath ||
         !['codex', 'claude'].includes(provider) ||
         !now.boundSessionId ||
         now.turnSeq !== fork.turnSeq
@@ -369,7 +372,7 @@ export class Launcher {
     const id = workspace.createPane({
       cwd,
       launchKind: provider,
-      customTitle: sharedSessionTitle(title) || null,
+      customTitle: currentSession?.editableTitle ?? (sharedSessionTitle(title) || null),
       background: true,
       structured: provider === 'codex' || provider === 'gemini',
       boundSessionId: session?.sessionId,

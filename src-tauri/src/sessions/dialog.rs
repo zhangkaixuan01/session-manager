@@ -1,8 +1,9 @@
+use super::visibility::{Branch, ClaudeLineage, CodexTimeline};
 use super::{candidate, text, REMINDER_RE};
 use crate::model::{Preview, PreviewMessage, Provider, Result};
 use crate::storage;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::Path;
 
 fn count_images(content: &Value) -> usize {
@@ -37,21 +38,37 @@ pub fn preview(path: &Path, provider: Provider) -> Result<Preview> {
 }
 
 pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
+    dialog_checked(path, provider, full, &|| Ok(()), false)
+}
+
+pub(crate) fn dialog_checked(
+    path: &Path,
+    provider: Provider,
+    full: bool,
+    check: &dyn Fn() -> Result<()>,
+    search: bool,
+) -> Result<Preview> {
     if provider == Provider::Gemini {
-        return crate::gemini::dialog(path, full);
+        return crate::gemini::dialog_checked(path, full, check);
     }
     // Determine the active Claude lineage before merging fragments or applying
     // the preview budget. Only retain links in the first pass, never discarded bodies.
     let stamp = || {
         std::fs::metadata(path)
             .ok()
-            .map(|s| (s.len(), s.modified().ok()))
+            .map(|s| super::content_revision(&s))
     };
-    let initial_stamp = (provider == Provider::Claude).then(stamp);
+    let initial_stamp = stamp();
     let active = if provider == Provider::Claude {
-        claude_lineage(path)?
+        let mut lineage = ClaudeLineage::default();
+        let mut records = storage::Records::open(path, false)?;
+        while let Some(v) = records.next_record()? {
+            check()?;
+            lineage.observe(&v);
+        }
+        lineage.finish()
     } else {
-        None
+        Branch::default()
     };
     let max_messages = if full { usize::MAX } else { 500 };
     let max_bytes = if full { usize::MAX } else { 1024 * 1024 };
@@ -61,7 +78,47 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
     let mut total_bytes = 0usize;
     let mut truncated = false;
     let mut previous_id = String::new();
+    let mut timeline = CodexTimeline::default();
+    let mut index = 0;
     while let Some(v) = input.next_record()? {
+        check()?;
+        if provider == Provider::Codex {
+            if search
+                && v["type"] == "session_meta"
+                && v["payload"]["source"].get("subagent").is_some()
+            {
+                return Ok(Preview {
+                    session_id: None,
+                    warning: None,
+                    messages: vec![],
+                    truncated: false,
+                });
+            }
+            if timeline.rolled_back() {
+                index += 1;
+                if !timeline.contains(index - 1) {
+                    continue;
+                }
+            } else {
+                timeline.observe(index, &v);
+                index += 1;
+                if timeline.rolled_back() {
+                    // Only rolled-back transcripts require a second pass. A
+                    // rollback may restore messages evicted by the preview cap.
+                    while let Some(v) = input.next_record()? {
+                        check()?;
+                        timeline.observe(index, &v);
+                        index += 1;
+                    }
+                    input = storage::Records::open(path, false)?;
+                    messages.clear();
+                    total_bytes = 0;
+                    truncated = false;
+                    index = 0;
+                    continue;
+                }
+            }
+        }
         if session_id.is_none() {
             session_id = if provider == Provider::Claude {
                 v["sessionId"].as_str()
@@ -75,10 +132,8 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
             .map(str::to_owned);
         }
         let (p, role) = if provider == Provider::Claude {
-            if let (Some(branch), Some(id)) = (&active, v["uuid"].as_str()) {
-                if !id.is_empty() && !branch.contains(id) {
-                    continue;
-                }
+            if !active.contains(&v) {
+                continue;
             }
             let kind = v["type"].as_str().unwrap_or_default();
             if (kind != "user" && kind != "assistant")
@@ -159,10 +214,10 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
         }
     }
 
-    let warning = if initial_stamp.is_some_and(|before| before != stamp()) {
+    let warning = if initial_stamp != stamp() {
         Some("会话正在写入，当前内容可能不完整，请刷新后重试".to_string())
     } else {
-        input.warning()
+        input.warning().or(active.warning).or(timeline.warning)
     };
     Ok(Preview {
         messages: messages.into(),
@@ -170,37 +225,4 @@ pub fn dialog(path: &Path, provider: Provider, full: bool) -> Result<Preview> {
         warning,
         truncated,
     })
-}
-
-fn claude_lineage(path: &Path) -> Result<Option<HashSet<String>>> {
-    let mut records = storage::Records::open(path, false)?;
-    let mut parents = HashMap::new();
-    let mut tip = None;
-    while let Some(v) = records.next_record()? {
-        let Some(id) = v["uuid"].as_str().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let parent = v["parentUuid"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        parents.insert(id.to_owned(), parent);
-        if matches!(v["type"].as_str(), Some("assistant" | "user"))
-            && v["isMeta"] != true
-            && v["isSidechain"] != true
-        {
-            tip = Some(id.to_owned());
-        }
-    }
-    if tip.is_none() {
-        return Ok(None);
-    }
-    let mut active = HashSet::new();
-    while let Some(id) = tip {
-        tip = parents.remove(&id).flatten();
-        if !active.insert(id) {
-            break;
-        }
-    }
-    Ok(Some(active))
 }

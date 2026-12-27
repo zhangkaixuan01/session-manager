@@ -73,6 +73,58 @@ async function connect(p, remember = false, confirm = false) {
   return { send, click, open }
 }
 
+test('term-feishu-todos-drag', async (p) => {
+  const { send } = await connect(p)
+  await p.getByTitle(/文档与待办/).first().click()
+  const zone = p.locator('[data-sm-todo-zone]')
+  await zone.getByPlaceholder('添加今日待办…').waitFor()
+  for (const label of ['A', 'B', 'C']) await send('text', '待办：' + label)
+  const pointer = async (name) => {
+    const box = await zone.getByText(name, { exact: true }).boundingBox()
+    await p.mouse.move(box.x + box.width / 2, box.y + box.height * 0.85)
+  }
+  const drag = async () => {
+    await pointer('A')
+    await p.mouse.down()
+    await pointer('C')
+    await p.waitForFunction(() => document.body.style.cursor === 'grabbing')
+  }
+  for (const cancel of ['Escape', 'blur', 'pointercancel']) {
+    await drag()
+    if (cancel === 'Escape') {
+      const list = await send('text', '待办')
+      const selectB = controls(list).filter((b) => b.text.content === '处理')[1]
+      const detail = await send('button', selectB.value.sm)
+      assert.match(JSON.stringify(detail), /"B"/)
+      await send('button', controls(detail).find((b) => b.text.content === '标记完成').value.sm)
+    }
+    await send('text', '待办 ' + cancel)
+    if (cancel === 'Escape') await p.keyboard.press(cancel)
+    else await p.evaluate((event) => window.dispatchEvent(new Event(event)), cancel)
+    await p.mouse.up()
+    await zone.getByText(cancel, { exact: true }).waitFor()
+    assert.equal(await zone.getByRole('checkbox', { checked: true }).count(), 1)
+    assert.equal(await zone.getByRole('checkbox').first().getAttribute('aria-checked'), 'false')
+    assert.equal(await zone.locator('span').filter({ hasText: /^[AC]$/ }).first().textContent(), 'A')
+  }
+
+  await drag()
+  await send('text', '待办 并发新增')
+  await p.mouse.up()
+  await p.waitForFunction(() => {
+    const order = (s) => state.todos.find((it) => it.text === s)?.sortOrder
+    return order('C') < order('A')
+  })
+  await zone.getByTitle('删除此条').first().click()
+  await send('text', '待办 撤销期间新增')
+  await zone.getByText('撤销删除', { exact: true }).click()
+  await p.waitForFunction(() => state.todos.length === 8)
+  const rows = await p.evaluate(() => state.todos)
+  assert.deepEqual(rows.filter((r) => r.completed).map((r) => r.text), ['B'])
+  assert.ok(rows.some((r) => r.text === '撤销期间新增'))
+  assert.equal(rows.filter((r) => !r.completed).sort((a, b) => a.sortOrder - b.sortOrder)[0].text, 'C')
+})
+
 test('term-feishu-todos', async (p) => {
   // Reproduce a message arriving after pairing but before the lazy drawer
   // has finished its initial disk read.

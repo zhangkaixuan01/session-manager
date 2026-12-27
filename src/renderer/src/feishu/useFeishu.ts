@@ -41,6 +41,7 @@ function setMode(mode: ReturnType<typeof startupMode>) {
 interface Status {
   phase: 'off' | 'connecting' | 'online' | 'paired' | 'retry'
   code?: string
+  codeExpiresAt?: number
   problem?: string
   settings?: Settings
   saved?: boolean
@@ -243,24 +244,33 @@ export function useFeishu(workspace: WorkspaceData) {
       if (!live()) return
       if (event.kind === 'retry') {
         bot.connectionChanged(false)
-        setStatus((s) => ({ ...s, phase: 'retry', code: undefined, problem: event.text }))
+        setStatus((s) => ({
+          ...s,
+          phase: 'retry',
+          code: undefined,
+          codeExpiresAt: undefined,
+          problem: event.text
+        }))
         return
       }
       if (event.kind === 'online') {
         checks.receive(event)
         bot.connectionChanged(true)
+        const online = !paired.current
+        const deadline = event.expiresAt ?? Date.now() + 600_000
         setStatus((s) => ({
           ...s,
-          phase: paired.current ? 'paired' : 'online',
+          phase: online ? 'online' : 'paired',
           problem: undefined,
-          code: event.text
+          code: online ? event.text : undefined,
+          codeExpiresAt: online ? deadline : undefined
         }))
         return
       }
       if (event.kind === 'paired') {
         bot.connectionChanged(true)
         authorize()
-        setStatus((s) => ({ ...s, phase: 'paired', code: undefined }))
+        setStatus((s) => ({ ...s, phase: 'paired', code: undefined, codeExpiresAt: undefined }))
         if (saveOnPair) void remember()
       }
       if (!paired.current) return
@@ -271,6 +281,18 @@ export function useFeishu(workspace: WorkspaceData) {
         if (live()) setStatus((s) => ({ ...s, problem: String(err) }))
       })
     }
+  }
+
+  async function refreshPairing() {
+    const link = active.current
+    if (!link || status.phase !== 'online' || paired.current) return
+    const next = await invoke<BotEvent>('feishu_refresh_pairing', { link })
+    if (active.current !== link || paired.current) return
+    setStatus((s) =>
+      s.phase === 'online' && s.code === status.code
+        ? { ...s, code: next.text, codeExpiresAt: next.expiresAt }
+        : s
+    )
   }
 
   async function reconfigure(settings: Settings) {
@@ -359,6 +381,7 @@ export function useFeishu(workspace: WorkspaceData) {
     setOpen,
     port,
     status,
+    refreshPairing,
     blocked,
     label: connectionLabel(status),
     restoring,

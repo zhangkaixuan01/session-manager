@@ -73,7 +73,30 @@ pub fn convert_with_known_dirs(
     known_dirs: &[String],
 ) -> Result<Value> {
     let source = roots.verify(args.provider_id, &args.source_path, Some(&args.session_id))?;
+    let revision = || {
+        fs::metadata(&source)
+            .map(|meta| crate::sessions::content_revision(&meta))
+            .map_err(|err| err.to_string())
+    };
+    let original = revision()?;
+    if args
+        .content_revision
+        .as_ref()
+        .is_some_and(|selected| selected != &original)
+    {
+        return Err("源会话已变化，请刷新列表并重新选择".into());
+    }
     let mut src = read(roots, &source, args.provider_id, known_dirs)?;
+    // Large transcripts may change (including a rollback) while we decode
+    // the source or prepare the destination. Never publish a mixed snapshot.
+    let verify_source = || -> Result<()> {
+        if revision()? != original
+            || roots.verify(args.provider_id, &args.source_path, Some(&args.session_id))? != source
+        {
+            return Err("源会话在转换时发生变化，请刷新后重试".into());
+        }
+        Ok(())
+    };
     let target = match args.target_provider {
         Some(tp) if tp == args.provider_id => {
             return Err("目标引擎不能与源会话引擎相同".into());
@@ -156,21 +179,10 @@ pub fn convert_with_known_dirs(
             parent = Some(uid);
         }
         lines.push(json!({"type":"custom-title","customTitle":title,"sessionId":id}));
+        verify_source()?;
         storage::write_new(&file, &lines)?;
         file
     } else if target == Provider::Gemini {
-        let (chats_dir, project_hash) =
-            crate::gemini::ensure_project_chats_dir(&roots.gemini, &src.cwd)?;
-        let ts_slug = Utc::now().format("%Y-%m-%dT%H-%M").to_string();
-        let short_id: String = id.chars().take(8).collect();
-        let mut filename = format!("session-{ts_slug}-{short_id}.jsonl");
-        let mut collision = 1usize;
-        while chats_dir.join(&filename).exists() {
-            filename = format!("session-{ts_slug}-{collision}-{short_id}.jsonl");
-            collision += 1;
-        }
-        let file = chats_dir.join(filename);
-
         let mut outputs_by_call: HashMap<&str, &Output> = HashMap::new();
         for row in &src.rows {
             for o in &row.outputs {
@@ -181,7 +193,6 @@ pub fn convert_with_known_dirs(
         let mut lines = Vec::with_capacity(src.rows.len() + 1);
         lines.push(json!({
             "sessionId": id,
-            "projectHash": project_hash,
             "startTime": storage::iso(src.created.or(Some(now_ms))),
             "lastUpdated": storage::iso(Some(now_ms)),
             "kind": "main",
@@ -250,8 +261,8 @@ pub fn convert_with_known_dirs(
             }
         }
 
-        storage::write_new(&file, &lines)?;
-        file
+        verify_source()?;
+        crate::gemini::write_project_chat(&roots.gemini, &src.cwd, &id, &mut lines)?
     } else {
         let meta = baseline
             .iter()
@@ -344,6 +355,7 @@ pub fn convert_with_known_dirs(
                 );
             }
         }
+        verify_source()?;
         storage::write_new(&file, &lines)?;
         let first = src
             .rows

@@ -39,7 +39,7 @@ export const TodoPanel = memo(function TodoPanel({
     selectedDate,
     setSelectedDate,
     items,
-    setItems,
+    mutate,
     itemsRef,
     todayKeyRef,
     selectedDateRef,
@@ -52,7 +52,8 @@ export const TodoPanel = memo(function TodoPanel({
     isToday,
     dayItems,
     completedCount,
-    dateStatsMap
+    dateStatsMap,
+    futureDates
   } = useDailyTodos()
 
   const [dateMenuPos, setDateMenuPos] = useState<CalendarPosition | null>(null)
@@ -65,7 +66,7 @@ export const TodoPanel = memo(function TodoPanel({
 
   const dateBtnRef = useRef<HTMLButtonElement | null>(null)
 
-  const editing = useTodoEditing({ setSelectedDate, setItems, todayKeyRef })
+  const editing = useTodoEditing({ mutate, itemsRef })
   const {
     newText,
     setNewText,
@@ -76,7 +77,7 @@ export const TodoPanel = memo(function TodoPanel({
     handleDeleteTodo
   } = editing
 
-  useRemoteTodos(remoteTodos, { itemsRef, setItems, ready, editingId, flush })
+  useRemoteTodos(remoteTodos, { itemsRef, mutate, ready, editingId, flush })
 
   // A native close request can arrive before the focused field receives blur.
   // Commit through React before asking the snapshot writer for its latest value.
@@ -85,7 +86,10 @@ export const TodoPanel = memo(function TodoPanel({
   useEffect(() => {
     if (!flushRef) return
     flushRef.current = {
-      pending: () => pending() || !!editor.current.editingId,
+      pending: () => {
+        const current = editor.current
+        return pending() || !!current.editingId || !!current.draftError || current.composing.current
+      },
       flush: async () => {
         const current = editor.current
         if (current.composing.current) throw new Error('请先完成待办输入法选字')
@@ -157,14 +161,22 @@ export const TodoPanel = memo(function TodoPanel({
   }, [dateMenuPos])
 
   const drag = useTodoDrag({
-    setItems,
+    mutate,
     editingId,
     setDateMenuPos,
     setTodoCtxMenu,
-    itemsRef,
     selectedDateRef,
     dayItems
   })
+  const lastDay = futureDates.at(-1) ?? todayKey
+  const nextDay =
+    selectedDate < todayKey
+      ? shiftDateKey(selectedDate, 1)
+      : futureDates.find((day) => day > selectedDate)
+  const previousDay =
+    selectedDate > todayKey
+      ? (futureDates.findLast((day) => day < selectedDate) ?? todayKey)
+      : shiftDateKey(selectedDate, -1)
 
   if (!ready) {
     return (
@@ -226,7 +238,7 @@ export const TodoPanel = memo(function TodoPanel({
           <button
             type="button"
             title="前一天"
-            onClick={() => setSelectedDate((d) => shiftDateKey(d, -1))}
+            onClick={() => setSelectedDate(previousDay)}
             className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
           >
             <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -247,13 +259,8 @@ export const TodoPanel = memo(function TodoPanel({
           <button
             type="button"
             title="后一天"
-            disabled={selectedDate >= todayKey}
-            onClick={() =>
-              setSelectedDate((d) => {
-                const next = shiftDateKey(d, 1)
-                return next > todayKey ? todayKey : next
-              })
-            }
+            disabled={!nextDay}
+            onClick={() => nextDay && setSelectedDate(nextDay)}
             className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)] disabled:pointer-events-none disabled:opacity-30"
           >
             <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -291,6 +298,16 @@ export const TodoPanel = memo(function TodoPanel({
           )}
         </div>
       </div>
+
+      {isToday && futureDates.length > 0 && (
+        <button
+          type="button"
+          className="shrink-0 border-b border-[var(--sm-border)] px-3 py-1 text-left text-[11px] text-[var(--sm-fg-subtle)] hover:underline"
+          onClick={() => setSelectedDate(futureDates[0])}
+        >
+          有日期晚于今天的记录，查看 {futureDates[0]} →
+        </button>
+      )}
 
       {/* 2. 今日快速添加输入框（回车直接入列并保持焦点连续添加，长文本自动换行增高） */}
       {isToday ? (
@@ -336,7 +353,11 @@ export const TodoPanel = memo(function TodoPanel({
         </div>
       ) : (
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--sm-border)] bg-[var(--sm-inset)]/60 px-3 py-1 text-[11px] text-[var(--sm-muted)]">
-          <span>该日未完成项已自动顺延至今日</span>
+          <span>
+            {selectedDate > todayKey
+              ? '日期晚于今天，勾选或恢复将移到今日'
+              : '该日未完成项已自动顺延至今日'}
+          </span>
           <button
             type="button"
             onClick={() => setSelectedDate(todayKey)}
@@ -352,13 +373,30 @@ export const TodoPanel = memo(function TodoPanel({
         setDateMenuPos={setDateMenuPos}
         setTodoCtxMenu={setTodoCtxMenu}
         isToday={isToday}
-        dayItems={dayItems}
+        dayItems={drag.visibleItems}
         drag={drag}
         editing={editing}
       />
 
+      {editing.lastDeleted && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-3 py-1 text-[11px]"
+        >
+          <span className="truncate">已删除 · {editing.lastDeleted.text}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded px-1.5 py-1 font-medium underline hover:bg-[var(--sm-hover-strong)]"
+            onClick={editing.undoDelete}
+          >
+            撤销删除
+          </button>
+        </div>
+      )}
+
       <TodoCalendar
         todayKey={todayKey}
+        lastDay={lastDay}
         selectedDate={selectedDate}
         setSelectedDate={setSelectedDate}
         dateMenuPos={dateMenuPos}

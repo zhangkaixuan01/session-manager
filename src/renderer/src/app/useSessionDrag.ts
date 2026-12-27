@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SessionMeta } from '@shared/types'
 import { dropZoneToSplit, resolveDropZone } from '../terminal/splitTree'
 import type { HoveredPaneDropTarget, SessionDragState } from '../terminal/TerminalStage'
@@ -16,10 +16,14 @@ export function useSessionDrag({
   const dragGhostRef = useRef<HTMLDivElement | null>(null)
 
   const suppressClickUntilRef = useRef<number>(0)
+  const cleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => cleanup.current?.(), [])
 
   // Pointer Events 内部拖拽历史会话至右侧分屏（GPU translate3d 直驱幽灵胶囊，0 React 全树重渲染）
   const startPointerDrag = useCallback(
     (session: SessionMeta, startEvent: React.PointerEvent) => {
+      if (cleanup.current) return
+      const { pointerId } = startEvent
       const startX = startEvent.clientX
       const startY = startEvent.clientY
       let dragging = false
@@ -29,25 +33,23 @@ export function useSessionDrag({
       let latestY = startY
 
       const computeTarget = (cx: number, cy: number): HoveredPaneDropTarget | null => {
-        const els = document.elementsFromPoint(cx, cy)
-        for (const el of els) {
-          if (el instanceof HTMLElement && el.dataset.paneCardId) {
-            const box = el.getBoundingClientRect()
-            return {
-              paneId: el.dataset.paneCardId,
-              zone: resolveDropZone(box, cx, cy)
-            }
+        const hit = document.elementFromPoint(cx, cy)
+        const stage = hit?.closest('[data-terminal-stage]')
+        if (!stage) return null
+        const card = hit?.closest<HTMLElement>('[data-pane-card-id]')
+        if (card?.dataset.paneCardId) {
+          return {
+            paneId: card.dataset.paneCardId,
+            zone: resolveDropZone(card.getBoundingClientRect(), cx, cy)
           }
         }
-        for (const el of els) {
-          if (el instanceof HTMLElement && 'terminalStage' in el.dataset) {
-            return { paneId: null, zone: 'center' }
-          }
-        }
-        return null
+        // Only the empty launchpad accepts a drop outside a pane. A compact
+        // tab, split handle or menu isn't an implicit target.
+        return stage.querySelector('[data-pane-card-id]') ? null : { paneId: null, zone: 'center' }
       }
 
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         latestX = ev.clientX
         latestY = ev.clientY
         const dist = Math.hypot(latestX - startX, latestY - startY)
@@ -75,6 +77,7 @@ export function useSessionDrag({
       }
 
       const cleanupDrag = () => {
+        cleanup.current = null
         if (dragRafId !== null) {
           cancelAnimationFrame(dragRafId)
           dragRafId = null
@@ -88,7 +91,8 @@ export function useSessionDrag({
         setHoveredDropTarget(null)
       }
 
-      const onCancel = () => {
+      const onCancel = (ev?: Event) => {
+        if (ev instanceof PointerEvent && ev.pointerId !== pointerId) return
         if (dragging) {
           suppressClickUntilRef.current = Date.now() + 180
         }
@@ -103,9 +107,12 @@ export function useSessionDrag({
         }
       }
 
-      const onUp = () => {
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         const wasDragging = dragging
-        const dropTarget = currentTarget
+        // A release can beat the next animation frame. Never act on the last
+        // painted target when the pointer has already left that pane.
+        const dropTarget = wasDragging ? computeTarget(ev.clientX, ev.clientY) : null
         cleanupDrag()
         if (wasDragging) {
           suppressClickUntilRef.current = Date.now() + 180
@@ -124,13 +131,14 @@ export function useSessionDrag({
         }
       }
 
+      cleanup.current = cleanupDrag
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
       window.addEventListener('pointercancel', onCancel)
       window.addEventListener('blur', onCancel)
       window.addEventListener('keydown', onKeyDown, true)
     },
-    [handleOpenSessionInTerminal]
+    [handleOpenSessionInTerminal, setPreviewing]
   )
 
   return { sessionDrag, hoveredDropTarget, dragGhostRef, suppressClickUntilRef, startPointerDrag }

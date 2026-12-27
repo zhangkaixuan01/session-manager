@@ -156,6 +156,7 @@ export function FeishuDialog({
             <FeishuConnectionInfo
               status={status}
               selfCheck={state.selfCheck}
+              refreshPairing={state.refreshPairing}
               onEdit={() => {
                 if (!status.settings) return
                 setConfirmForget(false)

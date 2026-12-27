@@ -109,10 +109,14 @@ fn read_titles(roots: &Roots, complete: &mut bool) -> HashMap<String, String> {
         let cols = columns(&db).unwrap_or_default();
         let has_name = cols.iter().any(|c| c == "name");
         let has_first = cols.iter().any(|c| c == "first_user_message");
-        let ts_expr = if cols.iter().any(|c| c == "updated_at_ms") {
-            "COALESCE(updated_at_ms, updated_at)"
-        } else {
-            "updated_at"
+        let ts_expr = match (
+            cols.iter().any(|c| c == "updated_at_ms"),
+            cols.iter().any(|c| c == "updated_at"),
+        ) {
+            (true, true) => "COALESCE(updated_at_ms, updated_at)",
+            (true, false) => "updated_at_ms",
+            (false, true) => "updated_at",
+            (false, false) => "0",
         };
         let name_expr = if has_name { "name" } else { "NULL" };
         let first_expr = if has_first {
@@ -155,7 +159,11 @@ fn read_titles(roots: &Roots, complete: &mut bool) -> HashMap<String, String> {
                     &mut map,
                     id,
                     chosen,
-                    if ts < 10_000_000_000 { ts * 1000 } else { ts },
+                    if ts < 10_000_000_000 {
+                        ts.saturating_mul(1000)
+                    } else {
+                        ts
+                    },
                 );
             }
         }
@@ -213,7 +221,11 @@ fn update_one(path: &Path, id: &str, title: &str, now_ms: i64, retry: bool) -> R
     if retry {
         // Never replay a stale rename on top of a later change by the CLI.
         if has("updated_at_ms") {
-            sql.push_str(" AND COALESCE(updated_at_ms,updated_at*1000,0) < ?");
+            sql.push_str(if has("updated_at") {
+                " AND COALESCE(updated_at_ms,updated_at*1000,0) < ?"
+            } else {
+                " AND COALESCE(updated_at_ms,0) < ?"
+            });
             params.push(SqlValue::Integer(now_ms));
         } else if has("updated_at") {
             sql.push_str(" AND COALESCE(updated_at,0) < ?");

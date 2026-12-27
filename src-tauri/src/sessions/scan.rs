@@ -1,5 +1,5 @@
-use super::cache::{stamp_nanos, Cache};
-use super::{basename, candidate, has_image_path, mtime, session_excerpt, text, UUID_RE};
+use super::cache::{content_revision, Cache, CachedFile};
+use super::{basename, candidate, editable_title, mtime, session_excerpt, session_file_id, text};
 use super::{live, live_codex, live_gemini};
 use crate::db;
 use crate::model::{Provider, Result, Session};
@@ -7,8 +7,42 @@ use crate::storage::{self, Roots};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+pub(super) fn session_files(
+    roots: &Roots,
+    provider: Provider,
+    issues: &mut storage::ScanIssues,
+) -> Vec<PathBuf> {
+    if provider == Provider::Gemini {
+        crate::gemini::chat_files_checked(&roots.gemini.join("tmp"), issues)
+    } else {
+        roots
+            .session_roots(provider)
+            .iter()
+            .flat_map(|r| issues.files(r))
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if provider == Provider::Claude {
+                    name.ends_with(".jsonl")
+                        && !name.starts_with("agent-")
+                        && name != "journal.jsonl"
+                } else {
+                    name.ends_with(".jsonl")
+                        || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
+                }
+            })
+            .collect()
+    }
+}
+
+/// Both search and listing must pick the same record, including on timestamp ties.
+pub(super) fn gemini_priority(path: &str, active: Option<i64>) -> (bool, i64, &str) {
+    (path.ends_with(".jsonl"), active.unwrap_or_default(), path)
+}
 
 pub fn scan(
     roots: &Roots,
@@ -54,26 +88,7 @@ pub(crate) fn scan_checked(
         Provider::Codex => live_codex(roots),
         Provider::Gemini => live_gemini(roots),
     };
-    let paths: Vec<_> = if provider == Provider::Gemini {
-        crate::gemini::chat_files_checked(&roots.gemini.join("tmp"), issues)
-    } else {
-        roots
-            .session_roots(provider)
-            .iter()
-            .flat_map(|r| issues.files(r))
-            .filter(|p| {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                if provider == Provider::Claude {
-                    name.ends_with(".jsonl")
-                        && !name.starts_with("agent-")
-                        && name != "journal.jsonl"
-                } else {
-                    name.ends_with(".jsonl")
-                        || (name.ends_with(".jsonl.zst") && !p.with_extension("").exists())
-                }
-            })
-            .collect()
-    };
+    let paths = session_files(roots, provider, issues);
     let seen_roots = roots.session_roots(provider);
     let seen_paths: HashSet<PathBuf> = paths.iter().cloned().collect();
     let before_len = cache.entries.len();
@@ -99,64 +114,64 @@ pub(crate) fn scan_checked(
                 continue;
             }
         };
-        let key = (st.len(), stamp_nanos(&st));
-        let cached = cache
+        let revision = content_revision(&st);
+        if cache
             .entries
             .get(&path)
-            .filter(|e| e.0 == key.0 && e.1 == key.1)
-            // Older caches can have a clipped prompt instead of the caption.
-            .filter(|e| {
-                e.2.as_ref().is_none_or(|s| {
-                    !s.title.as_deref().is_some_and(has_image_path)
-                        && !s.summary.as_deref().is_some_and(has_image_path)
-                })
-            });
-        let meta = if let Some(e) = cached {
-            let mut cached_sess = e.2.clone();
-            if let (Some(ref mut s), Some(ref mut resolver)) =
-                (&mut cached_sess, &mut gemini_resolver)
-            {
-                if s.project_dir.is_none() {
-                    if let Some(healed_dir) = resolver.resolve_for_file(&path, None, None) {
-                        if s.title_source == "dir" && s.title.is_none() {
-                            let dir_base = healed_dir
-                                .trim_end_matches(['/', '\\'])
-                                .rsplit(['/', '\\'])
-                                .next()
-                                .unwrap_or(&healed_dir)
-                                .to_owned();
-                            s.title = Some(storage::truncate(&dir_base, 160));
-                        }
-                        s.project_dir = Some(healed_dir);
-                        cache
-                            .entries
-                            .insert(path.clone(), (key.0, key.1, Some(s.clone())));
-                        cache.dirty = true;
-                    }
-                }
-            }
-            cached_sess
-        } else {
-            let scanned = if let Some(ref mut resolver) = gemini_resolver {
-                crate::gemini::scan_file(&path, resolver)
+            .is_none_or(|e| e.revision != revision)
+        {
+            let mut location = None;
+            let mut warning = None;
+            let scanned = if let Some(resolver) = gemini_resolver.as_mut() {
+                crate::gemini::scan_with_location(
+                    &path,
+                    resolver,
+                    location.get_or_insert_default(),
+                    &mut warning,
+                )
             } else {
-                scan_file(&path, provider)
+                scan_record(&path, provider, st.len(), &mut warning)
             };
             match scanned {
-                Ok(s) => {
-                    cache
-                        .entries
-                        .insert(path.clone(), (key.0, key.1, s.clone()));
+                Ok(session) => {
+                    cache.entries.insert(
+                        path.clone(),
+                        CachedFile {
+                            revision,
+                            session,
+                            location,
+                            warning,
+                        },
+                    );
                     cache.dirty = true;
-                    s
                 }
                 Err(e) => {
                     issues.record(&path, e);
                     continue;
                 }
             }
-        };
-        if let Some(mut session) = meta {
+        }
+        let entry = &cache.entries[&path];
+        if let Some(warning) = &entry.warning {
+            issues.record(&path, warning);
+        }
+        if let Some(mut session) = entry.session.clone() {
+            session.content_revision.clone_from(&entry.revision);
+            // Registry/marker changes and other providers' known directories have
+            // independent lifetimes. Re-resolve using the original record hints.
+            if let (Some(location), Some(resolver)) = (&entry.location, gemini_resolver.as_mut()) {
+                session.project_dir = resolver.resolve_for_file(
+                    &path,
+                    location.cwd.as_deref(),
+                    location.project_hash.as_deref(),
+                );
+                if session.title_source == "dir" {
+                    session.title = session
+                        .project_dir
+                        .as_deref()
+                        .map(|d| session_excerpt(&basename(d), 160));
+                }
+            }
             session.running = running.contains(&session.session_id)
                 || running.contains(&session.session_id.to_lowercase());
             if provider == Provider::Codex {
@@ -166,6 +181,7 @@ pub(crate) fn scan_checked(
                     .or_else(|| titles.get(&session.session_id))
                 {
                     session.title = Some(session_excerpt(title, 160));
+                    session.editable_title = editable_title(title);
                     session.title_source = "custom".into();
                 }
             }
@@ -178,12 +194,9 @@ pub(crate) fn scan_checked(
         let mut by_id: HashMap<String, Session> = HashMap::with_capacity(result.len());
         for sess in result {
             if let Some(existing) = by_id.get(&sess.session_id) {
-                let sess_jsonl = sess.source_path.ends_with(".jsonl");
-                let exist_jsonl = existing.source_path.ends_with(".jsonl");
-                let replace = (sess_jsonl && !exist_jsonl)
-                    || (sess_jsonl == exist_jsonl
-                        && sess.last_active_at.unwrap_or(0) > existing.last_active_at.unwrap_or(0));
-                if replace {
+                if gemini_priority(&sess.source_path, sess.last_active_at)
+                    > gemini_priority(&existing.source_path, existing.last_active_at)
+                {
                     by_id.insert(sess.session_id.clone(), sess);
                 }
             } else {
@@ -233,6 +246,71 @@ fn apply_claude_marker(
 }
 
 pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Session>> {
+    let len = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    scan_record(path, provider, len, &mut None)
+}
+
+enum RollbackCheck {
+    Unchanged,
+    Replay,
+    TooLarge,
+}
+
+// storage::tail already decodes the entire short JSONL file. In a longer
+// rollout a rollback can be anywhere, including across a decoder buffer
+// boundary. Probe bytes only, replaying the timeline solely on a possible
+// marker. Unicode escapes for ASCII letters and '_' also require a replay.
+fn check_codex_rollback(
+    path: &Path,
+    compressed: bool,
+    len: u64,
+    tail: &[Value],
+) -> Result<RollbackCheck> {
+    if !compressed {
+        if len > storage::MAX_HISTORY {
+            return Ok(RollbackCheck::TooLarge);
+        }
+        if tail
+            .iter()
+            .any(|r| r["type"] == "event_msg" && r["payload"]["type"] == "thread_rolled_back")
+        {
+            return Ok(RollbackCheck::Replay);
+        }
+        if len <= 256 * 1024 {
+            return Ok(RollbackCheck::Unchanged);
+        }
+    }
+    static MARKER: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#"(?-u)"thread_rolled_back"|\\u00[567]"#)
+            .expect("valid rollback marker")
+    });
+    const OVERLAP: usize = b"\"thread_rolled_back\"".len() - 1;
+    let mut input = storage::reader(path)?.take(storage::MAX_HISTORY + 1);
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut carry = 0;
+    loop {
+        let n = input.read(&mut chunk[carry..]).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(RollbackCheck::Unchanged);
+        }
+        if input.limit() == 0 {
+            return Ok(RollbackCheck::TooLarge);
+        }
+        let end = carry + n;
+        if MARKER.is_match(&chunk[..end]) {
+            return Ok(RollbackCheck::Replay);
+        }
+        carry = OVERLAP.min(end);
+        chunk.copy_within(end - carry..end, 0);
+    }
+}
+
+fn scan_record(
+    path: &Path,
+    provider: Provider,
+    len: u64,
+    warning: &mut Option<String>,
+) -> Result<Option<Session>> {
     let head = if provider == Provider::Claude {
         storage::head_skipping(
             path,
@@ -305,8 +383,7 @@ pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Sessio
             }
         }
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let id = id.or_else(|| UUID_RE.find(&name).map(|m| m.as_str().to_owned()));
+    let id = id.or_else(|| session_file_id(path).map(str::to_owned));
     let Some(id) = id else {
         return Ok(None);
     };
@@ -346,6 +423,29 @@ pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Sessio
     if summary.is_none() {
         summary = head_assistant_summary.or(head_user_summary);
     }
+    // A legacy Codex rollback invalidates excerpts derived independently from head/tail.
+    if provider == Provider::Codex {
+        match check_codex_rollback(path, compressed, len, &tail)? {
+            RollbackCheck::Unchanged => {}
+            RollbackCheck::Replay => {
+                let visible = super::dialog(path, provider, true)?;
+                *warning = visible.warning;
+                first = visible
+                    .messages
+                    .iter()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.text.clone());
+                summary = visible.messages.last().map(|m| m.text.clone());
+            }
+            RollbackCheck::TooLarge => {
+                *warning = Some("会话超过 64 MiB 读取上限，已隐藏无法核对的摘要".into())
+            }
+        }
+        if warning.is_some() {
+            first = None;
+            summary = None;
+        }
+    }
     cwd = relocated.or(cwd);
     let (title, source) = if custom.is_some() {
         (custom, "custom")
@@ -359,6 +459,11 @@ pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Sessio
     Ok(Some(Session {
         provider_id: provider,
         session_id: id.clone(),
+        editable_title: title
+            .as_deref()
+            .filter(|_| source == "custom")
+            .and_then(editable_title),
+        content_revision: String::new(),
         title: title.map(|s| session_excerpt(&s, 160)),
         title_source: source.into(),
         summary: summary.map(|s| session_excerpt(&s, 240)),
@@ -383,6 +488,7 @@ fn nonempty(v: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::has_image_path;
     use serde_json::json;
 
     #[test]

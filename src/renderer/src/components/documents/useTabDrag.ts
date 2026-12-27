@@ -37,14 +37,15 @@ export function useTabDrag({
   // 标签按住拖动换位（支持单排与多排跨行实时重排，防抖动且 Esc 可随时撤销）
   const handleTabPointerDown = useCallback(
     (sourceTab: DocTab, startEv: React.PointerEvent<HTMLDivElement>) => {
-      if (startEv.button !== 0) return
+      if (startEv.button !== 0 || activeDragCleanupRef.current) return
       if ((startEv.target as HTMLElement | null)?.closest('button')) return
       if (tabsRef.current.length < 2) return
 
       const startX = startEv.clientX
       const startY = startEv.clientY
       const sourceDomKey = sourceTab.domKey
-      const snapshotBeforeDrag = tabsRef.current
+      const pointerId = startEv.pointerId
+      const order = new Map(tabsRef.current.map((t, i) => [t.domKey, i]))
       let dragging = false
       let rafId: number | null = null
       let latestX = startX
@@ -156,6 +157,7 @@ export function useTabDrag({
       activeDragCleanupRef.current = cleanup
 
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         latestX = ev.clientX
         latestY = ev.clientY
         if (!dragging && Math.hypot(latestX - startX, latestY - startY) > 5) {
@@ -185,30 +187,38 @@ export function useTabDrag({
         }
       }
 
-      const onUp = () => {
-        const wasDragging = dragging
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        if (dragging && (rafId !== null || ev.clientX !== latestX || ev.clientY !== latestY)) {
+          reorderTowardPointer(ev.clientX, ev.clientY)
+        }
         cleanup()
-        if (wasDragging) {
+        if (dragging) {
           suppressTabClickUntilRef.current = Date.now() + 260
           focusTabEditor(sourceDomKey)
         }
       }
 
-      const onCancel = () => {
+      const onCancel = (ev?: Event) => {
+        if (ev instanceof PointerEvent && ev.pointerId !== pointerId) return
         cleanup()
+        if (!dragging) return
+        // Roll back order only. Keep edits, saves and any tabs added or removed mid-drag.
+        setTabs((prev) => {
+          const restored = prev
+            .filter((tab) => order.has(tab.domKey))
+            .sort((a, b) => order.get(a.domKey)! - order.get(b.domKey)!)
+          let i = 0
+          return prev.map((tab) => (order.has(tab.domKey) ? restored[i++]! : tab))
+        })
+        suppressTabClickUntilRef.current = Date.now() + 260
       }
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === 'Escape' && dragging) {
           ev.preventDefault()
           ev.stopPropagation()
-          // 只撤销顺序，不回滚拖拽期间的编辑、保存或磁盘回填。
-          const order = snapshotBeforeDrag.map((t) => t.domKey)
-          setTabs((prev) =>
-            [...prev].sort((a, b) => order.indexOf(a.domKey) - order.indexOf(b.domKey))
-          )
-          suppressTabClickUntilRef.current = Date.now() + 260
-          cleanup()
+          onCancel()
         }
       }
 

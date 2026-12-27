@@ -3,7 +3,7 @@ import { test } from './terminal-fixture.mjs'
 
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 
-async function pair(p, save = false) {
+async function pair(p, save = false, beforePair) {
   await p.evaluate(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
@@ -33,10 +33,39 @@ async function pair(p, save = false) {
   await button(p, '连接飞书').click()
   await p.getByText('配对 test-code', { exact: true }).waitFor()
   assert.equal(await button(p, '发送自检卡给自己').count(), 0)
+  if (beforePair) await beforePair()
   await p.evaluate(() => state.bot('paired'))
   await p.waitForFunction(() => state.messages.length > 0)
   await button(p, '修改授权').waitFor()
 }
+
+test('term-feishu-expired-pairing-code-refresh', async (p) => {
+  await pair(p, false, async () => {
+    const start = await p.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === 'feishu_refresh_pairing') {
+          if (args.link !== state.firstLink) throw Error('stale link')
+          return { kind: 'online', text: 'fresh-code', expiresAt: Date.now() + 42000 }
+        }
+        return invoke(cmd, args)
+      }
+      return Date.now()
+    })
+    await button(p, '复制').click()
+    assert.equal(await p.evaluate(() => state.copied), '配对 test-code')
+    await p.clock.setFixedTime(new Date(start + 601_000))
+    await button(p, '刷新配对码').waitFor()
+    assert.equal(await p.getByText('配对 test-code', { exact: true }).count(), 0)
+    assert.equal(await button(p, '复制').count(), 0)
+    await button(p, '刷新配对码').click()
+    await p.getByText('剩余 0:42', { exact: true }).waitFor()
+    await button(p, '复制').click()
+    assert.equal(await p.evaluate(() => state.copied), '配对 fresh-code')
+    assert.doesNotMatch(await p.evaluate(() => JSON.stringify(localStorage)), /fresh-code/)
+  })
+  assert.equal(await p.getByText(/配对 fresh-code/).count(), 0)
+})
 
 test('term-feishu-diagnostics', async (p) => {
   await pair(p)

@@ -39,8 +39,13 @@ type Command =
 // A command may consume the whole message or none of it. In particular a
 // sentence beginning with “选择 1” must never be shortened and sent to #1.
 export function parseCommand(original: string): Command {
-  const text = original.replace(/^((?:每日|昨日)?)代办(?=\s|$)/, '$1待办')
-  if (/^正文\s+/.test(text)) return { kind: 'task', text: text.replace(/^\S+\s+/, '') }
+  if (/^正文\s+/.test(original)) return { kind: 'task', text: original.replace(/^\S+\s+/, '') }
+  const text = original
+    .replace(/^((?:每日|昨日)?)[待代]办(?=\s|[：:]|$)/, '$1待办')
+    .replace(/^(?:今日|我的)[待代]办(?=\s|[：:]|$)/, '待办')
+    .replace(/^((?:每日|昨日)?待办|修改\s+[a-f\d]{6})\s*[：:]\s*/i, '$1 ')
+    .replace(/^转代办(?=\s|T|$)/i, '转待办')
+    .trimEnd()
   if (/^操作\s+[a-f0-9]{6}\s+\d+$/i.test(text)) return { kind: 'shortcut', text }
   if (/^操作(?:\s|$)/.test(text)) return { kind: 'choices' }
   if (text === '#') return { kind: 'current' }
@@ -85,6 +90,9 @@ export function parseCommand(original: string): Command {
     }
   }
   if (/^(?:(?:每日|昨日)?待办|修改\s+[a-f\d]{6})(?:\s|$)/i.test(text)) return { kind: 'todo', text }
+  // Near misses must not become direct prompts in the selected session.
+  // Keep ordinary instructions such as “修改 README” unambiguous.
+  if (/^(?:修改\s*[a-f\d]{6}|转待办(?:\s|[：:T]|$))/i.test(text)) return { kind: 'ambiguous' }
   if (/^配对(?:\s|$)/.test(text)) return { kind: 'paired' }
   return { kind: 'task', text: original }
 }

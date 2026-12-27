@@ -156,9 +156,10 @@ pub(super) fn register_codex_copy(
         );
     }
     warnings.extend(errors.into_iter().map(|s| format!("部分数据库未注册：{s}")));
-    if let Err(e) = storage::append(
+    if let Err(e) = storage::append_limited(
         &roots.codex.join("session_index.jsonl"),
         &json!({"id":meta.id,"thread_name":meta.title,"updated_at":storage::iso(Some(meta.now_ms))}),
+        storage::MAX_HISTORY,
     ) {
         warnings.push(format!("副本已生成，标题索引写入失败：{e}"));
     }

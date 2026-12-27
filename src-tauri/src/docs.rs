@@ -21,7 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -62,9 +62,12 @@ fn mtime_millis(meta: &fs::Metadata) -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_millis()).ok())
 }
 
+fn first_nul(buf: &[u8]) -> Option<usize> {
+    buf.iter().take(BINARY_PROBE_LEN).position(|b| *b == 0)
+}
+
 fn looks_binary(buf: &[u8]) -> bool {
-    let probe = &buf[..buf.len().min(BINARY_PROBE_LEN)];
-    probe.contains(&0)
+    first_nul(buf).is_some()
 }
 
 fn detect_line_ending(text: &str) -> &'static str {
@@ -135,7 +138,8 @@ fn encode_doc(
         None if cfg!(windows) => normalized.replace('\n', "\r\n"),
         _ => normalized,
     };
-    if bom == Some(true) && !body.starts_with('\u{feff}') {
+    // read_doc removes only the encoding signature. A second U+FEFF is user text.
+    if bom == Some(true) {
         body.insert(0, '\u{feff}');
     }
     body
@@ -159,12 +163,11 @@ fn trim_incomplete_utf8_tail(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
+    if raw_path.trim().is_empty() {
         return Err("文件路径不能为空".into());
     }
-    let path = PathBuf::from(trimmed);
-    let meta = fs::metadata(&path).map_err(|e| format!("无法读取文件：{e}"))?;
+    let path = Path::new(raw_path);
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取文件：{e}"))?;
     if meta.is_dir() {
         return Err("不支持直接打开文件夹，请选择具体文本文件".into());
     }
@@ -181,7 +184,7 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
 
     let truncated = size_bytes > MAX_EDITABLE_BYTES;
     let to_read = size_bytes.min(MAX_EDITABLE_BYTES) as usize;
-    let file = File::open(&path).map_err(|e| format!("打开文件失败：{e}"))?;
+    let file = File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
     let mut raw = Vec::with_capacity(to_read);
     file.take(to_read as u64)
         .read_to_end(&mut raw)
@@ -225,7 +228,7 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
     };
 
     Ok(DocFilePayload {
-        path: path.to_string_lossy().into_owned(),
+        path: raw_path.to_owned(),
         content: normalized,
         version,
         mtime_ms: mtime_millis(&meta),
@@ -239,16 +242,28 @@ pub fn read_doc(raw_path: &str) -> Result<DocFilePayload> {
 }
 
 pub fn stat_doc(raw_path: &str) -> Result<DocFileStat> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
+    stat_doc_checked(raw_path, false)
+}
+
+// Only focus/visibility changes need a content check. Keep regular polling metadata-only.
+pub(crate) fn stat_doc_checked(raw_path: &str, check_version: bool) -> Result<DocFileStat> {
+    if raw_path.trim().is_empty() {
         return Err("文件路径不能为空".into());
     }
-    match fs::metadata(trimmed) {
+    match fs::metadata(raw_path) {
         Ok(meta) if meta.is_file() => Ok(DocFileStat {
             exists: true,
             mtime_ms: mtime_millis(&meta),
             size_bytes: meta.len(),
-            version: None,
+            version: if check_version && meta.len() <= MAX_PREVIEW_BYTES {
+                let mut digest = Sha256::new();
+                let file = File::open(raw_path).map_err(|e| format!("无法核对文件：{e}"))?;
+                std::io::copy(&mut file.take(MAX_EDITABLE_BYTES), &mut digest)
+                    .map_err(|e| format!("无法核对文件：{e}"))?;
+                Some(format!("{:x}", digest.finalize()))
+            } else {
+                None
+            },
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocFileStat {
             exists: false,
@@ -269,13 +284,46 @@ pub fn write_doc(
     expected_version: Option<&str>,
     protected_paths: &[String],
 ) -> Result<DocFileStat> {
+    write_doc_confirming(
+        raw_path,
+        content,
+        line_ending,
+        has_bom,
+        expected_version,
+        protected_paths,
+        || false,
+    )
+}
+
+#[cfg(unix)]
+fn has_multiple_links(_path: &Path, meta: &fs::Metadata) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink() > 1)
+}
+
+#[cfg(windows)]
+fn has_multiple_links(path: &Path, _meta: &fs::Metadata) -> Result<bool> {
+    let info = winapi_util::Handle::from_path_any(path)
+        .and_then(winapi_util::file::information)
+        .map_err(|e| format!("无法核对文件硬链接：{e}"))?;
+    Ok(info.number_of_links() > 1)
+}
+
+pub(crate) fn write_doc_confirming(
+    raw_path: &str,
+    content: &str,
+    line_ending: Option<&str>,
+    has_bom: Option<bool>,
+    expected_version: Option<&str>,
+    protected_paths: &[String],
+    confirm_split: impl FnOnce() -> bool,
+) -> Result<DocFileStat> {
     static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
     let _guard = DOCUMENT_LOCK.lock().map_err(|_| "文档保存锁异常")?;
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
+    if raw_path.trim().is_empty() {
         return Err("保存路径不能为空".into());
     }
-    let path = PathBuf::from(trimmed);
+    let path = Path::new(raw_path);
     if path.is_dir() {
         return Err("目标路径是一个文件夹，无法写入".into());
     }
@@ -286,13 +334,13 @@ pub fn write_doc(
     }
 
     // 无基线只允许新建。不要用时间戳判断同一毫秒内的外部修改。
-    let original = if let Some(expected) = expected_version {
-        let meta = fs::metadata(&path).map_err(|e| format!("无法核对原文件，请另存为：{e}"))?;
+    let (original, linked) = if let Some(expected) = expected_version {
+        let meta = fs::metadata(path).map_err(|e| format!("无法核对原文件，请另存为：{e}"))?;
         if !meta.is_file() || meta.len() > MAX_EDITABLE_BYTES {
             return Err("文件不可编辑，请另存为".into());
         }
         for other in protected_paths {
-            match same_file::is_same_file(&path, other) {
+            match same_file::is_same_file(path, other) {
                 Ok(true) => return Err("目标文件已在其他标签打开，请选择其他路径".into()),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(format!("无法核对已打开的文件：{e}"));
@@ -300,22 +348,25 @@ pub fn write_doc(
                 _ => {}
             }
         }
-        let raw = fs::read(&path).map_err(|e| format!("无法核对原文件：{e}"))?;
+        let raw = fs::read(path).map_err(|e| format!("无法核对原文件：{e}"))?;
         if looks_binary(&raw)
             || std::str::from_utf8(&raw).is_err()
             || format!("{:x}", Sha256::digest(&raw)) != expected
         {
             return Err("文件已被外部修改，请重新读取或另存为".into());
         }
-        Some(raw)
+        (Some(raw), has_multiple_links(path, &meta)?)
     } else {
-        None
+        (None, false)
     };
     let with_bom = encode_doc(content, line_ending, has_bom, original.as_deref());
     if with_bom.len() as u64 > MAX_EDITABLE_BYTES {
         return Err("编码后超过 2 MiB，未写入文件。请缩小内容或导出完整副本".into());
     }
-    persist_doc(&path, &with_bom, original.as_deref())
+    if linked && !confirm_split() {
+        return Err("已取消保存，硬链接仍保留。可右键标签另存为新文件。".into());
+    }
+    persist_doc(path, &with_bom, original.as_deref())
 }
 
 /// Explicit export can exceed the editor limit, but can never replace an existing file.
@@ -330,6 +381,12 @@ pub fn export_doc_copy(
 }
 
 fn persist_doc(path: &Path, with_bom: &str, original: Option<&[u8]>) -> Result<DocFileStat> {
+    if let Some(at) = first_nul(with_bom.as_bytes()) {
+        return Err(format!(
+            "文件编码后的第 {} 字节是 NUL 空字符，未写入文件。请移除空字符后重试。",
+            at + 1
+        ));
+    }
     checked_write(path, with_bom.as_bytes(), original)?;
     let meta = fs::metadata(path).map_err(|e| format!("读取保存后状态失败：{e}"))?;
     Ok(DocFileStat {

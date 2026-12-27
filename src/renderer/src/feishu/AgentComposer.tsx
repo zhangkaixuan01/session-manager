@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AgentPrompt } from '@shared/types'
 import type { AgentSession } from './agentSession'
+import { handlePaneShortcut } from '../terminal/pane/paneShortcuts'
+import type { LivePaneRef } from '../terminal/pane/paneTypes'
 
 const control =
   'shrink-0 rounded-md border border-[var(--sm-border)] px-2.5 py-1 hover:bg-[var(--sm-hover)] disabled:opacity-45'
@@ -71,7 +73,7 @@ function Prompt({ agent, id, content }: { agent: AgentSession; id: string; conte
   )
 }
 
-export function AgentComposer({ agent }: { agent: AgentSession }) {
+export function AgentComposer({ agent, latestRef }: { agent: AgentSession; latestRef: LivePaneRef }) {
   const { draft, phase, prompt } = useSyncExternalStore(agent.subscribe, agent.snapshot)
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
@@ -104,7 +106,8 @@ export function AgentComposer({ agent }: { agent: AgentSession }) {
           }
           className="min-w-0 flex-1 resize-none rounded-md border border-[var(--sm-border)] bg-transparent px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+            if (handlePaneShortcut(e.nativeEvent, latestRef.current)) return
             if (e.key === 'Escape' && busy) {
               e.preventDefault()
               agent.stop()

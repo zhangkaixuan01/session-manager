@@ -1,7 +1,14 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { MoreHorizontal, Pin, Play } from 'lucide-react'
 import type { BoundSessionLiveState, SessionMeta } from '@shared/types'
-import { baseName, cleanSummaryText, formatCompactTime, providerLabel } from '../../utils'
+import {
+  baseName,
+  cleanDirectory,
+  cleanSummaryText,
+  formatCompactTime,
+  projectRootFromCwd,
+  providerLabel
+} from '../../utils'
 import { ProviderLogo } from '../ProviderLogo'
 import type { DrawerSessionActions } from './drawerTypes'
 
@@ -10,6 +17,7 @@ export const SessionCardRow = memo(function SessionCardRow({
   rowKey,
   session,
   showProjectName,
+  projectLabel,
   selectedForPreview,
   isOpenInTerminal,
   boundLiveState,
@@ -22,6 +30,7 @@ export const SessionCardRow = memo(function SessionCardRow({
   rowKey: string
   session: SessionMeta
   showProjectName: boolean
+  projectLabel?: string
   selectedForPreview: boolean
   isOpenInTerminal: boolean
   boundLiveState?: BoundSessionLiveState
@@ -30,14 +39,16 @@ export const SessionCardRow = memo(function SessionCardRow({
   onToggleMenu: (
     rowKey: string,
     session: SessionMeta,
+    trigger: HTMLElement,
     anchorRect: { left: number; right: number; top: number; bottom: number }
   ) => void
   actions: DrawerSessionActions
 }) {
   const isWorking = boundLiveState?.status === 'working' || (session.running && !boundLiveState)
   const live = session.running || isOpenInTerminal
+  const dir = cleanDirectory(session.projectDir ?? '')
+  const worktree = dir !== projectRootFromCwd(dir) ? '工作树 ' + baseName(dir) : ''
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const moreBtnRef = useRef<HTMLDivElement | null>(null)
   const cleanedSummary = useMemo(() => {
     const s = cleanSummaryText(session.summary)
     if (s && session.title && s === cleanSummaryText(session.title)) {
@@ -61,6 +72,8 @@ export const SessionCardRow = memo(function SessionCardRow({
         providerLabel(session.providerId) +
         ' ' +
         (session.title ?? session.sessionId) +
+        (projectLabel ? '，' + projectLabel : '') +
+        (worktree ? '，' + worktree : '') +
         '，空格预览，回车打开'
       }
       onKeyDown={(e) => {
@@ -72,7 +85,11 @@ export const SessionCardRow = memo(function SessionCardRow({
           e.metaKey
         )
           return
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault()
+          e.stopPropagation()
+          onToggleMenu(rowKey, session, e.currentTarget, e.currentTarget.getBoundingClientRect())
+        } else if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           e.stopPropagation()
           if (!e.repeat) {
@@ -112,7 +129,7 @@ export const SessionCardRow = memo(function SessionCardRow({
       onContextMenu={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        onToggleMenu(rowKey, session, {
+        onToggleMenu(rowKey, session, e.currentTarget, {
           left: e.clientX,
           right: e.clientX,
           top: e.clientY,
@@ -160,6 +177,10 @@ export const SessionCardRow = memo(function SessionCardRow({
               </span>
             ) : boundLiveState?.attention === 'error' ? (
               <span className="text-xs text-red-500">失败</span>
+            ) : boundLiveState?.attention === 'unverified' ? (
+              <span title="已空闲，结果待核对" className="text-[10px] text-[var(--sm-fg-subtle)]">
+                待核对
+              </span>
             ) : boundLiveState?.attention === 'done' ? (
               <span className="rounded bg-emerald-500/16 px-1.5 py-px text-[10px] leading-tight font-medium text-emerald-600 dark:text-emerald-300">
                 已完成
@@ -197,32 +218,27 @@ export const SessionCardRow = memo(function SessionCardRow({
             >
               <Play className="h-2.5 w-2.5 fill-current" />
             </RowActionBtn>
-            <div ref={moreBtnRef} className="inline-flex">
-              <RowActionBtn
-                tabIndex={tabIndex}
-                title="更多操作（右键）"
-                onClick={() => {
-                  const box = moreBtnRef.current?.getBoundingClientRect()
-                  if (box) onToggleMenu(rowKey, session, box)
-                }}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </RowActionBtn>
-            </div>
+            <RowActionBtn
+              tabIndex={tabIndex}
+              title="更多操作（右键）"
+              menuOpen={menuOpen}
+              onClick={(e) => onToggleMenu(rowKey, session, e.currentTarget, e.currentTarget.getBoundingClientRect())}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </RowActionBtn>
           </div>
         </div>
       </div>
 
       {/* 第 2 行：若命中了历史正文关键字则优先展示命中上下文片段，否则展示单行摘要 */}
       <div className="mt-0.5 flex h-4 items-center pl-[19px]">
-        <div className="min-w-0 flex-1 truncate text-[11px] text-[var(--sm-muted)]">
+        <div title={dir || undefined} className="min-w-0 flex-1 truncate text-[11px] text-[var(--sm-muted)]">
+          {showProjectName && projectLabel && `${projectLabel} · `}
+          {worktree && `${worktree} · `}
           {matchedSnippet ? (
             <span title={matchedSnippet}>{matchedSnippet}</span>
           ) : (
-            <>
-              {showProjectName && session.projectDir ? `${baseName(session.projectDir)} · ` : ''}
-              {cleanedSummary || (session.archived ? '已归档会话' : session.sessionId.slice(0, 12))}
-            </>
+            cleanedSummary || (session.archived ? '已归档会话' : session.sessionId.slice(0, 12))
           )}
         </div>
       </div>
@@ -233,12 +249,14 @@ export const SessionCardRow = memo(function SessionCardRow({
 function RowActionBtn({
   tabIndex,
   title,
+  menuOpen,
   onClick,
   children
 }: {
   tabIndex: number
   title: string
-  onClick: () => void
+  menuOpen?: boolean
+  onClick: React.MouseEventHandler<HTMLButtonElement>
   children: React.ReactNode
 }) {
   return (
@@ -246,6 +264,8 @@ function RowActionBtn({
       type="button"
       tabIndex={tabIndex}
       title={title}
+      aria-haspopup={menuOpen === undefined ? undefined : 'menu'}
+      aria-expanded={menuOpen}
       onClick={onClick}
       className="flex h-5 w-5 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
     >

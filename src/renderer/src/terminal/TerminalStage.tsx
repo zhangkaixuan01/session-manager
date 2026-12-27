@@ -53,6 +53,7 @@ export const TerminalStage = memo(function TerminalStage({
   hoveredDropTarget,
   attentionNeedsInputCount,
   attentionDoneCount,
+  attentionUnverifiedCount,
   attentionErrorCount,
   onPickDirectory,
   onSelectRecentDir,
@@ -99,6 +100,7 @@ export const TerminalStage = memo(function TerminalStage({
   hoveredDropTarget: HoveredPaneDropTarget | null
   attentionNeedsInputCount: number
   attentionDoneCount: number
+  attentionUnverifiedCount: number
   attentionErrorCount: number
   onPickDirectory: () => void
   onSelectRecentDir: (dir: string) => void
@@ -132,13 +134,13 @@ export const TerminalStage = memo(function TerminalStage({
       incarnation: number
       providerId: ProviderId
       sessionId: string
-      sourcePath: string
+      sourcePath: string | null
       title: string | null
     }
   ) => void
   onSpawnMeta: (
     paneId: string,
-    meta: { cwd: string; shellLabel: string; cwdFallback: boolean }
+    meta: { cwd: string; shellLabel: string; cwdFallback: boolean; structured: boolean }
   ) => void
   onStatusChange: (
     paneId: string,
@@ -210,14 +212,12 @@ export const TerminalStage = memo(function TerminalStage({
     handleStartPaneHeaderDrag
   } = usePaneDrag({
     panes,
-    activePaneId,
     zoomedPaneId: compactId ?? zoomedPaneId,
     isMac,
     onFocusPane,
     onMoveOrSwapPane,
     onToast,
     stageRef,
-    rects,
     leafIds
   })
 
@@ -278,7 +278,9 @@ export const TerminalStage = memo(function TerminalStage({
                     ? '待确认'
                     : pane.attention === 'error'
                       ? '失败'
-                      : ''
+                      : pane.attention === 'unverified'
+                        ? '待核对'
+                        : ''
                 const suffix = label.length > 10 ? Array.from(label).slice(-4).join('') : ''
                 return (
                   <button
@@ -403,7 +405,7 @@ export const TerminalStage = memo(function TerminalStage({
             })}
 
           {/* 4. 多开并发「注意力雷达」悬浮跳转胶囊：仅当存在后台待确认或未读完成窗格时浮现，平时 0 占用 */}
-          {(attentionNeedsInputCount > 0 || attentionDoneCount > 0 || attentionErrorCount > 0) &&
+          {(attentionNeedsInputCount + attentionDoneCount + attentionUnverifiedCount + attentionErrorCount > 0) &&
             paneList.length > 1 && (
               <button
                 type="button"
@@ -412,12 +414,12 @@ export const TerminalStage = memo(function TerminalStage({
                 className={`absolute right-3 bottom-3 z-30 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 ${
                   attentionErrorCount > 0
                     ? 'border-red-500/45 bg-[var(--sm-surface-elevated)] text-red-500'
-                    : attentionNeedsInputCount > 0
+                    : attentionNeedsInputCount > 0 || attentionUnverifiedCount > 0
                       ? 'border-amber-500/45 bg-[var(--sm-surface-elevated)]/95 text-amber-600 dark:text-amber-300'
                       : 'border-emerald-500/35 bg-[var(--sm-surface-elevated)]/95 text-emerald-600 dark:text-emerald-300'
                 }`}
               >
-                {attentionNeedsInputCount > 0 || attentionErrorCount > 0 ? (
+                {attentionNeedsInputCount + attentionErrorCount + attentionUnverifiedCount > 0 ? (
                   <Bell className="h-3.5 w-3.5 animate-pulse" />
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5" />
@@ -426,6 +428,7 @@ export const TerminalStage = memo(function TerminalStage({
                   {[
                     attentionNeedsInputCount && `${attentionNeedsInputCount} 待确认`,
                     attentionErrorCount && `${attentionErrorCount} 失败`,
+                    attentionUnverifiedCount && `${attentionUnverifiedCount} 待核对`,
                     attentionDoneCount && `${attentionDoneCount} 已完成`
                   ]
                     .filter(Boolean)

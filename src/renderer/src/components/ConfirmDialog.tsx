@@ -67,12 +67,14 @@ export function ConfirmDialog({
 
 export function DeleteConfirmDialog({
   checkPaths,
+  checkReason,
   session,
   onClose,
   onConfirm,
   busy
 }: {
   checkPaths?: string[]
+  checkReason?: string
   session: { title: string | null; sessionId: string; sourcePath: string }
   onClose: () => void
   onConfirm: () => void
@@ -103,7 +105,7 @@ export function DeleteConfirmDialog({
       </p>
       <p className="text-xs leading-relaxed text-[var(--sm-muted)]">
         {checkPaths
-          ? '检测到可能使用该会话的外部 CLI，无法确认是否仍在运行。请先核对以上路径，继续可能中断会话记录。'
+          ? (checkReason ?? '请先核对以上路径，继续可能中断会话记录。')
           : '会话及同名关联文件将移入系统回收站。'}
       </p>
     </ConfirmDialog>

@@ -104,6 +104,7 @@ pub(crate) async fn check_updates(app: tauri::AppHandle) -> Result<Value> {
         "releaseUrl": url,
         "notes": notes,
         "installKind": updater::detect_install_kind(),
+        "trial": cfg!(feature = "trial-keychain"),
     }))
 }
 
@@ -128,6 +129,9 @@ pub(crate) async fn apply_update(
     ui_state: State<'_, SharedUiState>,
     version: String,
 ) -> Result<Value> {
+    if !pty_state.exit_sealed() {
+        return Err("工作区状态已变化，请重新确认更新".into());
+    }
     let updater = updater_state.inner().clone();
     let should_exit =
         tauri::async_runtime::spawn_blocking(move || updater.launch_prepared_install(&version))

@@ -25,6 +25,8 @@ pub(super) fn valid_message_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
+const PAIRING_TTL: Duration = Duration::from_secs(600);
+
 pub struct Gate {
     pub owner: Option<String>,
     pub code: String,
@@ -37,6 +39,23 @@ pub struct Gate {
     updates: HashMap<String, (Instant, String)>,
 }
 impl Gate {
+    // Reconnects and manual refreshes share one expiry. Never extend a code
+    // on reconnect or reopen pairing for a connection that has an owner.
+    pub(super) fn pairing(&mut self) -> Option<Value> {
+        if self.owner.is_some() {
+            return None;
+        }
+        if self.issued.elapsed() >= PAIRING_TTL {
+            *self = Self::new();
+        }
+        let remaining = PAIRING_TTL.saturating_sub(self.issued.elapsed());
+        Some(json!({
+            "kind":"online",
+            "text":self.code,
+            "expiresAt":chrono::Utc::now().timestamp_millis() + remaining.as_millis() as i64
+        }))
+    }
+
     pub fn new() -> Self {
         Self {
             owner: None,
@@ -146,7 +165,7 @@ impl Gate {
         match &self.owner {
             Some(owner) if owner != user => return None,
             None => {
-                if self.issued.elapsed() >= Duration::from_secs(600)
+                if self.issued.elapsed() >= PAIRING_TTL
                     || event["kind"] != "text"
                     || event["text"] != format!("配对 {}", self.code)
                 {
@@ -387,6 +406,32 @@ mod tests {
         assert!(!event.to_string().contains("img_v3_secret"));
         assert!(gate.accept("app", &image, 1000).is_none());
     }
+    #[test]
+    fn pairing_refresh_never_resets_a_live_code_or_reopens_a_paired_gate() {
+        let mut gate = Gate::new();
+        let initial = gate.code.clone();
+        gate.issued -= Duration::from_secs(480);
+        let same = gate.pairing().unwrap();
+        assert_eq!(same["text"], initial);
+        assert!(
+            same["expiresAt"].as_i64().unwrap() <= chrono::Utc::now().timestamp_millis() + 120_000
+        );
+        gate.issued -= Duration::from_secs(120);
+        let next = gate.pairing().unwrap();
+        assert_ne!(next["text"], initial);
+        assert!(gate
+            .accept(
+                "app",
+                &msg("a", "p2p", "1", &format!("配对 {initial}")),
+                1000
+            )
+            .is_none());
+        let pair = msg("a", "p2p", "2", &format!("配对 {}", gate.code));
+        assert!(gate.accept("app", &pair, 1000).is_some());
+        assert!(gate.pairing().is_none());
+        assert_eq!(gate.owner.as_deref(), Some("a"));
+    }
+
     #[test]
     fn expired_pairing_and_menu_identity() {
         let mut gate = Gate::new();

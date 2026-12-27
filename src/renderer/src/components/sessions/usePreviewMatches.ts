@@ -3,6 +3,7 @@ import { useLayoutEffect, useState } from 'react'
 type Chunk = { node: Text; start: number }
 type Line = { chunks: Chunk[]; text: string }
 type Match = { line: Line; start: number; end: number }
+type Selection = { hits: Match[]; index: number; keyword?: string; reveal: boolean }
 
 // Map offsets in rendered text back to the original nodes. Keep Markdown links,
 // inline formatting, code copy handlers and React's ownership of the DOM intact.
@@ -46,13 +47,22 @@ export function usePreviewMatches(
   keyword: string | undefined,
   messages: unknown
 ) {
-  const [hits, setHits] = useState<Match[]>([])
-  const [index, setIndex] = useState(0)
+  const [{ hits, index, reveal }, setSelection] = useState<Selection>({
+    hits: [],
+    index: -1,
+    reveal: false
+  })
   useLayoutEffect(() => {
     const el = viewport.current
     const next = el && keyword && messages ? collectMatches(el, keyword) : []
-    setHits(next)
-    setIndex(Math.max(0, next.length - 1))
+    setSelection((previous) => {
+      // A new revision briefly unmounts the text. Drop the DOM references,
+      // but keep the reader's position until the new text has been measured.
+      if (!messages) return { ...previous, hits: [] }
+      const reveal = previous.keyword !== keyword || previous.index < 0
+      const last = next.length - 1
+      return { hits: next, keyword, index: reveal ? last : Math.min(previous.index, last), reveal }
+    })
   }, [keyword, messages, viewport])
   const active = hits[index]
   useLayoutEffect(() => {
@@ -65,21 +75,27 @@ export function usePreviewMatches(
     const supported = typeof Highlight !== 'undefined' && CSS.highlights
     if (supported) CSS.highlights.set('preview-match', new Highlight(range))
     else message.style.outline = '2px solid #e4a236'
-    const box = range.getBoundingClientRect()
-    el.scrollTop += box.top - el.getBoundingClientRect().top - el.clientHeight * 0.35
-    const pre = range.startContainer.parentElement!.closest('pre')
-    if (pre) pre.scrollLeft += box.left - pre.getBoundingClientRect().left - 16
+    if (reveal) {
+      const box = range.getBoundingClientRect()
+      el.scrollTop += box.top - el.getBoundingClientRect().top - el.clientHeight * 0.35
+      const pre = range.startContainer.parentElement!.closest('pre')
+      if (pre) pre.scrollLeft += box.left - pre.getBoundingClientRect().left - 16
+    }
     return () => {
       if (supported) CSS.highlights.delete('preview-match')
       else message.style.outline = ''
       delete message.dataset.previewHit
     }
-  }, [active, viewport])
+  }, [active, reveal, viewport])
   return {
     active,
     index,
     count: hits.length,
     move: (delta: number) =>
-      setIndex((i) => (hits.length ? (i + delta + hits.length) % hits.length : 0))
+      setSelection((s) =>
+        s.hits.length
+          ? { ...s, index: (s.index + delta + s.hits.length) % s.hits.length, reveal: true }
+          : s
+      )
   }
 }

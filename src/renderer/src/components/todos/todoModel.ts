@@ -114,20 +114,25 @@ export function rolloverUnfinishedTodos(
   return { items: changed ? next : items, changed }
 }
 
-export function isValidTodoItem(raw: unknown): raw is TodoItem {
+function isValidTodoItem(raw: unknown): raw is TodoItem {
   if (!raw || typeof raw !== 'object') return false
   const o = raw as Record<string, unknown>
   return (
     typeof o.id === 'string' &&
+    o.id.length > 0 &&
     typeof o.text === 'string' &&
     typeof o.activeDate === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(o.activeDate) &&
+    shiftDateKey(o.activeDate, 0) === o.activeDate &&
     typeof o.createdDate === 'string' &&
     typeof o.completed === 'boolean' &&
-    typeof o.createdAt === 'number'
+    Number.isSafeInteger(o.createdAt) &&
+    (o.completedAt == null || Number.isSafeInteger(o.completedAt)) &&
+    (o.sortOrder == null || Number.isSafeInteger(o.sortOrder))
   )
 }
 
-export function normalizeTodoItem(it: TodoItem): TodoItem {
+function normalizeTodoItem(it: TodoItem): TodoItem {
   return {
     ...it,
     completedAt: typeof it.completedAt === 'number' ? it.completedAt : null,
@@ -144,15 +149,41 @@ export function completedOrderKey(it: TodoItem): number {
   return it.sortOrder ?? it.completedAt ?? it.createdAt
 }
 
-export function loadCachedTodos(todayKey: string): TodoItem[] {
+export function todosOnDay(items: TodoItem[], day: string): TodoItem[] {
+  return items
+    .filter((it) => it.activeDate === day)
+    .sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1
+      const key = a.completed ? completedOrderKey : pendingOrderKey
+      return key(a) - key(b) || a.createdAt - b.createdAt
+    })
+}
+
+export type MutateTodos = (
+  change: (items: TodoItem[], day: string, now: number) => TodoItem[],
+  now?: number
+) => void
+
+export function parseTodoRows(raw: unknown): TodoItem[] {
+  if (!Array.isArray(raw) || !raw.every(isValidTodoItem))
+    throw new Error('待办记录格式异常，已保留原数据')
+  if (new Set(raw.map((it) => it.id)).size !== raw.length)
+    throw new Error('待办编号重复，已保留原数据')
+  return raw.map(normalizeTodoItem)
+}
+
+// Only a read-only fallback may filter damaged rows. A migration must never
+// write that partial list over the only copy of the original cache.
+export function loadCachedTodos(mode: 'migrate' | 'preview'): TodoItem[] {
   try {
     const raw = localStorage.getItem(TODOS_LOCAL_CACHE_KEY)
-    if (!raw) return []
+    if (raw === null) return []
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    const valid = parsed.filter(isValidTodoItem).map(normalizeTodoItem)
-    return rolloverUnfinishedTodos(valid, todayKey).items
+    if (mode === 'preview' && Array.isArray(parsed))
+      return parsed.filter(isValidTodoItem).map(normalizeTodoItem)
+    return parseTodoRows(parsed)
   } catch {
+    if (mode === 'migrate') throw Error('待办缓存无法完整读取，已暂停迁移并保留原数据')
     return []
   }
 }
@@ -191,7 +222,7 @@ export function toggleDailyTodo(prev: TodoItem[], id: string, currToday: string,
   if (nextCompleted) {
     let maxDone = now - 1000
     for (const it of prev) {
-      if (it.completed && it.activeDate === target.activeDate) {
+      if (it.completed && it.activeDate === currToday) {
         maxDone = Math.max(maxDone, completedOrderKey(it))
       }
     }
@@ -204,8 +235,9 @@ export function toggleDailyTodo(prev: TodoItem[], id: string, currToday: string,
       completed: nextCompleted,
       completedAt: nextCompleted ? now : null,
       sortOrder: nextCompletedAt ?? now,
-      // 若在往日历史视图里把某条取消完成，自动顺延归入今日，避免遗留在历史日期不可见
-      activeDate: !nextCompleted && it.activeDate < currToday ? currToday : it.activeDate
+      // Explicit completion is archived today. Restoring a historical row also
+      // brings it to today, even after a backwards clock or time-zone change.
+      activeDate: currToday
     }
   })
   return next

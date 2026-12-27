@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
+fn exact_doc_path(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "文件路径包含无法识别的字符，请先在系统中重命名。".into())
+}
+
 #[tauri::command]
 pub(crate) async fn pick_directory(initial_dir: Option<String>) -> Result<Option<String>> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("选择项目文件夹");
@@ -39,13 +45,13 @@ pub(crate) async fn pick_doc_files(initial_dir: Option<String>) -> Result<Vec<St
             dialog = dialog.set_directory(p);
         }
     }
-    Ok(dialog
+    dialog
         .pick_files()
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|h| h.path().to_string_lossy().into_owned())
-        .collect())
+        .map(|h| exact_doc_path(h.path()))
+        .collect()
 }
 
 #[tauri::command]
@@ -67,10 +73,11 @@ pub(crate) async fn pick_save_doc_file(
     if let Some(name) = suggested_name.filter(|s| !s.trim().is_empty()) {
         dialog = dialog.set_file_name(name);
     }
-    Ok(dialog
+    dialog
         .save_file()
         .await
-        .map(|h| h.path().to_string_lossy().into_owned()))
+        .map(|h| exact_doc_path(h.path()))
+        .transpose()
 }
 
 #[tauri::command]
@@ -81,10 +88,15 @@ pub(crate) async fn read_doc_file(path: String) -> Result<docs::DocFilePayload> 
 }
 
 #[tauri::command]
-pub(crate) async fn stat_doc_file(path: String) -> Result<docs::DocFileStat> {
-    tauri::async_runtime::spawn_blocking(move || docs::stat_doc(&path))
-        .await
-        .map_err(|e| e.to_string())?
+pub(crate) async fn stat_doc_file(
+    path: String,
+    check_version: Option<bool>,
+) -> Result<docs::DocFileStat> {
+    tauri::async_runtime::spawn_blocking(move || {
+        docs::stat_doc_checked(&path, check_version.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -101,13 +113,21 @@ pub(crate) async fn write_doc_file(
         if export_only == Some(true) {
             return docs::export_doc_copy(&path, &content, line_ending.as_deref(), has_bom);
         }
-        docs::write_doc(
+        docs::write_doc_confirming(
             &path,
             &content,
             line_ending.as_deref(),
             has_bom,
             expected_version.as_deref(),
             &protected_paths,
+            || {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("确认分离硬链接")
+                    .set_description(format!("此文件还有其他硬链接。保存后只有以下路径会更新，其他硬链接会保留旧内容。若要保持关联，请取消并另存为新文件。\n\n{path}"))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show() == rfd::MessageDialogResult::Ok
+            },
         )
     })
     .await
@@ -133,11 +153,10 @@ pub(crate) async fn resolve_doc_links(
 
 #[tauri::command]
 pub(crate) fn reveal_doc_in_folder(app: tauri::AppHandle, path: String) -> Result<()> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    if path.trim().is_empty() {
         return Err("文件路径不能为空".into());
     }
-    let target = Path::new(trimmed);
+    let target = Path::new(&path);
     if !target.exists() {
         return Err("文件不存在或尚未保存到磁盘".into());
     }

@@ -76,6 +76,12 @@ test('more', async (p) => {
 
 test('rename', async (p) => {
   const input = p.getByPlaceholder('输入会话标题')
+  await row(p).click({ button: 'right' })
+  await p.getByText('重命名', { exact: true }).click()
+  assert.equal(await input.inputValue(), 'a'.repeat(200) + '  结尾')
+  await input.press('Enter')
+  await input.waitFor({ state: 'hidden' })
+  assert.equal(await p.evaluate(() => state.renames.length), 0)
   async function edit(i) {
     await row(p, i).click({ button: 'right' })
     await p.getByText('重命名', { exact: true }).click()
@@ -178,4 +184,60 @@ test('virtual', async (p) => {
   assert.match(await p.evaluate(() => document.activeElement.innerText), /codex-1/)
   await p.keyboard.press('ArrowUp')
   assert.ok(await input.evaluate((e) => e === document.activeElement))
+})
+
+test('stale-conversion', async (p) => {
+  await row(p).click()
+  await p.getByText('snapshot-original', { exact: true }).waitFor()
+  const convert = p.getByTitle('转换为 Claude 会话并分屏打开')
+  await convert.click()
+  await p.getByText(/源会话已变化/).waitFor()
+  assert.deepEqual(await p.evaluate(() => [state.conversionArgs.contentRevision, state.starts]), [
+    'original',
+    0
+  ])
+  await p.evaluate(() => (state.edited = true))
+  await p.getByTitle('刷新会话列表').click()
+  await p.getByText('snapshot-updated', { exact: true }).waitFor()
+  await convert.click()
+  await p.waitForFunction(() => state.starts === 1)
+  assert.equal(await p.evaluate(() => state.conversionArgs.contentRevision), 'updated')
+})
+
+test('history-identity', async (p) => {
+  await row(p).click()
+  await p.getByText('/demo/codex0-original', { exact: true }).waitFor()
+  await p.getByTitle('导出完整对话为 Markdown').click()
+  await p.waitForFunction(() => !!state.finishExport)
+  assert.equal(await p.evaluate(() => state.exported.sessionId), 'abcd')
+  assert.equal(await p.evaluate(() => state.exported.contentRevision), 'original')
+  await search(p).fill('同名检索')
+  await p.waitForFunction(() => state.searches > 0)
+  await p.getByText('不在当前列表 · 查看首项').click()
+  await p.getByText('/demo/B-original', { exact: true }).waitFor()
+  await p.evaluate(() => { state.finishExport(); state.edited = true })
+  await p.getByTitle('刷新会话列表').click()
+  await p.getByText('/demo/B-edited', { exact: true }).waitFor()
+  assert.equal(await p.getByText('已导出 2 条消息').count(), 0)
+  await p.getByText('记录不完整').waitFor()
+  await p.getByTitle('切换为按项目目录分组').click()
+  await p.getByTitle('切换为最近活跃时间流').waitFor()
+})
+
+test('cancel-search', async (p) => {
+  for (const scope of ['sidebar', 'palette']) {
+    if (scope === 'palette') await p.keyboard.press('Meta+k')
+    const input = scope === 'sidebar' ? search(p) : p.getByRole('combobox')
+    await input.fill('cancel this')
+    await p.waitForFunction((s) => state.pendingSearch?.scope === s, scope)
+    if (scope === 'sidebar') await input.fill('')
+    else await input.press('Escape')
+    await p.waitForFunction((s) => state.cancelledSearch?.scope === s, scope)
+    const [sent, cancelled] = await p.evaluate(() => {
+      state.finishSearch()
+      return [state.pendingSearch.requestId, state.cancelledSearch.requestId]
+    })
+    assert.ok(sent)
+    assert.equal(cancelled, sent)
+  }
 })

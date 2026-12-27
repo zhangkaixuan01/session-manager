@@ -5,33 +5,59 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
-const DISK_CACHE_VERSION: u32 = 1;
-type StampNanos = Option<(u64, u32)>;
+const DISK_CACHE_VERSION: u32 = 2;
 
-pub(super) fn stamp_nanos(st: &fs::Metadata) -> StampNanos {
-    st.modified()
+/// Opaque to JavaScript so sub-millisecond file changes are preserved.
+pub fn content_revision(st: &fs::Metadata) -> String {
+    let nanos = st
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Replacements and edits can intentionally preserve mtime.
+        format!(
+            "{}-{nanos}-{}-{}-{}",
+            st.len(),
+            st.ino(),
+            st.ctime(),
+            st.ctime_nsec()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let created = st
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        format!("{}-{nanos}-{created}", st.len())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
-struct DiskCachePayload {
+struct DiskCachePayload<T> {
     version: u32,
-    entries: Vec<DiskCacheEntry>,
+    entries: T,
 }
 
 #[derive(Serialize, Deserialize)]
-struct DiskCacheEntry {
-    path: String,
-    len: u64,
-    stamp: StampNanos,
-    session: Option<Session>,
+pub(super) struct CachedFile {
+    pub revision: String,
+    pub session: Option<Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<crate::gemini::ProjectLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
+
+type Entries = HashMap<PathBuf, CachedFile>;
 
 #[derive(Default)]
 pub struct Cache {
-    pub(super) entries: HashMap<PathBuf, (u64, StampNanos, Option<Session>)>,
+    pub(super) entries: Entries,
     pub(super) codex_titles: db::TitleCache,
     disk_path: Option<PathBuf>,
     pub(super) dirty: bool,
@@ -40,20 +66,12 @@ pub struct Cache {
 
 impl Cache {
     pub fn with_disk_path(path: PathBuf) -> Self {
-        let mut entries = HashMap::new();
-        if let Ok(bytes) = fs::read(&path) {
-            if let Ok(payload) = serde_json::from_slice::<DiskCachePayload>(&bytes) {
-                if payload.version == DISK_CACHE_VERSION {
-                    entries.reserve(payload.entries.len());
-                    for item in payload.entries {
-                        entries.insert(
-                            PathBuf::from(item.path),
-                            (item.len, item.stamp, item.session),
-                        );
-                    }
-                }
-            }
-        }
+        let entries = fs::read(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<DiskCachePayload<Entries>>(&raw).ok())
+            .filter(|payload| payload.version == DISK_CACHE_VERSION)
+            .map(|payload| payload.entries)
+            .unwrap_or_default();
         Self {
             entries,
             codex_titles: Default::default(),
@@ -76,16 +94,7 @@ impl Cache {
         }
         let payload = DiskCachePayload {
             version: DISK_CACHE_VERSION,
-            entries: self
-                .entries
-                .iter()
-                .map(|(k, (len, stamp, session))| DiskCacheEntry {
-                    path: k.to_string_lossy().into_owned(),
-                    len: *len,
-                    stamp: *stamp,
-                    session: session.clone(),
-                })
-                .collect(),
+            entries: &self.entries,
         };
         // Cache writes can be retried on the next refresh. Keep the last usable cache on error.
         if let Some(parent) = target.parent() {
@@ -122,8 +131,12 @@ impl Cache {
 
     pub fn cached_project_dirs(&self) -> Vec<String> {
         let mut set = HashSet::new();
-        for (_, _, sess) in self.entries.values() {
-            if let Some(dir) = sess.as_ref().and_then(|s| s.project_dir.as_deref()) {
+        for entry in self.entries.values() {
+            if let Some(dir) = entry
+                .session
+                .as_ref()
+                .and_then(|s| s.project_dir.as_deref())
+            {
                 if !dir.trim().is_empty() {
                     set.insert(dir.to_owned());
                 }

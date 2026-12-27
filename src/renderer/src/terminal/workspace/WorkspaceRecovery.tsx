@@ -4,6 +4,14 @@ import { useState, type ReactNode } from 'react'
 import { BACKUP_LAYOUT_KEY, STORAGE_LAYOUT_KEY, parseLayout } from './workspaceStorage'
 
 function inspect() {
+  try {
+    return inspectStored()
+  } catch {
+    return { unavailable: true } as const
+  }
+}
+
+function inspectStored() {
   const original = localStorage.getItem(STORAGE_LAYOUT_KEY)
   if (original === null) return null
   try {
@@ -25,6 +33,8 @@ function inspect() {
 export function WorkspaceRecovery({ children }: { children: ReactNode }) {
   const [problem, setProblem] = useState(inspect)
   const [error, setError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [external, setExternal] = useState<string | null>(null)
   // The updater requires the app_info startup receipt even while the user is choosing a layout.
   useQuery({
     queryKey: ['appInfo'],
@@ -34,18 +44,45 @@ export function WorkspaceRecovery({ children }: { children: ReactNode }) {
   })
   if (!problem) return children
 
-  const recover = (next: string | null) => {
+  if ('unavailable' in problem) {
+    return (
+      <main className="grid h-full place-items-center bg-[var(--sm-canvas)] text-[var(--sm-fg)]">
+        <section role="alert" className="max-w-md space-y-4 p-6 text-sm">
+          <h1 className="font-semibold">本地存储暂不可用</h1>
+          <p>自动启动与保存已暂停，原工作区未被覆盖。请检查存储权限和可用空间后重试。</p>
+          <button className="rounded border px-3 py-2" onClick={() => setProblem(inspect())}>重新读取工作区</button>
+        </section>
+      </main>
+    )
+  }
+  const recover = async (next: string | null, exportFirst = false) => {
+    if (exporting) return
+    setError('')
     try {
+      if (exportFirst) {
+        setExporting(true)
+        const path = await api.pickSaveDocFile(null, 'session-manager-layout-backup.txt')
+        if (!path) return
+        // Always create a new file. Never overwrite an existing document to free storage.
+        await api.writeDocFile({
+          path, content: problem.original, hasBom: false, lineEnding: 'LF',
+          expectedVersion: null, protectedPaths: [], exportOnly: true
+        })
+      }
       if (localStorage.getItem(STORAGE_LAYOUT_KEY) !== problem.original) {
         setProblem(inspect())
         return
       }
-      localStorage.setItem(STORAGE_LAYOUT_KEY + '-damaged-' + Date.now(), problem.original)
+      if (!exportFirst)
+        localStorage.setItem(STORAGE_LAYOUT_KEY + '-damaged-' + Date.now(), problem.original)
       if (next === null) localStorage.removeItem(STORAGE_LAYOUT_KEY)
       else localStorage.setItem(STORAGE_LAYOUT_KEY, next)
       setProblem(null)
     } catch (err) {
-      setError('无法备份原布局，请检查存储空间。' + String(err))
+      setError('无法备份或恢复布局，原布局已保留。' + String(err))
+      setExternal(problem.original)
+    } finally {
+      setExporting(false)
     }
   }
   return (
@@ -59,21 +96,27 @@ export function WorkspaceRecovery({ children }: { children: ReactNode }) {
           布局损坏或版本不兼容，已暂停自动启动和保存。继续前会保留原布局副本。会话文件、文档和待办不受影响。
         </p>
         {error && <p className="text-red-500">{error}</p>}
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           {problem.backup && (
             <button
               className="rounded bg-[var(--sm-fg)] px-3 py-2 text-[var(--sm-surface)]"
-              onClick={() => recover(problem.backup)}
+              disabled={exporting} onClick={() => void recover(problem.backup)}
             >
               恢复上次有效布局（{problem.count} 个窗格）
             </button>
           )}
           <button
             className="rounded border border-[var(--sm-border-strong)] px-3 py-2"
-            onClick={() => recover(null)}
+            disabled={exporting} onClick={() => void recover(null)}
           >
             从空布局开始
           </button>
+          {external === problem.original && (
+            <button className="rounded border px-3 py-2" disabled={exporting}
+              onClick={() => void recover(null, true)}>
+              {exporting ? '备份中…' : '另存原布局副本并从空布局开始'}
+            </button>
+          )}
         </div>
       </section>
     </main>

@@ -67,7 +67,8 @@ export function useDocumentFiles({
   const [openMenuPos, setOpenMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [tabCtxMenu, setTabCtxMenu] = useState<{ tabId: string; x: number; y: number } | null>(null)
 
-  const [projectDocs, setProjectDocs] = useState<ProjectDocEntry[]>([])
+  const [project, setProject] = useState<{ cwd: string; docs: ProjectDocEntry[] } | null>(null)
+  const projectDocs = project?.cwd === activeCwd ? project.docs : []
   const [externalDropActive, setExternalDropActive] = useState(false)
 
   const openBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -143,34 +144,39 @@ export function useDocumentFiles({
     }
   }, [readTab])
 
-  // 空状态或切换焦点终端目录时自动拉取当前目录常用文档，方便一键点开
+  // The menu and empty state share one request lifetime. Results never cross directories.
+  const menuOpen = openMenuPos !== null
+  const empty = tabs.length === 0
   useEffect(() => {
-    if (!visible || !isTauriRuntime() || !activeCwd) {
-      if (!activeCwd) setProjectDocs([])
-      return
-    }
-    if (tabs.length > 0) return
+    if (!visible || !isTauriRuntime() || !activeCwd || (!empty && !menuOpen)) return
+    let cancelled = false
     void api
       .listProjectDocs(activeCwd)
-      .then(setProjectDocs)
-      .catch(() => setProjectDocs([]))
-  }, [visible, activeCwd, tabs.length])
+      .then((docs) => {
+        if (!cancelled) setProject({ cwd: activeCwd, docs })
+      })
+      .catch(() => {
+        if (!cancelled) setProject(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [visible, activeCwd, empty, menuOpen])
 
   // 打开本地文档到新标签（已打开则直接激活并按需跳转到指定行号）
   const openFilePath = useCallback(
     async (rawPath: string, jumpToLine?: number) => {
-      const trimmed = rawPath.trim()
-      if (!trimmed) return
-      const id = normalizeDocId(trimmed, isMac)
+      if (!rawPath.trim()) return
+      const id = normalizeDocId(rawPath, isMac)
       const existing = tabsRef.current.find((t) => t.id === id)
       if (existing) {
         setActiveTabId(id)
-        rememberRecentPath(existing.path ?? trimmed)
+        rememberRecentPath(existing.path ?? rawPath)
         focusTabEditor(existing.domKey, jumpToLine)
         return
       }
       try {
-        const res = await api.readDocFile(trimmed)
+        const res = await api.readDocFile(rawPath)
         const nextId = normalizeDocId(res.path, isMac)
         const raced = tabsRef.current.find((t) => t.id === nextId)
         if (raced) {
@@ -227,24 +233,41 @@ export function useDocumentFiles({
       return
     const key = activeTab.domKey
     let cancelled = false
-    const check = async () => {
+    let checking: symbol | null = null
+    const check = async (checkVersion = false) => {
       const tab = activeTabRef.current
       if (
         !tab?.path ||
         tab.domKey !== key ||
         document.hidden ||
         savingIdsRef.current.has(key) ||
-        readRequests.current.has(key)
+        readRequests.current.has(key) ||
+        (checking && !checkVersion)
       )
         return
-      const stat = await api.statDocFile(tab.path).catch(() => null)
-      if (!stat || cancelled || activeTabRef.current !== tab || savingIdsRef.current.has(key))
+      const request = Symbol()
+      checking = request
+      const stat = await api.statDocFile(tab.path, checkVersion).catch(() => null)
+      if (request !== checking) return
+      checking = null
+      if (
+        !stat ||
+        cancelled ||
+        activeTabRef.current !== tab ||
+        savingIdsRef.current.has(key) ||
+        readRequests.current.has(key)
+      )
         return
       if (!stat.exists) {
         if (!tab.missingOnDisk) {
           setTabs((prev) => prev.map((t) => (t === tab ? { ...t, missingOnDisk: true } : t)))
         }
-      } else if (tab.missingOnDisk || stat.mtimeMs !== tab.mtimeMs) {
+      } else if (
+        tab.missingOnDisk ||
+        stat.mtimeMs !== tab.mtimeMs ||
+        stat.sizeBytes !== tab.sizeBytes ||
+        (stat.version != null && stat.version !== tab.baseVersion)
+      ) {
         if (isTabDirty(tab)) {
           if (!tab.externalChanged || tab.missingOnDisk) {
             setTabs((prev) =>
@@ -258,12 +281,15 @@ export function useDocumentFiles({
         }
       }
     }
+    const onFocus = () => void check(true)
     const timer = setInterval(check, 2500)
-    window.addEventListener('focus', check)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
     return () => {
       cancelled = true
       clearInterval(timer)
-      window.removeEventListener('focus', check)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
     }
   }, [
     visible,
@@ -283,16 +309,8 @@ export function useDocumentFiles({
     }
     const box = openBtnRef.current?.getBoundingClientRect()
     if (!box) return
-    if (isTauriRuntime() && activeCwd) {
-      void api
-        .listProjectDocs(activeCwd)
-        .then(setProjectDocs)
-        .catch(() => setProjectDocs([]))
-    } else {
-      setProjectDocs([])
-    }
     setOpenMenuPos(clampMenuCoords(box, 248, 320))
-  }, [openMenuPos, activeCwd])
+  }, [openMenuPos])
 
   useEffect(() => {
     if (!openMenuPos && !tabCtxMenu) return

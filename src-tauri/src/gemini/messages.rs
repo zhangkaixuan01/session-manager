@@ -10,6 +10,7 @@ pub struct GeminiToolCall {
     pub args: Value,
     pub result_text: Option<String>,
     pub is_error: bool,
+    pub omitted_media: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,7 @@ pub struct GeminiToolOutput {
     pub id: String,
     pub text: String,
     pub is_error: bool,
+    pub omitted_media: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,65 @@ pub fn extract_parts_text(content: &Value) -> String {
 }
 
 pub fn extract_tool_result_text(result: &Value) -> Option<String> {
+    tool_result(result).0
+}
+
+// Preserve structured text responses, but never serialize inline attachments
+// as JSON when a tool returns only media or embeds it in a function response.
+fn tool_result(result: &Value) -> (Option<String>, usize) {
+    fn count_media(part: &Value) -> usize {
+        if part.get("inlineData").is_some() || part.get("fileData").is_some() {
+            return 1;
+        }
+        match part {
+            Value::Array(parts) => parts.iter().map(count_media).sum(),
+            Value::Object(fields) => fields.values().map(count_media).sum(),
+            _ => 0,
+        }
+    }
+    fn visible_text(part: &Value, chunks: &mut Vec<String>) {
+        if part.get("inlineData").is_some() || part.get("fileData").is_some() {
+            chunks.push("[已略过非文本工具结果]".into());
+            return;
+        }
+        match part {
+            Value::String(s) => chunks.push(s.clone()),
+            Value::Array(parts) => {
+                for part in parts {
+                    visible_text(part, chunks);
+                }
+            }
+            Value::Object(_) => {
+                for key in [
+                    "text",
+                    "functionResponse",
+                    "response",
+                    "parts",
+                    "output",
+                    "error",
+                    "content",
+                ] {
+                    if let Some(value) = part.get(key) {
+                        visible_text(value, chunks);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let omitted = count_media(result);
+    if omitted == 0 {
+        return (text_only_result(result), 0);
+    }
+    let mut chunks = Vec::new();
+    visible_text(result, &mut chunks);
+    if chunks.is_empty() {
+        chunks.push("[已略过非文本工具结果]".into());
+    }
+    (Some(chunks.join("\n")), omitted)
+}
+
+fn text_only_result(result: &Value) -> Option<String> {
     if result.is_null() {
         return None;
     }
@@ -160,18 +221,18 @@ pub(super) fn extract_workspace_from_context(text: &str) -> Option<String> {
     let idx = trimmed.find(marker)?;
     let after = &trimmed[idx + marker.len()..];
     for line in after.lines() {
-        let clean = line.trim();
+        let clean = line.trim_start();
         if clean.is_empty() {
             continue;
         }
+        if clean.starts_with("- **") || clean.starts_with("</session_context>") {
+            break;
+        }
         if let Some(dir) = clean.strip_prefix("- ") {
-            let d = dir.trim();
+            let d = dir.trim_start();
             if !d.is_empty() {
                 return Some(d.to_owned());
             }
-        }
-        if clean.starts_with("- **") || clean.starts_with("</session_context>") {
-            break;
         }
     }
     None
@@ -195,7 +256,7 @@ fn parse_tool_calls(v: &Value) -> Vec<GeminiToolCall> {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("call_{}", Uuid::new_v4().simple()));
             let args = tc.get("args").cloned().unwrap_or_else(|| json!({}));
-            let result_text = tc.get("result").and_then(extract_tool_result_text);
+            let (result_text, omitted_media) = tool_result(&tc["result"]);
             let is_error = tc.get("status").and_then(Value::as_str) == Some("error")
                 || tc
                     .get("result")
@@ -210,6 +271,7 @@ fn parse_tool_calls(v: &Value) -> Vec<GeminiToolCall> {
                 name: name.to_owned(),
                 args,
                 result_text,
+                omitted_media,
                 is_error,
             });
         }
@@ -246,6 +308,7 @@ fn parse_tool_calls(v: &Value) -> Vec<GeminiToolCall> {
                 name: name.to_owned(),
                 args,
                 result_text: None,
+                omitted_media: 0,
                 is_error: false,
             });
         }
@@ -271,8 +334,14 @@ fn parse_standalone_outputs(v: &Value) -> Vec<GeminiToolOutput> {
             .to_owned();
         let resp = &fr["response"];
         let is_error = !resp["error"].is_null();
-        if let Some(text) = extract_tool_result_text(part) {
-            outputs.push(GeminiToolOutput { id, text, is_error });
+        let (text, omitted_media) = tool_result(part);
+        if let Some(text) = text {
+            outputs.push(GeminiToolOutput {
+                id,
+                text,
+                is_error,
+                omitted_media,
+            });
         }
     }
     outputs
@@ -339,7 +408,7 @@ pub(super) fn apply_message_patch(
             };
             if let Some(existing) = msg.tool_calls.iter_mut().find(|c| c.id == tc_id) {
                 if let Some(res) = tcp.get("result") {
-                    existing.result_text = extract_tool_result_text(res);
+                    (existing.result_text, existing.omitted_media) = tool_result(res);
                 }
                 if let Some(st) = tcp.get("status").and_then(Value::as_str) {
                     existing.is_error = st == "error";

@@ -263,6 +263,8 @@ fn interrupt_stays_with_the_originating_turn() {
     }
 }
 
+mod transport;
+
 #[test]
 #[ignore = "starts an installed, authenticated CLI and sends one short prompt"]
 fn installed_cli_round_trip() {

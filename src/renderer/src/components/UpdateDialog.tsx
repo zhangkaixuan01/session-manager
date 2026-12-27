@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -15,6 +15,7 @@ import type {
   UpdateInstallKind,
   UpdateProgressEvent
 } from '@shared/types'
+import { SaveFailure, releaseExit, type Confirmation, type PrepareExit } from '../app/prepareExit'
 import { api } from '../api'
 import { Modal } from './Modal'
 
@@ -35,20 +36,44 @@ function installModeBadge(kind?: UpdateInstallKind): string {
   }
 }
 
-/** 快捷更新对话框：一键流式下载 + SHA-256 强制校验 + 忙碌终端保护 + 自动拉起升级 */
-export function UpdateDialog({
-  result,
-  onClose,
-  onSkipVersion,
-  onOpenReleasePage,
-  onSetForceExit
-}: {
+interface UpdateDialogProps {
   result: UpdateCheckResult
   onClose: () => void
   onSkipVersion?: (version: string) => void
   onOpenReleasePage: (url: string) => void
-  onSetForceExit: (allow: boolean) => Promise<void>
-}) {
+  prepareExit: PrepareExit
+}
+
+export function UpdateDialog(props: UpdateDialogProps) {
+  // A newer offer can coexist with a locked download. Withdrawing the
+  // offer instead retires the whole transaction, including busy prompts.
+  if (!props.result.hasUpdate || !props.result.latestVersion)
+    return (
+      <Modal title="更新状态" onClose={props.onClose} width="w-[26rem]">
+        <p className="p-5 text-sm">检查结果已更新，当前没有可用的新版本。</p>
+      </Modal>
+    )
+  return <AvailableUpdateDialog {...props} />
+}
+
+function AvailableUpdateDialog({
+  result: latest,
+  onClose,
+  onSkipVersion,
+  onOpenReleasePage,
+  prepareExit
+}: UpdateDialogProps) {
+  const active = useRef(false)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+  const [locked, setLocked] = useState<UpdateCheckResult | null>(null)
+  const result = locked ?? latest
+  const [ticket, setTicket] = useState<Confirmation>()
+  const [failure, setFailure] = useState<'save' | 'install' | 'download' | 'inspect'>('download')
   const targetVersion = result.latestVersion ?? ''
   const installKind = result.installKind ?? 'windows-installer'
   const supportsInAppUpdate = installKind !== 'browser-only' && targetVersion !== ''
@@ -65,23 +90,39 @@ export function UpdateDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const executeApply = useCallback(
-    async (ver: string) => {
+    async (ver: string, confirmed?: Confirmation) => {
       setPhase('applying')
-      // 三种安装类型都会退出当前进程完成替换并自动重启；macOS 无写权限时后端退回打开 DMG
+      let sealed = false
       try {
-        await onSetForceExit(true)
+        const next = await prepareExit(confirmed)
+        if (!active.current) {
+          // A successful prepare returns null and leaves the native gate sealed.
+          if (!next) await releaseExit()
+          return
+        }
+        if (next) {
+          setTicket(next)
+          setPhase('confirm-busy')
+          return
+        }
+        sealed = true
         const res = await api.applyUpdate(ver)
         if (!res.exiting) {
-          await onSetForceExit(false)
+          await releaseExit()
           setPhase('dmg-opened')
         }
       } catch (err) {
-        await onSetForceExit(false)
+        if (sealed) {
+          await releaseExit().catch(() => {})
+          setPrepared(null)
+          setLocked(null)
+        }
+        setFailure(sealed ? 'install' : err instanceof SaveFailure ? 'save' : 'inspect')
         setPhase('error')
         setErrorMsg(err instanceof Error ? err.message : String(err))
       }
     },
-    [onSetForceExit]
+    [prepareExit]
   )
 
   const handleStartFastUpdate = useCallback(async () => {
@@ -90,6 +131,9 @@ export function UpdateDialog({
       return
     }
     setErrorMsg(null)
+    if (prepared) return executeApply(prepared.version)
+    setLocked(result)
+    setFailure('download')
     setPhase('downloading')
     setProgress({ downloaded: 0, total: null, percent: 0 })
 
@@ -106,25 +150,16 @@ export function UpdateDialog({
           setPhase('verifying')
         }
       })
+      if (!active.current) return
       setPrepared(info)
-
-      // 升级需要退出当前进程：若检测到仍有运行中的终端子进程，先在弹窗内提示确认，绝不突然强杀
-      try {
-        if (await api.ptyHasAnyBusy()) {
-          setPhase('confirm-busy')
-          return
-        }
-      } catch {
-        setPhase('confirm-busy')
-        return
-      }
 
       await executeApply(info.version)
     } catch (err) {
+      setLocked(null)
       setPhase('error')
       setErrorMsg(err instanceof Error ? err.message : String(err))
     }
-  }, [supportsInAppUpdate, result.releaseUrl, onOpenReleasePage, targetVersion, executeApply])
+  }, [supportsInAppUpdate, result, prepared, onOpenReleasePage, targetVersion, executeApply])
 
   const isBusyWorking = phase === 'downloading' || phase === 'verifying' || phase === 'applying'
 
@@ -150,6 +185,12 @@ export function UpdateDialog({
           </span>
         </div>
 
+        {result.trial && (
+          <p className="text-sm">当前是固定签名试用版。正式安装包不包含试用版钥匙串组件，请沿用原试用版构建方式更新。</p>
+        )}
+        {locked && latest.hasUpdate && latest.latestVersion !== targetVersion && (
+          <p className="text-sm">发现更新的 v{latest.latestVersion}。本次仍使用 v{targetVersion}，关闭后重新打开可切换版本。</p>
+        )}
         {result.notes && (
           <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--sm-border)] bg-[var(--sm-canvas)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--sm-fg-subtle)]">
             {result.notes}
@@ -192,7 +233,7 @@ export function UpdateDialog({
           <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>安装包已校验。仍有终端任务在运行或无法确认运行状态。</span>
+              <span>安装包已校验。{ticket?.changed && '终端有新活动，请重新确认。'}{ticket?.reason}</span>
             </div>
             <p className="leading-relaxed text-[var(--sm-fg-subtle)]">
               立即重启更新将结束当前运行的子进程。您的分屏布局、目录及已绑定的 Claude / Codex /
@@ -219,9 +260,11 @@ export function UpdateDialog({
         {/* 异常降级提示：随时可重试或一键切浏览器下载 */}
         {phase === 'error' && errorMsg && (
           <div className="space-y-1.5 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-300">
-            <div className="font-medium">内置下载遇到问题：{errorMsg}</div>
+            <div className="font-medium">
+              {{ save: '工作区保存失败', inspect: '终端状态检查失败', download: '下载或校验失败', install: '安装失败' }[failure]} · {errorMsg}
+            </div>
             <div className="opacity-85">
-              您可以点击下方「重试」或直接通过系统浏览器前往发布页下载。
+              {prepared ? '安装包已校验。请先检查工作区，重试时会重新保存并核对终端。' : '请重试或从发布页查看安装说明。'}
             </div>
           </div>
         )}
@@ -274,7 +317,7 @@ export function UpdateDialog({
             <button
               type="button"
               data-primary="true"
-              onClick={() => void executeApply(prepared.version)}
+              onClick={() => void executeApply(prepared.version, ticket)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-500"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -300,7 +343,7 @@ export function UpdateDialog({
                     ? '正在更新…'
                     : supportsInAppUpdate
                       ? '更新并重启'
-                      : '前往下载'}
+                      : result.trial ? '查看版本说明' : '前往下载'}
               </span>
             </button>
           ) : null}

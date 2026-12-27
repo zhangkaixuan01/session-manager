@@ -3,17 +3,19 @@ import { api } from '../../api'
 import {
   classifyOsc9,
   classifyTerminalTitle,
-  detectNeedsInputPrompt,
   notificationNeedsInput,
   parseOsc777Notify,
   parseProgramStatus
 } from '../agentStatus'
+import { activeInputPrompt } from '../nativePrompt'
 import type { TerminalEvents } from './terminalActivity'
 
 export function registerTerminalSignals(
   { term, pane, latestRef, activity }: TerminalEvents,
   gitRefreshRef: React.RefObject<() => void>
 ) {
+  const stopped = () =>
+    activity.disposed || activity.phase === 'exited' || activity.phase === 'failed'
   const syncLiveCwd = (rawDir: string) => {
     const cleaned = cleanDirectory(rawDir)
     if (!cleaned || cleaned === latestRef.current.pane.cwd) return
@@ -24,13 +26,14 @@ export function registerTerminalSignals(
   /** CLI 原生通知信号（OSC 9 / OSC 777 / BEL）→ 注意力雷达；纯 Shell 窗格与 OSC 7501 接管时忽略 */
   const handleNativeNotification = (message: string) => {
     const curr = latestRef.current.pane
-    if (activity.disposed || activity.programStatusOwned || activity.atShellPrompt) return
+    if (stopped() || activity.programStatusOwned || activity.atShellPrompt) return
     if (curr.agentKind === 'shell' && !curr.boundSessionId) return
     if (activity.outputIdleTimer) {
       clearTimeout(activity.outputIdleTimer)
       activity.outputIdleTimer = null
     }
-    const needsInput = notificationNeedsInput(message, activity.recentOutputTail)
+    const needsInput =
+      notificationNeedsInput(message, '') || activeInputPrompt(term, activity.recentOutputTail)
     if (!needsInput && activity.turnSeq > 0 && activity.doneSettledAt === 0) {
       activity.doneSettledAt = Date.now()
     }
@@ -39,12 +42,13 @@ export function registerTerminalSignals(
       'idle',
       null,
       needsInput,
-      needsInput ? undefined : 'done',
+      needsInput ? undefined : 'quiet',
       activity.turnSeq
     )
   }
 
   const handleOuterShellPrompt = (dir: string) => {
+    if (stopped()) return
     syncLiveCwd(dir)
     const epoch = ++activity.bindingEpoch
     const current = latestRef.current.pane
@@ -73,18 +77,7 @@ export function registerTerminalSignals(
     activity.oscOwnedStatus = false
     activity.atShellPrompt = true
     activity.fallbackTurnArmed = false
-    if (activity.outputIdleTimer) {
-      clearTimeout(activity.outputIdleTimer)
-      activity.outputIdleTimer = null
-    }
-    if (activity.promptCheckTimer) {
-      clearTimeout(activity.promptCheckTimer)
-      activity.promptCheckTimer = null
-    }
-    if (activity.titleRestTimer) {
-      clearTimeout(activity.titleRestTimer)
-      activity.titleRestTimer = null
-    }
+    activity.clearTurnTimers()
     activity.bindingEpoch++
     const curr = latestRef.current.pane
     if (
@@ -123,6 +116,7 @@ export function registerTerminalSignals(
   // OSC 7501 Program Status Protocol：Codex 0.163+ 等 CLI 直接报告自身状态。
   // 只被动解析，不回应 `?` 探针：回应后 Claude 会停止在标题里输出状态符号。
   const osc7501Sub = term.parser.registerOscHandler(7501, (data) => {
+    if (stopped()) return true
     const report = parseProgramStatus(data)
     if (!report) return true
     if (report.state === 'clear') {
@@ -133,18 +127,7 @@ export function registerTerminalSignals(
     activity.atShellPrompt = false
     if (report.agent) activity.programStatusAgent = report.agent
     activity.fallbackTurnArmed = false
-    if (activity.outputIdleTimer) {
-      clearTimeout(activity.outputIdleTimer)
-      activity.outputIdleTimer = null
-    }
-    if (activity.promptCheckTimer) {
-      clearTimeout(activity.promptCheckTimer)
-      activity.promptCheckTimer = null
-    }
-    if (activity.titleRestTimer) {
-      clearTimeout(activity.titleRestTimer)
-      activity.titleRestTimer = null
-    }
+    activity.clearTurnTimers()
     const agent = report.agent ?? null
     if (report.state === 'working') {
       activity.maybeArmTurnOnProtocolWork()
@@ -211,7 +194,7 @@ export function registerTerminalSignals(
   })
 
   const titleSub = term.onTitleChange((oscTitle) => {
-    if (activity.disposed) return
+    if (stopped()) return
     const { status, detectedAgent, forceNeedsInput } = classifyTerminalTitle(oscTitle)
     if (
       activity.programStatusOwned &&
@@ -246,7 +229,7 @@ export function registerTerminalSignals(
         )
       } else {
         const needsInput =
-          Boolean(forceNeedsInput) || detectNeedsInputPrompt(activity.recentOutputTail)
+          Boolean(forceNeedsInput) || activeInputPrompt(term, activity.recentOutputTail)
         if (
           !needsInput &&
           activity.turnSeq > 0 &&
@@ -284,17 +267,19 @@ export function registerTerminalSignals(
         latestRef.current.pane.status === 'working'
       ) {
         if (activity.titleRestTimer) clearTimeout(activity.titleRestTimer)
+        const titleTurn = activity.turnSeq
         activity.titleRestTimer = setTimeout(() => {
+          if (activity.turnSeq !== titleTurn) return
           activity.titleRestTimer = null
           if (
-            activity.disposed ||
+            stopped() ||
             activity.programStatusOwned ||
             activity.atShellPrompt ||
             latestRef.current.pane.status !== 'working'
           ) {
             return
           }
-          const needsInput = detectNeedsInputPrompt(activity.recentOutputTail)
+          const needsInput = activeInputPrompt(term, activity.recentOutputTail)
           if (!needsInput && activity.turnSeq > 0 && activity.doneSettledAt === 0) {
             activity.doneSettledAt = Date.now()
           }

@@ -1,6 +1,8 @@
-import { sessionKey, filterSessions, groupByProject } from '../utils'
+import { readPreference, savePreference } from '../preferences'
+import { historyKey, filterSessions, groupByProject } from '../utils'
 import { memo, useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { Loader2 } from 'lucide-react'
+import { useResizeGesture } from './useResizeGesture'
 import type { SessionMeta } from '@shared/types'
 import type { SessionDrawerProps, DrawerViewMode } from './sessions/drawerTypes'
 import { SessionList, type ListAnchor } from './sessions/SessionList'
@@ -28,16 +30,22 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
   } = options
 
   const [width, setWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem(DRAWER_WIDTH_KEY))
+    const saved = Number(readPreference(DRAWER_WIDTH_KEY))
     return Number.isFinite(saved) && saved >= 256 && saved <= 460 ? saved : 304
   })
-  const [viewMode, setViewMode] = useState<DrawerViewMode>(() => {
-    return localStorage.getItem(DRAWER_VIEW_KEY) === 'timeline' ? 'timeline' : 'grouped'
+  const [savedView, setViewMode] = useState<DrawerViewMode>(() => {
+    return readPreference(DRAWER_VIEW_KEY) === 'timeline' ? 'timeline' : 'grouped'
   })
+  const [searchView, setSearchView] = useState<DrawerViewMode>('timeline')
+  const searching = !!keyword.trim()
+  const viewMode = searching ? searchView : savedView
   const anchor = useRef<ListAnchor | null>(null)
   const focusResults = useRef<(() => void) | null>(null)
   const searchField = useRef<HTMLInputElement>(null)
-  const [foldedKeys, setFoldedKeys] = useState<Record<string, boolean>>({})
+  const [folded, setFolded] = useState<Record<string, boolean>>({})
+  const [searchFolded, setSearchFolded] = useState<Record<string, boolean>>({})
+  const foldedKeys = searching ? searchFolded : folded
+  useEffect(() => setSearchFolded({}), [keyword, providerFilter])
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 
@@ -59,7 +67,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
     const seen = new Set(metaMatched.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`))
     const bodyMatched = byProvider.filter((s) => {
       const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
-      const hit = contentMatches[sessionKey(s)]
+      const hit = contentMatches[historyKey(s)]
       return !seen.has(key) && Boolean(hit)
     })
     return [...metaMatched, ...bodyMatched]
@@ -72,7 +80,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
 
   // 向父级同步当前可见顺序，供预览面板 ↑/↓ 键盘连览使用
   const flatVisibleOrder = useMemo(() => {
-    if (viewMode === 'timeline' || keyword.trim() !== '') return filtered
+    if (viewMode === 'timeline') return filtered
     const list: SessionMeta[] = []
     for (const g of groups) {
       if (!foldedKeys[g.key]) {
@@ -86,43 +94,30 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
     onVisibleListChange(flatVisibleOrder)
   }, [flatVisibleOrder, onVisibleListChange])
 
+  const resize = useResizeGesture(collapsed)
   const handleResizeStart = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      e.preventDefault()
       const startX = e.clientX
-      const startW = width
-      let rafId: number | null = null
-      let latestX = startX
-      const onMove = (ev: PointerEvent) => {
-        latestX = ev.clientX
-        if (rafId !== null) return
-        rafId = requestAnimationFrame(() => {
-          rafId = null
-          const next = Math.min(460, Math.max(256, startW + (latestX - startX)))
-          setWidth((prev) => (prev === next ? prev : next))
-        })
-      }
-      const onUp = (ev: PointerEvent) => {
-        if (rafId !== null) cancelAnimationFrame(rafId)
-        const finalW = Math.min(460, Math.max(256, startW + (ev.clientX - startX)))
+      const nextWidth = (ev: PointerEvent) => Math.min(460, Math.max(256, width + ev.clientX - startX))
+      resize(e, (ev) => setWidth(nextWidth(ev)), (release) => {
+        if (!release) return setWidth(width)
+        const finalW = nextWidth(release)
         setWidth(finalW)
-        localStorage.setItem(DRAWER_WIDTH_KEY, String(finalW))
-        window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
-      }
-      window.addEventListener('pointermove', onMove)
-      window.addEventListener('pointerup', onUp)
+        savePreference(DRAWER_WIDTH_KEY, String(finalW))
+      })
     },
-    [width]
+    [resize, width]
   )
 
   const toggleGroup = (key: string) => {
+    const setFoldedKeys = searching ? setSearchFolded : setFolded
     setFoldedKeys((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
   const switchView = (mode: DrawerViewMode) => {
+    if (searching) return setSearchView(mode)
     setViewMode(mode)
-    localStorage.setItem(DRAWER_VIEW_KEY, mode)
+    savePreference(DRAWER_VIEW_KEY, mode)
   }
 
   // 折叠态：40px 极简垂直窄轨，不占用右侧终端任何顶部高度
@@ -193,7 +188,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
           anchor={anchor}
           focusResults={focusResults}
           searchField={searchField}
-          grouped={viewMode === 'grouped' && !keyword.trim()}
+          grouped={viewMode === 'grouped'}
           groups={groups}
           filtered={filtered}
           foldedKeys={foldedKeys}
@@ -210,7 +205,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         role="separator"
         title="拖拽调节会话栏宽度"
         onPointerDown={handleResizeStart}
-        className="absolute inset-y-0 -right-[3px] z-20 w-[6px] cursor-col-resize transition-colors hover:bg-[var(--sm-fg)]/15"
+        className="absolute inset-y-0 -right-[3px] z-20 w-[6px] touch-none cursor-col-resize transition-colors hover:bg-[var(--sm-fg)]/15"
       />
     </aside>
   )

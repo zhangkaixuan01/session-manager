@@ -1,6 +1,10 @@
 //! Keep provider detection and non-interactive CLI launch in sync. Never
 //! resolve a program relative to a remotely selected working directory.
-use std::path::{Path, PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -96,15 +100,35 @@ fn executable(path: &Path) -> bool {
 }
 
 pub(crate) fn find(cmd: &str) -> Option<PathBuf> {
+    find_in(cmd, search_dirs())
+}
+
+fn find_in(cmd: &str, dirs: Vec<PathBuf>) -> Option<PathBuf> {
     #[cfg(windows)]
     const EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1"];
     #[cfg(not(windows))]
     const EXTS: &[&str] = &[""];
-    search_dirs()
-        .into_iter()
+    dirs.into_iter()
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| EXTS.iter().map(move |ext| dir.join(format!("{cmd}{ext}"))))
         .find(|path| executable(path))
+}
+
+// npm shims may require a separate Node installation outside the GUI PATH.
+// Keep inherited absolute locations and never add the selected project itself.
+pub(crate) fn runtime_path(exe: &Path) -> Option<OsString> {
+    let mut dirs = vec![exe.parent()?.to_path_buf()];
+    if let Some(node) = find("node") {
+        if let Some(parent) = node.parent() {
+            if parent != dirs[0] {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    if let Some(path) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
+    }
+    env::join_paths(dirs).ok()
 }
 
 // Inspect local install metadata only. Never run arbitrary --version commands
@@ -153,6 +177,36 @@ pub(crate) fn installed_version(cmd: &str, path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn detection_handles_spaces_and_all_three_engines() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("CLI user's bin");
+        fs::create_dir(&bin).unwrap();
+        for name in ["claude", "codex", "gemini"] {
+            let file = if cfg!(windows) {
+                format!("{name}.cmd")
+            } else {
+                name.to_owned()
+            };
+            let exe = bin.join(file);
+            fs::write(&exe, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o600)).unwrap();
+                assert!(find_in(name, vec![bin.clone()]).is_none());
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert_eq!(
+                find_in(name, vec![PathBuf::from("."), bin.clone()]),
+                Some(exe.clone())
+            );
+            let path = runtime_path(&exe).unwrap();
+            assert_eq!(env::split_paths(&path).next().unwrap(), bin);
+            assert!(env::split_paths(&path).all(|p| p.is_absolute()));
+        }
+    }
 
     #[test]
     fn metadata_matches_the_installed_provider() {

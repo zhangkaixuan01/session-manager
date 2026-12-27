@@ -226,12 +226,14 @@ export function isEnterKey(input: string): boolean {
   return input === '\r' || input === '\n' || CSI_PLAIN_ENTER_RE.exec(input)?.[0] === input
 }
 
-/**
- * 判断终端输入是否开启了新一轮交互：
- * - 若当前轮次正在「待确认」（权限询问 y/n、单键菜单等），任意真实按键或左键点击均视为已回应并推进轮次；
- * - 常规状态下，仅当括号粘贴之外包含实际回车提交（排除 Alt+Enter / Shift+Enter 换行与仅打字草稿）才推进轮次。
- */
-export function isUserTurnSubmit(input: string, wasNeedsInput: boolean): boolean {
+// Arrow and Home/End navigation in both application and normal cursor modes.
+export function isCursorNavigation(input: string): boolean {
+  return /^\x1b(?:O[ABCDHF]|\[(?:1(?:;\d+)?)?[ABCDHF]|\[[1478](?:;\d+)?~)$/.test(input)
+}
+
+// An approval (including a local answer) belongs to the task that requested it.
+// Only submissions outside bracketed paste and outside a prompt start a new turn.
+export function isUserTurnSubmit(input: string, wasNeedsInput = false): boolean {
   if (
     !input ||
     isAutomaticTerminalReply(input) ||
@@ -240,7 +242,7 @@ export function isUserTurnSubmit(input: string, wasNeedsInput: boolean): boolean
   ) {
     return false
   }
-  if (wasNeedsInput) return true
+  if (wasNeedsInput) return false
   const outsidePaste = input.replace(BRACKETED_PASTE_BLOCK_RE, '')
   if (!outsidePaste) return false
   if (CSI_PLAIN_ENTER_RE.test(outsidePaste)) return true

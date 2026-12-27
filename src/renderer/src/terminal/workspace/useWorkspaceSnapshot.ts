@@ -3,6 +3,7 @@ import type { SplitLayoutNode, TerminalPaneModel } from '@shared/types'
 import { collectLeafIds } from '../splitTree'
 import {
   writeLayout,
+  uniqueBindings,
   DEFAULT_TERMINAL_FONT_SIZE,
   type PersistedPaneSnapshot,
   type PersistedWorkspaceSnapshot
@@ -42,7 +43,7 @@ export function useWorkspaceSnapshot({
           id: p.id,
           cwd: p.cwd,
           agentKind: p.agentKind,
-          structured: p.structured,
+          structured: p.preferStructured,
           launchKind: p.launchKind === 'claude-worktree' ? 'claude' : p.launchKind,
           customTitle: p.customTitle,
           conversion: p.conversion,
@@ -58,7 +59,7 @@ export function useWorkspaceSnapshot({
         activePaneId: activePaneIdRef.current,
         selectedDir: effectiveDefaultDirRef.current
       }
-      writeLayout(payload)
+      writeLayout(uniqueBindings(payload, currentPanes))
       setSnapshotError(null)
     } catch (e) {
       const message = '终端布局保存失败，' + String(e)

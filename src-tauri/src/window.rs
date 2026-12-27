@@ -49,22 +49,26 @@ fn load_ui_window_state(path: Option<&Path>) -> UiWindowState {
 }
 
 pub(crate) fn flush_ui_window_state(shared: &SharedUiState) {
-    let (target, snapshot) = match shared.lock() {
-        Ok(guard) => (guard.0.clone(), guard.1.clone()),
-        Err(_) => return,
-    };
-    let Some(path) = target else {
+    // Serialize theme changes and close snapshots. Read the newest state only
+    // after entering the writer so a late background task cannot regress it.
+    static WRITER: Mutex<()> = Mutex::new(());
+    let Ok(_writing) = WRITER.lock() else { return };
+    let Ok((Some(path), snapshot)) = shared.lock().map(|state| state.clone()) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = serde_json::to_vec(&snapshot) {
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &path).is_err() {
-            let _ = fs::write(&path, &bytes);
-            let _ = fs::remove_file(&tmp);
+    let persist = || -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+        let original = crate::persistence::read_optional(&path)?;
+        if original.as_deref() != Some(&bytes) {
+            crate::persistence::checked_write(&path, &bytes, original.as_deref())?;
+        }
+        Ok(())
+    };
+    if persist().is_err() {
+        eprintln!("窗口偏好保存失败，保留上次有效配置");
     }
 }
 
@@ -209,4 +213,28 @@ pub(crate) fn set_window_attention(
     };
     let _ = window.request_user_attention(attention);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_window_writes_use_latest_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("window.json");
+        let shared = Arc::new(Mutex::new((Some(path.clone()), UiWindowState::default())));
+        let writer = shared.clone();
+        let job = std::thread::spawn(move || flush_ui_window_state(&writer));
+        {
+            let mut s = shared.lock().unwrap();
+            s.1.theme = "light".into();
+            s.1.width = Some(1010);
+        }
+        flush_ui_window_state(&shared);
+        job.join().unwrap();
+        let state = load_ui_window_state(Some(&path));
+        assert_eq!(state.theme, "light");
+        assert_eq!(state.width, Some(1010));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 }

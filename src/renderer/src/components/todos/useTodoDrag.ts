@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
 import type { CalendarPosition } from './TodoCalendar'
-import { carryoverBadgeLabel, pendingOrderKey, completedOrderKey } from './todoModel'
+import { carryoverBadgeLabel, type MutateTodos } from './todoModel'
+import { commitMove, previewMove, type TodoMove } from './todoOrder'
 
 export interface DraggingTodoGhost {
   id: string
@@ -15,25 +16,24 @@ export interface DraggingTodoGhost {
 }
 
 export function useTodoDrag({
-  setItems,
+  mutate,
   editingId,
   setDateMenuPos,
   setTodoCtxMenu,
-  itemsRef,
   selectedDateRef,
   dayItems
 }: {
-  setItems: React.Dispatch<React.SetStateAction<TodoItem[]>>
+  mutate: MutateTodos
   editingId: string | null
   setDateMenuPos: React.Dispatch<React.SetStateAction<CalendarPosition | null>>
   setTodoCtxMenu: React.Dispatch<
     React.SetStateAction<{ itemId: string; x: number; y: number } | null>
   >
-  itemsRef: React.RefObject<TodoItem[]>
   selectedDateRef: React.RefObject<string>
   dayItems: TodoItem[]
 }) {
   const [draggingTodo, setDraggingTodo] = useState<DraggingTodoGhost | null>(null)
+  const [preview, setPreview] = useState<TodoMove | null>(null)
 
   const listScrollRef = useRef<HTMLDivElement | null>(null)
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
@@ -47,13 +47,14 @@ export function useTodoDrag({
     }
   }, [])
 
-  const dayItemsRef = useRef(dayItems)
-  dayItemsRef.current = dayItems
+  const visibleItems = previewMove(dayItems, preview)
+  const dayItemsRef = useRef(visibleItems)
+  dayItemsRef.current = visibleItems
 
   // 按住待办上下拖动自由调整顺序（未完成组与已完成组内实时换位并同步更新序号，Esc 可撤销）
   const handleRowPointerDown = useCallback(
     (sourceItem: TodoItem, startEv: React.PointerEvent<HTMLDivElement>) => {
-      if (startEv.button !== 0) return
+      if (startEv.button !== 0 || dragCleanupRef.current) return
       const targetEl = startEv.target as HTMLElement | null
       if (targetEl?.closest('button, input, textarea')) return
       if (editingId !== null) return
@@ -73,7 +74,8 @@ export function useTodoDrag({
       const sourceId = sourceItem.id
       const sourceCompleted = sourceItem.completed
       const targetDate = selectedDateRef.current
-      const snapshotBeforeDrag = itemsRef.current
+      const pointerId = startEv.pointerId
+      let move: TodoMove | null = null
 
       let dragging = false
       let rafId: number | null = null
@@ -81,6 +83,7 @@ export function useTodoDrag({
       let latestY = startY
 
       const reorderTowardY = (cy: number) => {
+        if (selectedDateRef.current !== targetDate) return
         const selfEl = rowElsRef.current.get(sourceId)
         if (selfEl) {
           const selfBox = selfEl.getBoundingClientRect()
@@ -116,18 +119,14 @@ export function useTodoDrag({
 
         if (targetIdx === currIdx) return
 
-        const reordered = [...groupItems]
-        const [moved] = reordered.splice(currIdx, 1)
-        if (!moved) return
-        reordered.splice(targetIdx, 0, moved)
-
-        const baseKey = Math.min(
-          ...reordered.map((it) => (sourceCompleted ? completedOrderKey(it) : pendingOrderKey(it)))
-        )
-        const nextOrderById = new Map<string, number>()
-        reordered.forEach((it, idx) => {
-          nextOrderById.set(it.id, baseKey + idx * 1000)
-        })
+        move = {
+          day: targetDate,
+          source: sourceId,
+          completed: sourceCompleted,
+          anchor: groupItems[targetIdx].id,
+          after: targetIdx > currIdx
+        }
+        setPreview(move)
 
         // 同步更新浮标上的实时序号
         const doneOffset = sourceCompleted
@@ -135,15 +134,6 @@ export function useTodoDrag({
           : 0
         setDraggingTodo((prev) =>
           prev ? { ...prev, indexLabel: doneOffset + targetIdx + 1 } : prev
-        )
-
-        setItems((prev) =>
-          prev.map((it) => {
-            if (it.activeDate !== targetDate || it.completed !== sourceCompleted) return it
-            const assigned = nextOrderById.get(it.id)
-            if (assigned === undefined) return it
-            return { ...it, sortOrder: assigned }
-          })
         )
       }
 
@@ -200,10 +190,13 @@ export function useTodoDrag({
         window.removeEventListener('blur', onCancel)
         window.removeEventListener('keydown', onKeyDown, true)
         setDraggingTodo(null)
+        setPreview(null)
+        if (dragging) suppressRowClickUntilRef.current = Date.now() + 240
       }
       dragCleanupRef.current = cleanup
 
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         latestX = ev.clientX
         latestY = ev.clientY
         if (!dragging && Math.hypot(latestX - startX, latestY - startY) > 4) {
@@ -236,29 +229,26 @@ export function useTodoDrag({
         }
       }
 
-      const onUp = () => {
-        const wasDragging = dragging
-        cleanup()
-        if (wasDragging) {
-          suppressRowClickUntilRef.current = Date.now() + 240
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        if (dragging && selectedDateRef.current === targetDate) {
+          reorderTowardY(ev.clientY)
+          const finalMove = move
+          if (finalMove) mutate((rows) => commitMove(rows, finalMove))
         }
+        cleanup()
       }
 
-      const onCancel = () => {
-        const wasDragging = dragging
+      const onCancel = (ev: Event) => {
+        if (ev instanceof PointerEvent && ev.pointerId !== pointerId) return
         cleanup()
-        if (wasDragging) {
-          setItems(snapshotBeforeDrag)
-        }
       }
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === 'Escape' && dragging) {
           ev.preventDefault()
           ev.stopPropagation()
-          suppressRowClickUntilRef.current = Date.now() + 240
           cleanup()
-          setItems(snapshotBeforeDrag)
         }
       }
 
@@ -268,10 +258,11 @@ export function useTodoDrag({
       window.addEventListener('blur', onCancel)
       window.addEventListener('keydown', onKeyDown, true)
     },
-    [editingId]
+    [editingId, mutate, selectedDateRef]
   )
 
   return {
+    visibleItems,
     draggingTodo,
     listScrollRef,
     rowElsRef,

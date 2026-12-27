@@ -96,13 +96,14 @@ export function usePaneLifecycle({
         return owner.id
       }
       const id = mintPaneId()
-      const cwd = (input.cwd ?? effectiveDefaultDirRef.current).trim()
+      const cwd = input.cwd ?? effectiveDefaultDirRef.current
       if (cwd && !input.background) rememberDir(cwd)
       const newPane: TerminalPaneModel = {
         id,
         cwd,
         agentKind: launchKindToAgent(input.launchKind),
         launchKind: input.launchKind,
+        preferStructured: input.structured,
         structured: input.structured,
         forkSessionId: input.forkSessionId,
         customTitle:
@@ -176,7 +177,8 @@ export function usePaneLifecycle({
         focusPane(existing.id, true)
         return { reused: true, paneId: existing.id }
       }
-      const inheritedTitle = session.title && session.titleSource !== 'dir' ? session.title : null
+      const inheritedTitle =
+        session.titleSource === 'dir' ? null : (session.editableTitle ?? session.title)
       const paneId = createPane({
         cwd: session.projectDir ?? effectiveDefaultDirRef.current,
         launchKind: providerToLaunchKind(session.providerId),
@@ -229,16 +231,48 @@ export function usePaneLifecycle({
     return false
   }, [createPane, focusPane])
 
+  const forgetDeletedSession = useCallback((session: SessionMeta) => {
+    const matches = (provider: ProviderId | null, id: string | null, path: string | null) =>
+      provider === session.providerId &&
+      id?.toLowerCase() === session.sessionId.toLowerCase() &&
+      (!path || path === session.sourcePath)
+    const wasDeleted = (p: ClosedPaneSnapshot | TerminalPaneModel) =>
+      matches(p.boundProviderId, p.boundSessionId, p.boundSourcePath)
+    const clearConversion = <T extends ClosedPaneSnapshot | TerminalPaneModel>(p: T): T => {
+      const copy = p.conversion
+      return copy && matches(copy.target, copy.sessionId, copy.path)
+        ? { ...p, conversion: undefined }
+        : p
+    }
+    closedPanesRef.current = closedPanesRef.current.filter((p) => !wasDeleted(p)).map(clearConversion)
+    // Keep the terminal output available for copying. Exclude this record
+    // from restart, reopen and the next persisted layout.
+    setPanes((prev) => {
+      let next = prev
+      for (const p of Object.values(prev)) {
+        const cleaned = clearConversion(p)
+        const deleted = p.status === 'exited' && wasDeleted(p)
+        if (deleted || p !== cleaned) {
+          if (next === prev) next = { ...prev }
+          next[p.id] = deleted
+            ? { ...cleaned, historyDeleted: true, boundSourcePath: null }
+            : cleaned
+        }
+      }
+      return next
+    })
+  }, [])
+
   const removePaneState = useCallback((paneId: string) => {
     const closing = panesRef.current[paneId]
     const anchorPaneId = pickReplacementFocus(layoutRef.current, paneId)
-    if (closing) {
-      forgetPaneInfo(closing)
+    if (closing) forgetPaneInfo(closing)
+    if (closing && !closing.historyDeleted) {
       closedPanesRef.current = [
         {
           slot: findSlot(layoutRef.current, paneId),
           cwd: closing.cwd,
-          structured: closing.structured,
+          structured: closing.preferStructured,
           launchKind: closing.boundProviderId
             ? providerToLaunchKind(closing.boundProviderId)
             : closing.launchKind === 'claude-worktree'
@@ -279,6 +313,7 @@ export function usePaneLifecycle({
         Pick<
           TerminalPaneModel,
           | 'cwd'
+          | 'structured'
           | 'shellLabel'
           | 'detectionPaused'
           | 'conversion'
@@ -295,20 +330,25 @@ export function usePaneLifecycle({
       setPanes((prev) => {
         const target = prev[paneId]
         if (!target) return prev
-        if (
-          incarnation !== undefined &&
-          (target.incarnation !== incarnation ||
-            target.status === 'exited' ||
-            target.detectionPaused ||
-            target.boundSessionId)
-        )
-          return prev
+        if (incarnation !== undefined) {
+          if (target.incarnation !== incarnation || target.status === 'exited' || target.detectionPaused)
+            return prev
+          // Discovery may fill a missing path for a protocol identity, never
+          // replace a manual selection or a newer session in the same pane.
+          const completesBinding =
+            !target.boundSourcePath && !!patch.boundSourcePath &&
+            target.boundProviderId === patch.boundProviderId &&
+            target.boundSessionId === patch.boundSessionId
+          if (target.boundSessionId && !completesBinding) return prev
+        }
         if (
           patch.boundSessionId &&
           ownerOf(prev, patch.boundProviderId, patch.boundSessionId, paneId)
         )
           return prev
-        return { ...prev, [paneId]: { ...target, ...patch } }
+        const next = { ...target, ...patch }
+        if ('boundSessionId' in patch) next.historyDeleted = undefined
+        return { ...prev, [paneId]: next }
       })
     },
     []
@@ -317,7 +357,7 @@ export function usePaneLifecycle({
   const restartPane = useCallback(
     (paneId: string) => {
       const current = panesRef.current[paneId]
-      if (!current || current.status !== 'exited') return
+      if (!current || current.status !== 'exited' || current.historyDeleted) return
       const owner = ownerOf(
         panesRef.current,
         current.boundProviderId,
@@ -333,6 +373,7 @@ export function usePaneLifecycle({
         const target = prev[paneId]
         if (
           !target ||
+          target.historyDeleted ||
           target.status !== 'exited' ||
           ownerOf(prev, target.boundProviderId, target.boundSessionId, paneId)
         )
@@ -353,6 +394,8 @@ export function usePaneLifecycle({
             promptPending: false,
             shellLabel: undefined,
             detectionPaused: false,
+            quietBlock: undefined,
+            blockSeq: undefined,
             incarnation: target.incarnation + 1
           }
         }
@@ -367,6 +410,7 @@ export function usePaneLifecycle({
     createPane,
     openSessionInTerminal,
     reopenClosedPane,
+    forgetDeletedSession,
     removePaneState,
     updatePaneMeta,
     restartPane

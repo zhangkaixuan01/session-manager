@@ -1,4 +1,5 @@
 import type { TerminalPaneCardProps } from './paneTypes'
+import { canEditBinding } from '../paneIdentity'
 import type { PaneControls } from './usePaneControls'
 import { createPortal } from 'react-dom'
 import type { Terminal } from '@xterm/xterm'
@@ -154,14 +155,16 @@ export function PaneMenus({
               shortcut="F2"
               onClick={startInlineRename}
             />
-            {!pane.structured && <MenuRow
-              icon={<Link2 className="h-3.5 w-3.5" />}
-              label="管理会话关联"
-              onClick={() => {
-                setMoreMenuPos(null)
-                options.onEditBinding(pane.id)
-              }}
-            />}
+            {canEditBinding(pane) && (
+              <MenuRow
+                icon={<Link2 className="h-3.5 w-3.5" />}
+                label="管理会话关联"
+                onClick={() => {
+                  setMoreMenuPos(null)
+                  options.onEditBinding(pane.id)
+                }}
+              />
+            )}
             {pane.customTitle && (
               <MenuRow
                 label="清除自定义名称"

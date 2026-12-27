@@ -18,6 +18,7 @@ export interface DocTab {
   loadFailed?: boolean
   draftContent: string
   mtimeMs: number | null
+  sizeBytes: number | null
   lineEnding: string
   hasBom: boolean
   readOnly: boolean
@@ -28,8 +29,13 @@ export interface DocTab {
 }
 
 export function normalizeDocId(filePath: string, isMac: boolean): string {
-  const cleaned = filePath.trim().replace(/[\\/]+$/, '')
-  return isMac ? cleaned : cleaned.replace(/\//g, '\\').toLowerCase()
+  // The file picker can return a literal trailing space or backslash on macOS.
+  if (isMac) return filePath
+  return filePath
+    .replace(/\//g, '\\')
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\(?=[a-z]:\\)/i, '')
+    .toLowerCase()
 }
 
 let tabDomSeq = 0
@@ -50,6 +56,7 @@ export function makeUntitledTab(draftContent = '', fixedId?: string): DocTab {
     baseVersion: null,
     draftContent,
     mtimeMs: null,
+    sizeBytes: null,
     lineEnding: 'lf',
     hasBom: false,
     readOnly: false,
@@ -62,13 +69,37 @@ export function makeUntitledTab(draftContent = '', fixedId?: string): DocTab {
 export function restoreTabs(initialPersisted: DocWorkspace, isMac: boolean): DocTab[] {
   const savedTabs = Array.isArray(initialPersisted.tabs) ? initialPersisted.tabs : []
   const hydrated: DocTab[] = []
+  // 历史快照可能同时记录普通路径和 Windows 扩展路径。先收集草稿，再合并标签。
+  const drafts = new Map<string, Set<string>>()
+  for (const item of savedTabs) {
+    if (item.kind === 'scratch' || item.id === '__scratch__') continue
+    if (typeof item.path !== 'string' || item.unsavedDraft == null) continue
+    const id = normalizeDocId(item.path, isMac)
+    const versions = drafts.get(id) ?? new Set<string>()
+    versions.add(item.unsavedDraft)
+    drafts.set(id, versions)
+  }
+  function recoverDraft(text: string, id?: string) {
+    const tab = makeUntitledTab(text, id)
+    // 清空全文也是一种修改，不能在下次持久化时被当成空白新标签。
+    if (text === '') tab.savedContent = null
+    hydrated.push(tab)
+  }
+  const restored = new Set<string>()
   for (const item of savedTabs) {
     if (item.kind === 'scratch' || item.id === '__scratch__') continue
     if (typeof item.path === 'string' && item.path.trim()) {
-      const p = item.path.trim()
+      const p = item.path
       const id = normalizeDocId(p, isMac)
-      if (hydrated.some((t) => t.id === id)) continue
       const draft = item.unsavedDraft
+      const versions = drafts.get(id)
+      if (restored.has(id) || (versions && draft == null)) continue
+      restored.add(id)
+      if (versions && versions.size > 1) {
+        // 多份内容冲突时均另存，避免任意一份直接覆盖原文件。
+        for (const text of versions) recoverDraft(text)
+        continue
+      }
       hydrated.push({
         id,
         domKey: mintDomKey(),
@@ -79,6 +110,7 @@ export function restoreTabs(initialPersisted: DocWorkspace, isMac: boolean): Doc
         draftContent: draft ?? '',
         baseVersion: item.baseVersion ?? null,
         mtimeMs: null,
+        sizeBytes: null,
         lineEnding: 'lf',
         hasBom: false,
         readOnly: true,
@@ -87,16 +119,10 @@ export function restoreTabs(initialPersisted: DocWorkspace, isMac: boolean): Doc
         missingOnDisk: false,
         loading: true
       })
-    } else if (
-      item.path === null &&
-      typeof item.unsavedDraft === 'string' &&
-      item.unsavedDraft.length > 0
-    ) {
-      hydrated.push(
-        makeUntitledTab(
-          item.unsavedDraft,
-          typeof item.id === 'string' && item.id.startsWith('untitled-') ? item.id : undefined
-        )
+    } else if (item.path === null && typeof item.unsavedDraft === 'string') {
+      recoverDraft(
+        item.unsavedDraft,
+        typeof item.id === 'string' && item.id.startsWith('untitled-') ? item.id : undefined
       )
     }
   }
@@ -108,21 +134,26 @@ export function isTabDirty(tab: DocTab) {
 }
 
 export function applyDiskRead(tab: DocTab, file: DocFilePayload, keepDraft: boolean): DocTab {
-  const restoring = keepDraft && isTabDirty(tab) && tab.draftContent !== file.content
+  // Neither a partial prefix nor lossy UTF-8 is proof of a saved draft.
+  const preview = file.readOnly || Boolean(file.truncated)
+  const restoring = keepDraft && isTabDirty(tab) && (preview || tab.draftContent !== file.content)
   return {
     ...tab,
     path: file.path,
     title: baseName(file.path),
-    savedContent: file.content,
+    savedContent: restoring && preview ? null : file.content,
     draftContent: restoring ? tab.draftContent : file.content,
     baseVersion: restoring ? tab.baseVersion : file.version,
     mtimeMs: file.mtimeMs,
+    sizeBytes: file.sizeBytes,
     lineEnding: file.lineEnding,
     hasBom: Boolean(file.hasBom),
-    readOnly: file.readOnly,
-    readOnlyReason: file.readOnlyReason,
+    readOnly: preview,
+    readOnlyReason: restoring && preview
+      ? '磁盘文件只能预览，当前显示的是恢复的草稿。请另存为新文件。'
+      : file.readOnlyReason,
     missingOnDisk: false,
-    externalChanged: restoring && tab.baseVersion !== file.version,
+    externalChanged: restoring && (preview || tab.baseVersion !== file.version),
     loading: false,
     loadFailed: false
   }

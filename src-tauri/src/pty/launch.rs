@@ -82,7 +82,7 @@ pub(super) fn build_agent_command(
 }
 
 pub(super) fn resolve_cwd(requested: Option<&str>) -> Result<(PathBuf, bool)> {
-    if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw) = requested.filter(|s| !s.trim().is_empty()) {
         let candidate = PathBuf::from(raw);
         if candidate.is_dir() {
             return Ok((candidate, false));
@@ -94,12 +94,56 @@ pub(super) fn resolve_cwd(requested: Option<&str>) -> Result<(PathBuf, bool)> {
     Ok((home, false))
 }
 
+// Feed the detected executable to the shell as data, never as an interpolated
+// script. This also handles npm paths containing spaces, quotes or '$'.
+fn configure_cli(
+    cmd: &mut CommandBuilder,
+    line: &str,
+    agent_only: bool,
+    find: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<String> {
+    let name = line.split_whitespace().next().ok_or("无效的 CLI 命令")?;
+    let Some(exe) = find(name) else {
+        // Only a local interactive shell may supply its own alias/function.
+        return if agent_only {
+            Err("未检测到 CLI，请检查安装位置和版本。".into())
+        } else {
+            Ok(line.to_owned())
+        };
+    };
+    cmd.env("SM_CLI_EXECUTABLE", &exe);
+    if let Some(path) = crate::cli::runtime_path(&exe) {
+        cmd.env("PATH", &path);
+        #[cfg(not(windows))]
+        cmd.env("SM_CLI_PATH", path);
+    }
+    let args = &line[name.len()..];
+    #[cfg(windows)]
+    {
+        Ok(format!("& $env:SM_CLI_EXECUTABLE{args}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = Path::new(&cmd.get_argv()[0])
+            .file_name()
+            .and_then(|s| s.to_str());
+        // A login shell can reset PATH after CommandBuilder installs it.
+        let path = if matches!(shell, Some("bash" | "zsh")) && cmd.get_env("SM_CLI_PATH").is_some()
+        {
+            r#"PATH="$SM_CLI_PATH:$PATH" "#
+        } else {
+            ""
+        };
+        Ok(format!(r#"{path}"$SM_CLI_EXECUTABLE"{args}"#))
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn build_platform_command(
     cwd: &Path,
     agent_cmd: Option<&str>,
     agent_only: bool,
-) -> (CommandBuilder, String, Option<String>) {
+) -> Result<(CommandBuilder, String, Option<String>)> {
     let pwsh_in_path = env::var_os("PATH")
         .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()));
     let (program, label) = if pwsh_in_path {
@@ -111,11 +155,14 @@ pub(super) fn build_platform_command(
         "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
     // Transparently wrap user's prompt (works in PowerShell 5.1, pwsh 7+, and Set-StrictMode -Version Latest) to emit Windows Terminal OSC 9;9 CWD updates and sync Win32 PEB CurrentDirectory on `cd`.
     let osc_cwd_hook = "$__smP=(Get-Item Function:\\prompt -ErrorAction SilentlyContinue).ScriptBlock;function global:prompt{try{if($PWD.Provider.Name -eq 'FileSystem'){[Environment]::CurrentDirectory=$PWD.ProviderPath;[Console]::Write(\"$([char]27)]9;9;$($PWD.ProviderPath)$([char]7)\")}}catch{};if($__smP){&$__smP}else{\"PS $($executionContext.SessionState.Path.CurrentLocation)$('>'*($nestedPromptLevel+1)) \"}}";
+    let mut cmd = CommandBuilder::new(program);
     let startup_script = match agent_cmd {
-        Some(ac) => format!("{utf8_init}; {osc_cwd_hook}; {ac}"),
+        Some(ac) => {
+            let line = configure_cli(&mut cmd, ac, agent_only, crate::cli::find)?;
+            format!("{utf8_init}; {osc_cwd_hook}; {line}")
+        }
         None => format!("{utf8_init}; {osc_cwd_hook}"),
     };
-    let mut cmd = CommandBuilder::new(program);
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -124,7 +171,7 @@ pub(super) fn build_platform_command(
     } else {
         cmd.args(["-NoLogo", "-NoExit", "-Command", &startup_script]);
     }
-    (cmd, label.to_owned(), None)
+    Ok((cmd, label.to_owned(), None))
 }
 
 #[cfg(not(windows))]
@@ -132,24 +179,7 @@ pub(super) fn build_platform_command(
     cwd: &Path,
     agent_cmd: Option<&str>,
     agent_only: bool,
-) -> (CommandBuilder, String, Option<String>) {
-    // A GUI launch may not include npm, nvm or bundled CLI bins. Preserve
-    // the user's login shell preference, supplement PATH only if missing.
-    let fallback = agent_cmd
-        .and_then(|cmd| cmd.split_whitespace().next())
-        .filter(|name| matches!(*name, "codex" | "gemini"))
-        .and_then(|name| crate::cli::find(name).map(|path| (name, path)));
-    let configure = |cmd: &mut CommandBuilder, line: String| {
-        if let Some((name, path)) = &fallback {
-            if let Some(dir) = path.parent() {
-                cmd.env("SM_CLI_BIN", dir);
-                return format!(
-                    r#"command -v {name} >/dev/null 2>&1 || export PATH="$SM_CLI_BIN:$PATH"; unset SM_CLI_BIN; {line}"#
-                );
-            }
-        }
-        line
-    };
+) -> Result<(CommandBuilder, String, Option<String>)> {
     let candidates = [
         env::var("SHELL").ok(),
         Some("/bin/zsh".to_owned()),
@@ -172,16 +202,19 @@ pub(super) fn build_platform_command(
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        let line = configure(
+        let invocation = configure_cli(
             &mut cmd,
-            format!("{}; exit $?", agent_cmd.unwrap_or_default()),
-        );
+            agent_cmd.ok_or("请选择 AI 引擎")?,
+            true,
+            crate::cli::find,
+        )?;
+        let line = format!("{invocation}; exit $?");
         cmd.args([
             "-l", "-i", "-c",
             // Keep the CLI as a child for PID-based session binding and busy checks.
             &line,
         ]);
-        return (cmd, "AI".into(), None);
+        return Ok((cmd, "AI".into(), None));
     }
     let label = Path::new(&program)
         .file_stem()
@@ -203,15 +236,62 @@ pub(super) fn build_platform_command(
             cmd.arg("-l");
         }
         Some(ac) => {
+            let invocation = configure_cli(&mut cmd, ac, false, crate::cli::find)?;
             if label == "zsh" || label == "bash" {
                 let escaped_prog = program.replace('\'', "'\\''");
-                let line = configure(&mut cmd, format!("{ac}; exec '{escaped_prog}' -l"));
+                let line = format!("{invocation}; exec '{escaped_prog}' -l");
                 cmd.args(["-l", "-i", "-c", &line]);
             } else {
                 cmd.arg("-l");
-                deferred_stdin = Some(format!("{ac}\n"));
+                deferred_stdin = Some(format!("{invocation}\n"));
             }
         }
     }
-    (cmd, label, deferred_stdin)
+    Ok((cmd, label, deferred_stdin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_uses_the_detected_path_for_every_provider() {
+        let t = tempfile::tempdir().unwrap();
+        for line in ["claude -w demo", "codex resume abc", "gemini --resume xyz"] {
+            let name = line.split_whitespace().next().unwrap();
+            let exe = t.path().join("User's App $CLI").join(name);
+            let mut cmd = CommandBuilder::new(if cfg!(windows) {
+                "powershell.exe"
+            } else {
+                "/bin/zsh"
+            });
+            let script = configure_cli(&mut cmd, line, true, |n| {
+                assert_eq!(n, name);
+                Some(exe.clone())
+            })
+            .unwrap();
+            assert_eq!(cmd.get_env("SM_CLI_EXECUTABLE"), Some(exe.as_os_str()));
+            assert!(!script.contains("User's App"));
+            assert!(script.ends_with(&line[name.len()..]));
+            #[cfg(windows)]
+            assert!(script.starts_with("& $env:SM_CLI_EXECUTABLE"));
+            #[cfg(not(windows))]
+            assert!(script.contains(r#""$SM_CLI_EXECUTABLE""#));
+            assert!(configure_cli(&mut cmd, line, true, |_| None).is_err());
+            assert_eq!(
+                configure_cli(&mut cmd, line, false, |_| None).unwrap(),
+                line
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trailing_spaces_select_the_intended_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let selected = t.path().join("project ");
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::create_dir(t.path().join("project")).unwrap();
+        assert_eq!(resolve_cwd(selected.to_str()).unwrap(), (selected, false));
+    }
 }

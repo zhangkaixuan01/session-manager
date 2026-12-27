@@ -2,8 +2,7 @@ import type { TodoItem } from '@shared/types'
 import {
   getLocalDateKey,
   shiftDateKey,
-  pendingOrderKey,
-  completedOrderKey,
+  todosOnDay,
   carryoverBadgeLabel
 } from '../components/todos/todoModel'
 import {
@@ -68,9 +67,18 @@ export class TodoCards {
   }
   check(t: TodoItem, version: symbol | undefined) {
     this.checkRow(t)
+    if (this.store.isEditing(t.id)) throw Error('该待办正在电脑上编辑，请结束编辑后重新分派。')
     const job = this.assignment(t)
     if (!version || this.versions.get(t.id) !== version || t.completed || (job && !job.outcome))
       throw Error('待办已分派或状态已变更，请从最新清单重新分派。')
+  }
+  canDispatch(t: TodoItem, version: symbol | undefined) {
+    try {
+      this.check(t, version)
+      return true
+    } catch {
+      return false
+    }
   }
   private current(todo: TodoItem) {
     return (
@@ -201,27 +209,20 @@ export class TodoCards {
   }
   private async toggle(todo: TodoItem, view: View): Promise<Card> {
     this.checkRow(todo)
-    await this.store.change('toggle', '', todo)
+    const saved = await this.store.change('toggle', '', todo)
     this.forget(todo)
+    // Never re-bind undo to a later completion, even in the same millisecond.
+    if (!saved || !this.store.read().includes(saved) || saved.activeDate !== getLocalDateKey())
+      return this.show(view, '待办已变化，已刷新清单')
     if (todo.completed) return this.list(false, view.returnPage ?? view.page, '已恢复到今天')
-
-    // Undo targets the exact completed revision, never a row at the same index.
-    const saved = this.store
-      .read()
-      .find(
-        (t) =>
-          t.id === todo.id &&
-          t.completed &&
-          t.createdAt === todo.createdAt &&
-          t.text === todo.text &&
-          t.activeDate === todo.activeDate &&
-          t.activeDate === getLocalDateKey()
-      )
-    const title = '已完成 · ' + preview(todo.text, 18)
-    return this.show(
-      view,
-      saved ? { title, detail: '', control: button('撤销', () => this.toggle(saved, view)) } : title
-    )
+    return this.show(view, {
+      title: '已完成 · ' + preview(todo.text, 18),
+      detail: '',
+      control: button('撤销', () => {
+        if (!this.store.read().includes(saved)) throw Error('待办已变更，请刷新清单。')
+        return this.toggle(saved, view)
+      })
+    })
   }
   private detail(todo: TodoItem, view: View, expanded = false): Card {
     this.checkRow(todo)
@@ -242,7 +243,12 @@ export class TodoCards {
           button(todo.completed ? '恢复到今天' : '标记完成', () => this.toggle(todo, view))
         )
       if (!todo.completed)
-        actions.push(button(job ? '重新分派' : '发给会话', () => this.route(todo, version)))
+        actions.push(
+          button(job ? '重新分派' : '发给会话', () => {
+            this.check(todo, version)
+            return this.route(todo, version)
+          })
+        )
       more.push(button('修改', () => this.edit(todo, view)))
     }
     const back = button('返回清单', () => this.show(view))
@@ -298,13 +304,9 @@ export class TodoCards {
     const yesterday = section === 'yesterday'
     const today = getLocalDateKey()
     const date = yesterday ? shiftDateKey(today, -1) : today
-    const items = this.store.read().filter((t) => t.activeDate === date)
-    const done = items
-      .filter((t) => t.completed)
-      .sort((a, b) => completedOrderKey(a) - completedOrderKey(b))
-    const pending = items
-      .filter((t) => !t.completed)
-      .sort((a, b) => pendingOrderKey(a) - pendingOrderKey(b))
+    const items = todosOnDay(this.store.read(), date)
+    const done = items.filter((t) => t.completed)
+    const pending = items.filter((t) => !t.completed)
     const visible = yesterday ? [...pending, ...done] : section === 'done' ? done : pending
     const title = yesterday ? '昨日待办 · 只读' : section === 'done' ? '今日已完成' : '今日待办'
     const subtitle = yesterday

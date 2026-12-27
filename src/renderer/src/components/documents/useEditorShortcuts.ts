@@ -171,18 +171,16 @@ export function useEditorShortcuts({
     }
     const ownsPanelFocus = (): boolean => {
       if (hasStrictDomFocus()) return true
-      if (pointerInsideRef.current) {
-        const activeEl = document.activeElement
-        const tag = activeEl?.tagName
-        const inOtherInput =
-          (tag === 'INPUT' || tag === 'TEXTAREA') &&
-          !activeEl?.classList.contains('xterm-helper-textarea')
-        if (!inOtherInput) return true
-      }
-      return false
+      const focus = document.activeElement
+      return (
+        pointerInsideRef.current &&
+        (!focus || focus === document.body || focus === document.documentElement)
+      )
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((!e.ctrlKey && !e.metaKey) || e.defaultPrevented || isImeComposing(e)) return
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
       // Ctrl+Tab / Ctrl+Shift+Tab 循环切换已开文档标签（仅焦点严格在文档栏内生效）
       if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === 'Tab') {
         const currTabs = tabsRef.current
@@ -263,8 +261,10 @@ export function useEditorShortcuts({
         return
       }
 
-      const lineStart = val.lastIndexOf('\n', start - 1) + 1
-      const lineEndIdx = val.indexOf('\n', end)
+      // The selection is [start, end). A newline at end - 1 belongs to
+      // the selected line, not to the line whose first character is at end.
+      const lineStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1
+      const lineEndIdx = val.indexOf('\n', end > start ? end - 1 : end)
       const blockEnd = lineEndIdx === -1 ? val.length : lineEndIdx
       const block = val.slice(lineStart, blockEnd)
       const lines = block.split('\n')

@@ -306,6 +306,8 @@ export function QuickPalette({
                         </span>
                       ) : p.attention === 'error' ? (
                         <span className="text-xs text-red-500">失败</span>
+                      ) : p.attention === 'unverified' ? (
+                        <span className="shrink-0 text-xs text-[var(--sm-muted)]">待核对</span>
                       ) : p.attention === 'done' || p.unreadDone ? (
                         <span className="shrink-0 rounded bg-emerald-500/16 px-1.5 py-px text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
                           已完成

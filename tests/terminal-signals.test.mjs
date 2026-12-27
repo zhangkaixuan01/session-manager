@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { createServer } from 'vite'
+
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, ws: false, watch: null, hmr: false },
+  optimizeDeps: { noDiscovery: true }
+})
+after(() => vite.close())
+const load = (path) => vite.ssrLoadModule('/src/renderer/src/' + path + '.ts')
+const { buildDesktopNotice, collectTurnNotices, reducePaneStatus } =
+  await load('terminal/desktopNotice')
+const { registerTerminalInput } = await load('terminal/pane/terminalInput')
+const { TerminalActivity } = await load('terminal/pane/terminalActivity')
+const { handlePaneShortcut } = await load('terminal/pane/paneShortcuts')
+const { NoticeDelivery } = await load('feishu/noticeDelivery')
+const { submit, shareProjects, registerTarget, unavailable, needsAttention } =
+  await load('feishu/terminal')
+const { forgetPaneInfo } = await load('feishu/paneInfo')
+
+const initial = {
+  id: 'demo',
+  cwd: '/demo',
+  incarnation: 1,
+  agentKind: 'claude',
+  launchKind: 'claude',
+  status: 'idle',
+  turnSeq: 0
+}
+
+function fixture(t, onPaste = () => {}) {
+  const lines = ['上一轮对话提到了是否信任该工作区', '❯ ']
+  const writes = []
+  const input = []
+  const term = {
+    rows: 14,
+    modes: { bracketedPasteMode: true },
+    buffer: {
+      active: {
+        baseY: 0,
+        cursorY: 1,
+        cursorX: 2,
+        getLine: (y) =>
+          lines[y] !== undefined
+            ? {
+                translateToString: () => lines[y],
+                getCell: () => ({ isDim: () => true, isInverse: () => true })
+              }
+            : undefined
+      }
+    },
+    attachCustomKeyEventHandler() {},
+    onData(callback) {
+      term.input = callback
+      return { dispose() {} }
+    },
+    onWriteParsed(callback) {
+      term.parsed = callback
+      return { dispose() {} }
+    }
+  }
+  const current = {
+    pane: { ...initial },
+    onStatusChange(_id, nextStatus, detectedAgent, needsInputHint, signal, turnSeq) {
+      current.pane = reducePaneStatus(current.pane, {
+        nextStatus,
+        detectedAgent,
+        needsInputHint,
+        signal,
+        turnSeq,
+        isPaneBackground: true
+      })
+    }
+  }
+  const latestRef = { current }
+  const activity = new TerminalActivity(latestRef)
+  activity.phase = 'running'
+  const events = { term, pane: current.pane, activity, latestRef }
+  registerTerminalInput(events, {})
+  const unregister = registerTarget(events, 'generation')
+  shareProjects(new Set(['/demo']))
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      transformCallback: () => 0,
+      invoke: async (command, args) => {
+        if (command === 'pty_write') input.push(args.data)
+        if (command !== 'feishu_input') return
+        writes.push(args.text)
+        if (args.text) onPaste(lines, args.text)
+        return 'turn'
+      }
+    }
+  }
+  t.after(() => {
+    unregister()
+    activity.dispose()
+    shareProjects(new Set())
+    forgetPaneInfo(initial)
+    delete globalThis.window
+  })
+  const send = (task = '你好') =>
+    submit('link', current.pane, task, () => true, new NoticeDelivery())
+  return { send, writes, activity, input, current, lines, term }
+}
+
+test('native send revalidates the live pane before writing the first byte', async (t) => {
+  const { current, writes } = fixture(t)
+  const previous = current.pane
+  current.pane = { ...previous, boundSessionId: 'changed' }
+  await assert.rejects(
+    submit('link', previous, 'hello', () => true, new NoticeDelivery()),
+    /目标或任务已变化/
+  )
+  assert.deepEqual(writes, [])
+})
+
+test('Claude local menu navigation preserves the prompt and remote turn until actual resolution', async (t) => {
+  const { send, activity, input, current, term } = fixture(t)
+  const { inbox, delivery, seq } = await send()
+  inbox.channel.onmessage({
+    id: 'one',
+    prompt: { kind: 'permission', tool: 'Bash', details: 'example', cwd: '/demo' }
+  })
+  assert.equal(inbox.pending.length, 1)
+  assert.ok(needsAttention(current.pane))
+  for (const key of ['\x1b[B', '\x1bOA', '\x1b[1;2D']) term.input(key)
+  assert.equal(inbox.pending.length, 1)
+  assert.ok(needsAttention(current.pane))
+  assert.equal(activity.turnSeq, seq)
+  term.input('\r')
+  assert.equal(inbox.pending.length, 0)
+  assert.deepEqual(input, ['\x1b[B', '\x1bOA', '\x1b[1;2D', '\r'])
+  inbox.channel.onmessage({ id: 'one' })
+  activity.maybeArmTurnOnProtocolWork()
+  assert.equal(activity.turnSeq, seq)
+  assert.equal(current.pane.status, 'working')
+  assert.equal(needsAttention(current.pane), false)
+  current.onStatusChange('demo', 'idle', null, false, 'done', seq)
+  assert.equal(current.pane.turnOutcome, 'done')
+  delivery.close()
+})
+
+for (const warning of [
+  '是否信任该工作区',
+  '› 1. 确认',
+  'Trust this folder?',
+  'Allow once',
+  'Esc to cancel'
+]) {
+  test('native paste withholds Enter if a new choice appears: ' + warning, async (t) => {
+    const { send, writes, current } = fixture(t, (lines) => {
+      lines[0] = warning
+    })
+    assert.equal(unavailable(current.pane), null)
+    await assert.rejects(send(), /未按回车/)
+    assert.deepEqual(writes, ['你好'])
+    assert.equal(current.pane.turnSeq, 0)
+  })
+}
+
+test('native paste tolerates approval phrases in an earlier answer and exact editor echo', async (t) => {
+  const { send, writes, current } = fixture(t, (lines, text) => {
+    lines[1] = '❯ ' + text
+  })
+  assert.equal(unavailable(current.pane), null)
+  const task = '检查文案 Allow once 是否已翻译'
+  const { delivery } = await send(task)
+  assert.deepEqual(writes, [task, null])
+  delivery.close()
+})
+
+test('a multiline echo is accepted only for the submitted body', async (t) => {
+  const { send, term, writes } = fixture(t, (lines, text) => {
+    lines.splice(1, 1, ...('❯ ' + text).split('\n'))
+    term.buffer.active.cursorY = lines.length - 1
+  })
+  const task = '检查本地化\nAllow once 是否已翻译'
+  const { delivery } = await send(task)
+  assert.deepEqual(writes, [task, null])
+  delivery.close()
+})
+
+test('native submit never presses Enter while xterm still has queued output', async (t) => {
+  const { send, writes, activity } = fixture(t, () => {
+    activity.outputPending = true
+  })
+  await assert.rejects(send(), /未按回车/)
+  assert.deepEqual(writes, ['你好'])
+})
+
+test('a bare input prompt immediately after a trust question is not a safe editor', (t) => {
+  const { current, lines } = fixture(t)
+  lines[0] = 'Trust this folder?'
+  assert.equal(unavailable(current.pane), '待本机确认')
+})
+
+for (const warning of [
+  'Trust this folder?',
+  '是否信任该工作区',
+  'Approve this patch? [y/N]',
+  'Press Enter to continue'
+]) {
+  test('a blank spacer cannot hide a confirmation: ' + warning, (t) => {
+    const { term, current, lines } = fixture(t)
+    lines.splice(0, 2, warning, '', '❯ ')
+    term.buffer.active.cursorY = 2
+    assert.equal(unavailable(current.pane), '待本机确认')
+  })
+}
+
+for (const [first, second] of [
+  ['Trust this', 'folder?'],
+  ['Press Enter to cont', 'inue']
+]) {
+  test('soft-wrapped prompt withholds Enter on paste: ' + first, async (t) => {
+    const { term, send, writes, current } = fixture(t, (lines) => {
+      lines.splice(0, 2, first, second, '❯ ')
+      const buf = term.buffer.active
+      const original = buf.getLine
+      buf.getLine = (y) => (y === 1 ? { ...original(y), isWrapped: true } : original(y))
+      buf.cursorY = 2
+    })
+    assert.equal(unavailable(current.pane), null)
+    await assert.rejects(send(), /未按回车/)
+    assert.deepEqual(writes, ['你好'])
+  })
+}
+
+test('control and movement keys preserve real drafts without inventing new ones', (t) => {
+  const { activity, term, lines, current } = fixture(t)
+  current.pane.agentKind = 'codex'
+  lines[1] = '› Ask Codex to do anything'
+  for (const key of ['\x03', '\x0c', '\x1b[H', '\x1b[F', '\x1bOH', '\x1b[4~']) {
+    term.input(key)
+    assert.equal(activity.draft.present(term, 'codex'), false)
+    term.input('\r')
+    assert.equal(activity.turnSeq, 0)
+  }
+  term.input('text')
+  lines[1] = '› text'
+  for (const key of ['\x0c', '\x1b[H', '\x1b[F', '\x03']) {
+    term.input(key)
+    assert.equal(activity.draft.present(term, 'codex'), true)
+  }
+  lines[1] = '› Ask Codex to do anything'
+  term.parsed()
+  assert.equal(activity.draft.present(term, 'codex'), false)
+})
+
+test('output callbacks from a previous turn are cancelled and cannot revive an exited pane', (t) => {
+  const { activity } = fixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const key of ['outputIdleTimer', 'promptCheckTimer', 'titleRestTimer']) {
+    activity[key] = setTimeout(() => assert.fail(key + ' fired after advanceTurn'), 1200)
+  }
+  activity.advanceTurn()
+  t.mock.timers.tick(2500)
+  const pane = reducePaneStatus(
+    { ...initial, status: 'working', turnSeq: 1 },
+    { nextStatus: 'exited' }
+  )
+  for (const nextStatus of ['working', 'idle']) {
+    assert.equal(reducePaneStatus(pane, { nextStatus, turnSeq: 1 }), pane)
+  }
+})
+
+test('same-turn approvals rearm independently, foreground requests remain visible without an OS alert', async () => {
+  let pane = { ...initial, status: 'working', turnSeq: 1 }
+  const receipts = new NoticeDelivery()
+  const delivery = receipts.start(pane, 1)
+  const seen = new Set()
+  const collect = () => collectTurnNotices({ demo: pane }, seen, true)
+  const block = (isPaneBackground = true) => {
+    pane = reducePaneStatus(pane, { nextStatus: 'idle', needsInputHint: true, isPaneBackground })
+  }
+  const resume = () => {
+    pane = reducePaneStatus(pane, { nextStatus: 'working', isPaneBackground: true })
+    assert.equal(needsAttention(pane), false)
+    assert.equal(pane.attention, null)
+  }
+  block(false)
+  assert.equal(pane.attention, 'needs-input')
+  assert.deepEqual(collect(), [])
+  block()
+  assert.deepEqual(collect(), [])
+  resume()
+  block()
+  const earlier = collect()
+  assert.equal(earlier.length, 1)
+  const first = receipts.wait(earlier[0])
+  delivery.inputSent(true, pane.blockSeq)
+  assert.equal(await first, true)
+  block()
+  assert.deepEqual(collect(), [])
+  resume()
+  block()
+  assert.equal(buildDesktopNotice(earlier, { demo: pane }), null)
+  const later = collect()
+  assert.equal(later.length, 1)
+  const next = receipts.wait(later[0])
+  delivery.inputSent(true, earlier[0].blockSeq)
+  delivery.inputSent(false, pane.blockSeq)
+  assert.equal(await next, false)
+  assert.match(buildDesktopNotice(later, { demo: pane }).title, /等你确认/)
+  delivery.close()
+})
+
+test('unverified idle never appears as success and a late confirmation is coalesced', () => {
+  const first = reducePaneStatus(
+    { ...initial, status: 'working', turnSeq: 1 },
+    { nextStatus: 'idle', isPaneBackground: true }
+  )
+  const seen = new Set()
+  const batch = collectTurnNotices({ demo: first }, seen, true)
+  assert.equal(first.attention, 'unverified')
+  assert.match(buildDesktopNotice(batch, { demo: first }).title, /结果待核对/)
+  const done = reducePaneStatus(first, {
+    nextStatus: 'idle',
+    isPaneBackground: true,
+    signal: 'done'
+  })
+  assert.equal(done.attention, 'done')
+  assert.equal(collectTurnNotices({ demo: done }, seen, true).length, 0)
+  assert.match(buildDesktopNotice(batch, { demo: done }).title, /已完成/)
+})
+
+test('pane command handlers support both platforms and exclude composition and editing', () => {
+  const calls = []
+  const pane = {
+    pane: initial,
+    startInlineRename: () => calls.push('rename'),
+    onSplit: (_, dir) => calls.push(dir),
+    onToggleZoom: () => calls.push('zoom')
+  }
+  const press = (key, options = {}) =>
+    handlePaneShortcut({ key, code: key, ...options, preventDefault() {} }, pane)
+  for (const isMac of [true, false]) {
+    pane.isMac = isMac
+    assert.equal(press('F2', { isComposing: true }), false)
+    assert.equal(press('Enter', { shiftKey: true }), false)
+    press('F2')
+    press('KeyD', isMac ? { metaKey: true } : { ctrlKey: true, shiftKey: true })
+    press(isMac ? 'KeyD' : 'KeyE', { shiftKey: true, metaKey: isMac, ctrlKey: !isMac })
+    press(isMac ? 'Enter' : 'KeyZ', { shiftKey: true, metaKey: isMac, altKey: !isMac })
+    assert.deepEqual(calls.splice(0), ['rename', 'horizontal', 'vertical', 'zoom'])
+  }
+})

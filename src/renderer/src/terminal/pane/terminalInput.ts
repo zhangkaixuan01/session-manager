@@ -1,6 +1,8 @@
+import { handlePaneShortcut } from './paneShortcuts'
 import { api } from '../../api'
 import {
   isAutomaticTerminalReply,
+  isCursorNavigation,
   isEnterKey,
   isMouseReport,
   isPassiveMouseReport,
@@ -100,38 +102,7 @@ export function registerTerminalInput(
       latestRef.current.onJumpAttention()
       return false
     }
-    if (ev.key === 'F2' || (mac && ev.metaKey && ev.shiftKey && ev.code === 'KeyR')) {
-      ev.preventDefault()
-      latestRef.current.startInlineRename()
-      return false
-    }
-    // Split Right: Cmd+D on Mac, Alt+Shift+D or Ctrl+Shift+D on Windows
-    if (
-      (mac && ev.metaKey && !ev.shiftKey && !ev.altKey && ev.code === 'KeyD') ||
-      (!mac && (ev.altKey || ev.ctrlKey) && ev.shiftKey && ev.code === 'KeyD')
-    ) {
-      ev.preventDefault()
-      latestRef.current.onSplit(latestRef.current.pane.id, 'horizontal', 'shell')
-      return false
-    }
-    // Split Down: Cmd+Shift+D on Mac, Alt+Shift+E or Ctrl+Shift+E on Windows
-    if (
-      (mac && ev.metaKey && ev.shiftKey && !ev.altKey && ev.code === 'KeyD') ||
-      (!mac && (ev.altKey || ev.ctrlKey) && ev.shiftKey && ev.code === 'KeyE')
-    ) {
-      ev.preventDefault()
-      latestRef.current.onSplit(latestRef.current.pane.id, 'vertical', 'shell')
-      return false
-    }
-    // Maximize / Restore
-    if (
-      (mac && ev.metaKey && ev.shiftKey && ev.key === 'Enter') ||
-      (!mac && ev.altKey && ev.shiftKey && ev.code === 'KeyZ')
-    ) {
-      ev.preventDefault()
-      latestRef.current.onToggleZoom(latestRef.current.pane.id)
-      return false
-    }
+    if (handlePaneShortcut(ev, latestRef.current)) return false
     // Copy handling
     if (mac && ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.code === 'KeyC') {
       if (term.hasSelection()) {
@@ -175,17 +146,28 @@ export function registerTerminalInput(
       const now = Date.now()
       activity.lastActivityAt = now
       activity.lastUserInputAt = now
-      activity.lastUserKeyAt = now
       const curr = latestRef.current.pane
       const wasNeedsInput =
         curr.attention === 'needs-input' ||
         ((curr.settledDoneTurnSeq ?? 0) < activity.turnSeq &&
           (curr.settledNeedsInputTurnSeq ?? 0) >= activity.turnSeq)
-      const inAgent = curr.agentKind !== 'shell' && !activity.atShellPrompt && !wasNeedsInput
+      const inAgent = curr.agentKind !== 'shell' && !activity.atShellPrompt
+      const navigating = isCursorNavigation(input)
+      // Moving a selection doesn't answer the question. Preserve the pending
+      // card, but invalidate it as soon as a local decision might have been made.
+      if (!navigating) activity.decisionEpoch++
       // Escape and mode switches preserve any existing draft.
       const controlKey = inAgent && (input === '\x1b' || input === '\x1b[Z')
       let submitted = false
-      if (isUserTurnSubmit(input, wasNeedsInput)) {
+      if (wasNeedsInput) {
+        // Keep both the approval and its result on the original turn. A
+        // working/resume signal, not keyboard navigation, clears the badge.
+        if (isEnterKey(input) || input === '\x1b' || input === '\x03' || /^[yn\d]$/i.test(input)) {
+          activity.recentOutputTail = ''
+          activity.fallbackTurnArmed = true
+        }
+      } else if (isUserTurnSubmit(input)) {
+        activity.lastUserKeyAt = now
         // Forward an empty Enter without waiting for a non-existent completion.
         // A real working signal can still arm a turn for an interactive action.
         const reportsWork = activity.programStatusOwned || activity.oscOwnedStatus
@@ -204,7 +186,7 @@ export function registerTerminalInput(
       } else if (!controlKey && !isMouseReport(input)) {
         activity.draft.record(input, term, curr.agentKind)
       }
-      if (curr.attention || curr.unreadDone || submitted) {
+      if (!wasNeedsInput && (curr.attention || curr.unreadDone || submitted)) {
         latestRef.current.onStatusChange(
           pane.id,
           curr.status,

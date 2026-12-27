@@ -1,4 +1,3 @@
-import { ownerOf } from '../paneIdentity'
 import type {
   PaneAgentKind,
   ProviderId,
@@ -7,7 +6,7 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { collectLeafIds, pruneMissingLeaves } from '../splitTree'
-import { isProviderId, providerToLaunchKind } from '../../utils'
+import { isProviderId, providerToLaunchKind, sessionKey } from '../../utils'
 
 export const STORAGE_LAYOUT_KEY = 'sm-terminal-workspace-v1'
 export const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
@@ -33,6 +32,44 @@ export interface PersistedWorkspaceSnapshot {
   panes: PersistedPaneSnapshot[]
   activePaneId: string | null
   selectedDir: string
+}
+
+// A terminated pane can remain visible while a new pane owns its former session.
+// Never let traversal order choose which copy resumes. Older snapshots lack a
+// process state, so prefer the selected pane in an otherwise tied pair.
+export function uniqueBindings(
+  snapshot: PersistedWorkspaceSnapshot,
+  live?: Record<string, TerminalPaneModel>
+): PersistedWorkspaceSnapshot {
+  const owners = new Map<string, string>()
+  const key = (p: PersistedPaneSnapshot) =>
+    p.boundProviderId && p.boundSessionId
+      ? sessionKey({ providerId: p.boundProviderId, sessionId: p.boundSessionId.trim() })
+      : null
+  const priority = (id: string) =>
+    (live?.[id]?.status === 'exited' ? 0 : 2) + Number(snapshot.activePaneId === id)
+  for (const pane of snapshot.panes) {
+    if (live?.[pane.id]?.historyDeleted) continue
+    const binding = key(pane)
+    if (!binding) continue
+    const previous = owners.get(binding)
+    if (!previous || priority(pane.id) > priority(previous)) owners.set(binding, pane.id)
+  }
+  let activePaneId = snapshot.activePaneId
+  const panes = snapshot.panes.filter((p) => {
+    if (live?.[p.id]?.historyDeleted) {
+      if (activePaneId === p.id) activePaneId = null
+      return false
+    }
+    const binding = key(p)
+    if (!binding) return true
+    const owner = owners.get(binding)!
+    if (activePaneId === p.id) activePaneId = owner
+    return p.id === owner
+  })
+  if (panes.length === snapshot.panes.length) return snapshot
+  const layout = pruneMissingLeaves(snapshot.layout, new Set(panes.map((p) => p.id)))
+  return { ...snapshot, panes, layout, activePaneId }
 }
 
 let paneSeq = 1
@@ -129,7 +166,7 @@ export function loadInitialWorkspace(): {
   try {
     const raw = localStorage.getItem(STORAGE_LAYOUT_KEY)
     if (raw === null) return { layout: null, panes: {}, activePaneId: null, selectedDir: '' }
-    const parsed = parseLayout(raw)
+    const parsed = uniqueBindings(parseLayout(raw))
     const panes: Record<string, TerminalPaneModel> = {}
     const now = Date.now()
     for (const p of parsed.panes) {
@@ -141,7 +178,6 @@ export function loadInitialWorkspace(): {
         typeof p.boundSessionId === 'string' && p.boundSessionId.trim() !== ''
           ? p.boundSessionId.trim()
           : null
-      if (ownerOf(panes, savedProvider, savedSessionId)) continue
       const hasBoundSession = Boolean(savedProvider && savedSessionId)
 
       const restoredAgentKind: PaneAgentKind = hasBoundSession
@@ -167,7 +203,8 @@ export function loadInitialWorkspace(): {
         cwd: typeof p.cwd === 'string' ? p.cwd : '',
         agentKind: restoredAgentKind,
         launchKind: restoredLaunchKind,
-        structured: p.structured === true && ['codex', 'gemini'].includes(restoredLaunchKind) || undefined,
+        preferStructured:
+          (p.structured === true && ['codex', 'gemini'].includes(restoredLaunchKind)) || undefined,
         customTitle:
           typeof p.customTitle === 'string' && p.customTitle.trim() !== '' ? p.customTitle : null,
         conversion:

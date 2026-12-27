@@ -25,8 +25,7 @@ export function saveDesktopNotifyEnabled(enabled: boolean): void {
 const COALESCE_MS = 1_200
 
 /**
- * 「注意力雷达」系统通知：按用户交互轮次（`turnSeq`）严格去重，每轮任务的「待确认」或「已完成」
- * 最多只通知一次（窗口前台 / 后台均通知；正在查看的焦点窗格本身不进入提醒态）。
+ * 同一阻塞或结果最多通知一次。焦点窗格的待确认状态保留，但不发送系统通知。
  * 点击通知 → 聚焦窗口并定位、闪烁该窗格。
  */
 export function useDesktopNotifications(

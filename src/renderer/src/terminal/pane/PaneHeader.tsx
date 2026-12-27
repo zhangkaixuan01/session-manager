@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { PaneLink } from '../../feishu/PaneLink'
+import { canEditBinding } from '../paneIdentity'
 
 function PaneIconBtn({
   title,
@@ -149,7 +150,16 @@ export function PaneHeader({
         )}
 
         {!renaming && <PaneLink options={options} width={paneWidth} />}
-        {!pane.structured && pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
+        {!renaming && pane.structured && pane.boundSessionId && !pane.boundSourcePath &&
+          !pane.historyDeleted && paneWidth >= 420 && (
+            <span
+              title={`已记录会话 ${pane.boundSessionId}。等待本机历史文件可用后再同步标题和转换。`}
+              className="shrink-0 text-[10px] text-[var(--sm-muted)]"
+            >
+              等待历史文件
+            </span>
+          )}
+        {canEditBinding(pane) && pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
           <button
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => options.onEditBinding(pane.id)}
@@ -283,6 +293,10 @@ export function PaneHeader({
             </span>
           ) : !isFocused && pane.attention === 'error' ? (
             <span className="shrink-0 text-xs text-red-500">失败</span>
+          ) : !isFocused && pane.attention === 'unverified' ? (
+            <span title="已空闲，结果待核对" className="shrink-0 text-xs text-[var(--sm-fg-subtle)]">
+              待核对
+            </span>
           ) : (
             !isFocused &&
             (pane.attention === 'done' || pane.unreadDone) && (

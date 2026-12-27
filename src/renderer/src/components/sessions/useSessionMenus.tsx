@@ -19,7 +19,9 @@ import {
   Trash2
 } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
-import { baseName, conversionTargetsFor, providerShortLabel } from '../../utils'
+import { conversionTargetsFor, providerShortLabel } from '../../utils'
+import { directoryLabels } from '../paletteLabels'
+import { DrawerMenu } from './DrawerMenu'
 import { ProviderLogo } from '../ProviderLogo'
 import { clampMenuCoords } from './drawerPosition'
 import { LinkLaunch } from '../../feishu/LinkLaunch'
@@ -39,6 +41,8 @@ function DrawerMenuRow({
   return (
     <button
       type="button"
+      role="menuitem"
+      tabIndex={-1}
       onClick={onClick}
       className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors ${
         danger ? 'text-red-500 hover:bg-red-500/10' : 'hover:bg-[var(--sm-hover-strong)]'
@@ -72,6 +76,7 @@ export function useSessionMenus({
   const [rowMenu, setRowMenu] = useState<{
     key: string
     session: SessionMeta
+    trigger: HTMLElement
     x: number
     y: number
   } | null>(null)
@@ -82,6 +87,7 @@ export function useSessionMenus({
   const [dirMenuPos, setDirMenuPos] = useState<{ x: number; y: number } | null>(null)
   const dirBtnRef = useRef<HTMLButtonElement | null>(null)
   const newGroupRef = useRef<HTMLDivElement | null>(null)
+  const dirLabels = directoryLabels([...recentDirs, selectedDir])
 
   const newMenuEstHeight =
     178 +
@@ -100,9 +106,11 @@ export function useSessionMenus({
     }
     window.addEventListener('pointerdown', close)
     window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
     return () => {
       window.removeEventListener('pointerdown', close)
       window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
     }
   }, [rowMenu, newMenuPos, dirMenuPos])
 
@@ -119,10 +127,12 @@ export function useSessionMenus({
       )
     return newMenuPos
       ? createPortal(
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{ left: `${newMenuPos.x}px`, top: `${newMenuPos.y}px` }}
-            className="fixed z-50 w-52 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          <DrawerMenu
+            label="新建与设置"
+            trigger={newGroupRef.current?.querySelector<HTMLButtonElement>('button:last-of-type')}
+            position={newMenuPos}
+            width="w-52"
+            onDismiss={() => setNewMenuPos(null)}
           >
             <DrawerMenuRow
               icon={<SquareTerminal className="h-3.5 w-3.5 text-[var(--sm-muted)]" />}
@@ -236,7 +246,7 @@ export function useSessionMenus({
                 onCheckUpdates()
               }}
             />
-          </div>,
+          </DrawerMenu>,
           document.body
         )
       : null
@@ -245,18 +255,25 @@ export function useSessionMenus({
   const renderDirDropdown = () =>
     dirMenuPos
       ? createPortal(
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{ left: `${dirMenuPos.x}px`, top: `${dirMenuPos.y}px` }}
-            className="fixed z-50 w-56 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+          <DrawerMenu
+            label="新建终端默认目录"
+            trigger={dirBtnRef.current}
+            position={dirMenuPos}
+            width="w-56"
+            onDismiss={() => setDirMenuPos(null)}
           >
             <div className="px-3 py-1 text-[10.5px] text-[var(--sm-faint)]">新建终端默认目录</div>
             {recentDirs.slice(0, 6).map((dir) => {
-              const active = dir.toLowerCase() === selectedDir.toLowerCase()
+              const active = isMac
+                ? dir === selectedDir
+                : dir.toLowerCase() === selectedDir.toLowerCase()
               return (
                 <button
                   key={dir}
                   type="button"
+                  role="menuitemradio"
+                  tabIndex={-1}
+                  aria-checked={active}
                   title={dir}
                   onClick={() => {
                     setDirMenuPos(null)
@@ -264,7 +281,7 @@ export function useSessionMenus({
                   }}
                   className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
                 >
-                  <span className="truncate font-mono text-[11.5px]">{baseName(dir)}</span>
+                  <span className="truncate font-mono text-[11.5px]">{dirLabels.get(dir)}</span>
                   {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--sm-fg)]" />}
                 </button>
               )
@@ -278,7 +295,7 @@ export function useSessionMenus({
                 onSwitchDefaultDir()
               }}
             />
-          </div>,
+          </DrawerMenu>,
           document.body
         )
       : null
@@ -287,11 +304,12 @@ export function useSessionMenus({
     if (!rowMenu) return null
     const convertTargets = conversionTargetsFor(rowMenu.session.providerId, availability)
     return createPortal(
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-        style={{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }}
-        className="fixed z-50 w-44 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl"
+      <DrawerMenu
+        label="会话操作"
+        trigger={rowMenu.trigger}
+        position={rowMenu}
+        width="w-44"
+        onDismiss={() => setRowMenu(null)}
       >
         {convertTargets.map((tp) => (
           <DrawerMenuRow
@@ -349,7 +367,7 @@ export function useSessionMenus({
             actions.onDelete(target)
           }}
         />
-      </div>,
+      </DrawerMenu>,
       document.body
     )
   }
@@ -358,6 +376,7 @@ export function useSessionMenus({
     (
       rowKey: string,
       session: SessionMeta,
+      trigger: HTMLElement,
       anchorRect: { left: number; right: number; top: number; bottom: number }
     ) => {
       setDirMenuPos(null)
@@ -366,7 +385,7 @@ export function useSessionMenus({
         if (curr?.key === rowKey) return null
         const targetCount = conversionTargetsFor(session.providerId, availability).length
         const pos = clampMenuCoords(anchorRect, 176, 156 + targetCount * 30, false)
-        return { key: rowKey, session, x: pos.x, y: pos.y }
+        return { key: rowKey, session, trigger, x: pos.x, y: pos.y }
       })
     },
     [availability]
@@ -378,6 +397,9 @@ export function useSessionMenus({
     setNewMenuPos,
     setDirMenuPos,
     dirBtnRef,
+    dirLabels,
+    dirMenuPos,
+    newMenuPos,
     newGroupRef,
     newMenuEstHeight,
     renderNewDropdown,

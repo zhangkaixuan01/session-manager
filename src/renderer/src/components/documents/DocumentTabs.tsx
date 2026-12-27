@@ -137,7 +137,9 @@ export function DocumentTabs({
                     : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
               }`}
             >
-              <span className="truncate">{tab.title}</span>
+              <span className="truncate">
+                {tab.title.replace(/^ +| +$/g, (spaces) => '␠'.repeat(spaces.length))}
+              </span>
               <button
                 type="button"
                 title={dirty ? '尚未保存，点击关闭' : '关闭标签'}

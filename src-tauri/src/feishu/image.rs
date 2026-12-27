@@ -24,7 +24,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EDGE: u32 = 8192;
 const MAX_PIXELS: u64 = 16_000_000;
 const EXPIRED: &str = "[image]图片已过期，请重新发送。";
-const FAILED: &str = "[image]图片下载失败，请检查网络或重新发送。";
+const FAILED: &str = "[image-retry]图片下载失败，请检查网络或重新发送。";
 const SCOPE: &str =
     "[image]请为机器人开通「获取单聊、群组消息」权限（im:message:readonly）并发布应用版本。";
 const LARGE: &str = "[image]图片过大，请压缩到 8 MB 以内再发。";
@@ -102,7 +102,11 @@ impl Images {
                 file: OnceCell::new(),
             }),
         );
-        let mut event = json!({"kind":"image","imageId":handle});
+        let mut event = json!({
+            "kind":"image",
+            "imageId":handle,
+            "expiresAt":chrono::Utc::now().timestamp_millis() + TTL.as_millis() as i64
+        });
         if !text.is_empty() {
             event["text"] = json!(text);
         }
@@ -296,7 +300,7 @@ async fn download<T: Send + 'static>(
 ) -> Result<T> {
     let _permit = DOWNLOADS
         .try_acquire()
-        .map_err(|_| "[image]正在处理其他图片，请稍后重试。")?;
+        .map_err(|_| "[image-retry]正在处理其他图片，请稍后重试。")?;
     let token = bot
         .access_token()
         .await
@@ -385,6 +389,7 @@ mod tests {
         }
         assert!(images.0.is_empty());
         let event = images.register("om_msg", &image("img_v3_abc-123"));
+        assert!(event["expiresAt"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
         let id = event["imageId"].as_str().unwrap();
         assert!(Images::default().get(id).is_err());
         assert!(images.get("om_msg").is_err());

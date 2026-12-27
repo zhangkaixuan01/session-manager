@@ -1,4 +1,4 @@
-import { sessionKey, providerShortLabel } from '../utils'
+import { historyKey, sessionKey, providerShortLabel } from '../utils'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { ProviderAvailability, SessionMeta, TerminalPaneModel, AppInfo } from '@shared/types'
@@ -43,7 +43,7 @@ export function useSessionList({
 
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => loadPinnedKeys())
 
-  const visibleOrderedRef = useRef<SessionMeta[]>([])
+  const [visible, setVisible] = useState<SessionMeta[]>([])
 
   // 并行轮询三大引擎本地会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
   const claudeQuery = useQuery({
@@ -78,7 +78,8 @@ export function useSessionList({
 
   const contentSearchQuery = useQuery({
     queryKey: ['session-content-search', 'sidebar', providerFilter, debouncedKeyword],
-    queryFn: () => api.searchSessionContents(debouncedKeyword, 'sidebar', providerFilter),
+    queryFn: ({ signal }) =>
+      api.searchSessionContents(debouncedKeyword, 'sidebar', providerFilter, signal),
     enabled: debouncedKeyword.length >= 2,
     retry: false,
     staleTime: 0,
@@ -98,10 +99,9 @@ export function useSessionList({
           ? codexQuery
           : geminiQuery
     if (!query.isSuccess || query.isFetching) return
-    const current =
-      query.data.sessions.find(
-        (s) => s.sourcePath === previewing.sourcePath && sessionKey(s) === sessionKey(previewing)
-      ) ?? query.data.sessions.find((s) => sessionKey(s) === sessionKey(previewing))
+    const current = query.data.sessions.find(
+      (s) => s.sourcePath === previewing.sourcePath && sessionKey(s) === sessionKey(previewing)
+    )
     if (!current && query.data.issues.count) return
     if (current === previewing) return
     setPreviewing(current ?? null)
@@ -223,16 +223,44 @@ export function useSessionList({
     }
   }, [providerFilter, providerAvailability.visible])
 
-  const refreshContents = useCallback(() => {
-    const key = { queryKey: ['session-content-search'] }
-    void queryClient.cancelQueries(key).then(() => queryClient.invalidateQueries(key))
-  }, [queryClient])
+  const refreshContents = useCallback(
+    (changed?: Set<string>) => {
+      const key = {
+        queryKey: ['session-content-search'],
+        predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+          !changed ||
+          queryKey[1] === 'palette' ||
+          queryKey[2] === 'all' ||
+          changed.has(String(queryKey[2]))
+      }
+      void queryClient.cancelQueries(key).then(() => queryClient.invalidateQueries(key))
+    },
+    [queryClient]
+  )
 
-  // React Query preserves unchanged lists. Invalidate body hits on actual history edits.
+  // Polls can reorder sessions or update their running state without changing any text.
   const previousLists = useRef([claudeSessions, codexSessions, geminiSessions])
   useEffect(() => {
     const next = [claudeSessions, codexSessions, geminiSessions]
-    if (next.some((rows, i) => rows !== previousLists.current[i])) refreshContents()
+    const changed = new Set<string>()
+    next.forEach((rows, index) => {
+      const before = previousLists.current[index]
+      if (rows === before) return
+      const provider = (rows[0] ?? before[0])?.providerId
+      if (!provider) return
+      const versions = new Map(
+        before.map((s) => [historyKey(s), s.contentRevision ?? s.lastActiveAt])
+      )
+      if (
+        rows.length !== before.length ||
+        rows.some((s) => {
+          const key = historyKey(s)
+          return !versions.has(key) || versions.get(key) !== (s.contentRevision ?? s.lastActiveAt)
+        })
+      )
+        changed.add(provider)
+    })
+    if (changed.size) refreshContents(changed)
     previousLists.current = next
   }, [claudeSessions, codexSessions, geminiSessions, refreshContents])
 
@@ -244,21 +272,20 @@ export function useSessionList({
   }, [queryClient, refreshContents])
 
   const handleVisibleListChange = useCallback((list: SessionMeta[]) => {
-    visibleOrderedRef.current = list
+    setVisible(list)
   }, [])
 
   const navigatePreview = useCallback(
     (delta: -1 | 1) => {
       if (!previewing) return
-      const list = visibleOrderedRef.current
+      const list = visible
       const idx = list.findIndex(
         (s) => s.sourcePath === previewing.sourcePath && sessionKey(s) === sessionKey(previewing)
       )
-      if (idx === -1) return
-      const next = list[idx + delta]
+      const next = idx < 0 ? list[delta === 1 ? 0 : list.length - 1] : list[idx + delta]
       if (next) setPreviewing(next)
     },
-    [previewing]
+    [previewing, visible]
   )
 
   const queries = { claude: claudeQuery, codex: codexQuery, gemini: geminiQuery }
@@ -288,8 +315,22 @@ export function useSessionList({
     void queries[id].refetch()
     refreshContents()
   }
-  const contentMatches =
-    debouncedKeyword === keyword.trim() ? contentSearchQuery.data?.hits : undefined
+  const contentMatches = useMemo(() => {
+    const data = contentSearchQuery.data
+    if (debouncedKeyword !== keyword.trim() || !data || !debouncedKeyword) return undefined
+    const byFile: Record<string, string> = {}
+    for (const s of allSessions) {
+      const hit = data.bySource ? data.bySource[historyKey(s)] : data.hits[sessionKey(s)]
+      if (hit) byFile[historyKey(s)] = hit
+    }
+    return byFile
+  }, [debouncedKeyword, keyword, contentSearchQuery.data, allSessions])
+  const previewOutside: 'other' | 'empty' | null =
+    previewing && !visible.some((s) => historyKey(s) === historyKey(previewing))
+      ? visible.length
+        ? 'other'
+        : 'empty'
+      : null
   const searchingContents =
     keyword.trim().length >= 2 &&
     (debouncedKeyword !== keyword.trim() || contentSearchQuery.isFetching)
@@ -323,6 +364,7 @@ export function useSessionList({
     handleRefreshSessions,
     handleVisibleListChange,
     navigatePreview,
+    previewOutside,
     isFetchingAny
   }
 }

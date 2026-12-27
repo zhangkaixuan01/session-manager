@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { api, isTauriRuntime } from '../api'
+import { exitInProgress } from './exitState'
+import { prepareExit, releaseExit, SaveFailure, type Confirmation } from './prepareExit'
+import { api, isTauriRuntime, type ExitStatus } from '../api'
 import type { PendingNotice } from '../terminal/desktopNotice'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import {
@@ -23,9 +25,12 @@ export function useWindowLifecycle({
 }) {
   const { activePaneId, clearPaneAttention, flushSnapshot, focusPane } = workspace
 
-  const [exitPrompt, setExitPrompt] = useState<'busy' | { error: string } | null>(null)
+  const [exitPrompt, setExitPrompt] = useState<{ ticket: Confirmation; error?: string } | null>(
+    null
+  )
 
-  const allowForceExitRef = useRef<boolean>(false)
+  const panes = useRef(workspace.panes)
+  panes.current = workspace.panes
   const prevAttentionTotalRef = useRef<number>(0)
 
   const flushSnapshotRef = useRef(flushSnapshot)
@@ -41,6 +46,7 @@ export function useWindowLifecycle({
 
   // 注意力雷达窗口级同步：应用处于后台时若有 Agent 待确认或已完成，同步任务栏计数标题与轻量图标高亮；回到前台自动消警
   const needsInputCount = workspace.attentionQueues.needsInputIds.length
+  const unverifiedCount = workspace.attentionQueues.unverifiedIds.length
   const doneCount = workspace.attentionQueues.doneIds.length
   const errorCount = workspace.attentionQueues.errorIds.length
   useEffect(() => {
@@ -48,7 +54,7 @@ export function useWindowLifecycle({
   }, [workspace.snapshotError, push])
 
   useEffect(() => {
-    const total = needsInputCount + doneCount + errorCount
+    const total = needsInputCount + doneCount + errorCount + unverifiedCount
     const prefix =
       needsInputCount > 0
         ? `(${needsInputCount} 待确认) `
@@ -56,7 +62,9 @@ export function useWindowLifecycle({
           ? `(${errorCount} 失败) `
           : doneCount > 0
             ? `(${doneCount} 已完成) `
-            : ''
+            : unverifiedCount > 0
+              ? `(${unverifiedCount} 待核对) `
+              : ''
     const nextTitle = `${prefix}Session Manager`
     document.title = nextTitle
 
@@ -67,7 +75,7 @@ export function useWindowLifecycle({
     if (isTauriRuntime()) {
       void api.setWindowAttention(nextTitle, increased && isBackgroundWindow).catch(() => {})
     }
-  }, [needsInputCount, doneCount, errorCount])
+  }, [needsInputCount, doneCount, errorCount, unverifiedCount])
 
   useEffect(() => {
     const onWinFocus = () => {
@@ -83,59 +91,90 @@ export function useWindowLifecycle({
   }, [activePaneId, clearPaneAttention])
 
   const flushBeforeExit = useCallback(async () => {
-    flushSnapshotRef.current()
-    await flushDocRef.current?.()
+    // A full layout cache must not prevent independent native saves.
+    const saves = await Promise.allSettled([
+      Promise.resolve().then(() => flushSnapshotRef.current()),
+      Promise.resolve().then(() => flushDocRef.current?.())
+    ])
+    const failures = saves.flatMap((s) => (s.status === 'rejected' ? [String(s.reason)] : []))
+    if (failures.length) throw new Error(failures.join('。'))
   }, [])
 
-  // 主窗口关闭前检查是否有活跃运行的子进程（仅首次挂载注册一次，空闲终端直接落盘退出不打扰）
+  const prepare = useCallback(
+    (confirmed?: Confirmation, discard = false) => {
+      const describe = (status: ExitStatus) => {
+        const open = Object.values(panes.current).filter((p) => p.status !== 'exited')
+        const tasks = open.filter(
+          (p) => p.status === 'working' || p.attention === 'needs-input' || p.promptPending
+        )
+        const linked = open.filter((p) => p.structured)
+        const affected = tasks.length ? tasks : linked
+        const names = affected
+          .slice(0, 3)
+          .map((p) => p.customTitle || p.cwd || p.agentKind)
+          .join('、')
+        if (status.uncertain) return '仍有终端正在启动，或无法确认进程状态。'
+        if (tasks.length) return `有 ${tasks.length} 个窗格运行中或等待确认（${names}）。`
+        if (linked.length) return `仍有 ${linked.length} 个联动进程保持连接（${names}）。`
+        return status.busy ? '仍有终端子进程运行。' : ''
+      }
+      return prepareExit(flushBeforeExit, describe, confirmed, discard)
+    },
+    [flushBeforeExit]
+  )
+
+  const closeWorkspace = useCallback(
+    async (prompt?: { ticket: Confirmation; error?: string }) => {
+      if (exitInProgress()) return
+      setExitPrompt(null)
+      try {
+        const ticket = await prepare(prompt?.ticket, !!prompt?.error)
+        if (ticket) {
+          setExitPrompt({ ticket })
+          return
+        }
+        try {
+          // Native RunEvent::Exit owns process cleanup, after the close succeeds.
+          await getCurrentWindow().destroy()
+        } catch (error) {
+          await releaseExit()
+          throw error
+        }
+      } catch (error) {
+        if (error instanceof SaveFailure)
+          setExitPrompt({ ticket: error.ticket, error: error.message })
+        else push('error', '退出已取消，' + String(error))
+      }
+    },
+    [prepare, push]
+  )
+
   useEffect(() => {
     if (!isTauriRuntime()) return
-    allowForceExitRef.current = false
     let unlisten: (() => void) | null = null
     let disposed = false
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
-        if (allowForceExitRef.current) return
-        const busy = await api.ptyHasAnyBusy().catch(() => true)
-        if (busy) {
-          event.preventDefault()
-          setExitPrompt('busy')
-          return
-        }
-        try {
-          await flushBeforeExit()
-        } catch (err) {
-          event.preventDefault()
-          setExitPrompt({ error: String(err) })
-        }
+        event.preventDefault()
+        if (!disposed) await closeWorkspace()
       })
       .then((fn) => {
         if (disposed) fn()
         else unlisten = fn
       })
-      .catch(() => {})
-
+      .catch(() => push('error', '未能启用退出保护，请先保存文档与待办'))
     return () => {
       disposed = true
       unlisten?.()
     }
-  }, [flushBeforeExit])
-
-  const handleSetForceExitForUpdate = useCallback(
-    async (allow: boolean) => {
-      if (allow) await flushBeforeExit()
-      allowForceExitRef.current = allow
-    },
-    [flushBeforeExit]
-  )
+  }, [closeWorkspace, push])
 
   return {
     exitPrompt,
     setExitPrompt,
-    allowForceExitRef,
+    closeWorkspace,
     desktopNotifyEnabled,
     handleToggleDesktopNotify,
-    flushBeforeExit,
-    handleSetForceExitForUpdate
+    prepare
   }
 }

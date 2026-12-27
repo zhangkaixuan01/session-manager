@@ -108,6 +108,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
         })
         .invoke_handler(tauri::generate_handler![
             feishu::feishu_connect,
+            feishu::feishu_refresh_pairing,
             feishu::feishu_remember,
             feishu::feishu_reconfigure,
             feishu::feishu_restore,
@@ -123,6 +124,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             commands::history::delete_session,
             commands::history::preview_session,
             commands::history::search_session_contents,
+            commands::history::cancel_session_search,
             commands::history::export_session,
             commands::history::convert_session,
             commands::documents::pick_directory,
@@ -147,7 +149,9 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             commands::terminal::pty_sync_cwd,
             commands::terminal::pty_poll_cwd,
             commands::terminal::pty_inspect,
-            commands::terminal::pty_has_any_busy,
+            commands::terminal::pty_exit_status,
+            commands::terminal::pty_begin_exit,
+            commands::terminal::pty_cancel_exit,
             commands::terminal::pty_detect_session,
             commands::terminal::resolve_git_branch,
             window::set_theme,

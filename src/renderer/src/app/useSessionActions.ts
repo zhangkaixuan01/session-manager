@@ -2,7 +2,7 @@ import { sessionKey } from '../utils'
 import { useCallback, useMemo, useState } from 'react'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import type { ProviderId, PtyLaunchKind, SessionMeta, TerminalPaneModel } from '@shared/types'
-import { api } from '../api'
+import { api, historyFile, previewKey } from '../api'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import type { DrawerSessionActions } from '../components/SessionDrawer'
 import type { PushToast } from '../components/Toast'
@@ -40,9 +40,11 @@ export function useSessionActions({
   const { createPane, updatePaneMeta } = workspace
 
   const [renaming, setRenaming] = useState<SessionMeta | null>(null)
-  const [deleteCheck, setDeleteCheck] = useState<{ confirmation: string; paths: string[] } | null>(
-    null
-  )
+  const [deleteCheck, setDeleteCheck] = useState<{
+    confirmation: string
+    paths: string[]
+    reason?: string
+  } | null>(null)
   const [deleting, setDeleting] = useState<SessionMeta | null>(null)
 
   const renameMutation = useMutation({
@@ -80,13 +82,7 @@ export function useSessionActions({
       if (workspace.boundSessionIds.has(sessionKey(args.session))) {
         return Promise.reject(new Error('该会话当前已在右侧终端打开，请先关闭对应终端窗格后再删除'))
       }
-      return api.deleteSession(
-        {
-          providerId: args.session.providerId,
-          sourcePath: args.session.sourcePath
-        },
-        deleteCheck?.confirmation
-      )
+      return api.deleteSession(historyFile(args.session), deleteCheck?.confirmation)
     },
     onError: (error) => {
       push('error', error instanceof Error ? error.message : String(error))
@@ -95,12 +91,21 @@ export function useSessionActions({
     },
     onSuccess: (result, { session }) => {
       if (result.confirmation && result.paths) {
-        setDeleteCheck({ confirmation: result.confirmation, paths: result.paths })
+        setDeleteCheck({
+          confirmation: result.confirmation,
+          paths: result.paths,
+          reason: result.reason
+        })
         return
       }
       if (result.ok) {
         push('success', `已移入回收站：${session.title ?? session.sessionId.slice(0, 10)}`)
-        if (previewing && sessionKey(previewing) === sessionKey(session)) setPreviewing(null)
+        workspace.forgetDeletedSession(session)
+        if (
+          previewing?.sourcePath === session.sourcePath &&
+          sessionKey(previewing) === sessionKey(session)
+        )
+          setPreviewing(null)
       } else {
         push('error', result.error ?? '删除失败')
       }
@@ -134,8 +139,8 @@ export function useSessionActions({
     (s: SessionMeta) => {
       void loadPreviewDrawer()
       void queryClient.prefetchQuery({
-        queryKey: ['preview', s.providerId, s.sourcePath, s.lastActiveAt],
-        queryFn: () => api.previewSession({ providerId: s.providerId, sourcePath: s.sourcePath }),
+        queryKey: previewKey(s),
+        queryFn: () => api.previewSession(historyFile(s)),
         staleTime: 30_000
       })
     },

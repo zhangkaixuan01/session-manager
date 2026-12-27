@@ -20,6 +20,13 @@ type Pending = {
 }
 type Address = { link: string; paneId: string; generation: string }
 const expired = '问题已处理、取消或过期，请查看最新提示。'
+function controlProblem(error: unknown, prefix: string) {
+  const reason = error instanceof Error ? error.message : String(error)
+  return reason.startsWith(prefix) ? reason.slice(prefix.length) : undefined
+}
+export function interruptProblem(error: unknown) {
+  return controlProblem(error, '[interrupt-unconfirmed] ')
+}
 
 // Each Enter gets its own native channel. A delayed callback never types into
 // a terminal. Only the still-open native request can receive the decision.
@@ -156,11 +163,25 @@ export class PromptInbox {
           action: { kind: 'answer', turn: this.turn, id: r.id, decision }
         })
         if (decision.kind === 'cancel') this.interrupt()
-      } catch {
+      } catch (error) {
+        const rejected = decision.kind === 'answers' && controlProblem(error, '[answer-rejected] ')
+        const reason = rejected || interruptProblem(error)
+        if (reason) {
+          // The CLI still owns the same prompt. Never reopen one that the
+          // terminal has resolved while we were awaiting the native reply.
+          if (this.requests.get(r.id) === r) {
+            r.submitting = false
+            r.delivery = undefined
+            r.answers = []
+            r.marked.clear()
+            if (rejected && this.active(r)) return this.render(r, identity, rejected, true)
+          }
+          throw Error(rejected ? expired : reason)
+        }
         throw Error('未能提交，问题可能已在电脑处理或过期。请检查本机。')
       } finally {
         // The CLI may close the native request before the IPC result arrives.
-        if (this.requests.get(r.id) === r) this.remove(r.id)
+        if (r.submitting && this.requests.get(r.id) === r) this.remove(r.id)
       }
       const latest = identity()
       return { ...card(label, latest.source, latest.destination), collapse: true }

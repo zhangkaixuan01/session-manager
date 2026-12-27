@@ -36,20 +36,19 @@ fn strip_win_verbatim(p: &Path) -> String {
 
 /// Restore true filesystem casing on Windows when `ProjectRegistry` stored a lowercased path.
 pub fn restore_display_dir(raw_dir: &str) -> String {
-    let trimmed = raw_dir.trim();
-    if trimmed.is_empty() {
+    if raw_dir.trim().is_empty() {
         return String::new();
     }
-    let p = Path::new(trimmed);
+    let p = Path::new(raw_dir);
     if let Ok(canon) = fs::canonicalize(p) {
         return strip_win_verbatim(&canon);
     }
-    trimmed.to_owned()
+    raw_dir.to_owned()
 }
 
 fn normalize_registry_path(project_path: &str) -> String {
-    let raw = project_path.trim();
-    if raw.is_empty() {
+    let raw = project_path.trim_end_matches(['\r', '\n']);
+    if raw.trim().is_empty() {
         return String::new();
     }
     if raw.chars().all(|c| c == '/') {
@@ -110,6 +109,9 @@ pub(crate) fn chat_files_checked(
 ) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for (bucket, kind) in issues.entries(tmp_root) {
+        if issues.stopped() {
+            break;
+        }
         if !kind.is_dir() {
             continue;
         }
@@ -128,6 +130,9 @@ pub(crate) fn chat_files_checked(
             }
         }
         for (path, kind) in issues.entries(&chats_dir) {
+            if issues.stopped() {
+                break;
+            }
             if !kind.is_file() {
                 continue;
             }
@@ -230,14 +235,12 @@ impl ProjectResolver {
 
     pub fn seed_known_dirs<'a>(&mut self, dirs: impl IntoIterator<Item = &'a str>) {
         for dir in dirs {
-            let trimmed = dir.trim();
-            if trimmed.is_empty() {
+            if dir.trim().is_empty() {
                 continue;
             }
-            let display = restore_display_dir(trimmed);
+            let display = restore_display_dir(dir);
             let slash = display.replace('\\', "/");
-            self.hash_to_dir
-                .insert(sha256_hex(trimmed), display.clone());
+            self.hash_to_dir.insert(sha256_hex(dir), display.clone());
             self.hash_to_dir
                 .insert(sha256_hex(&display), display.clone());
             self.hash_to_dir.insert(sha256_hex(&slash), display.clone());
@@ -278,7 +281,7 @@ impl ProjectResolver {
                     .join(PROJECT_ROOT_MARKER);
                 let resolved = fs::read_to_string(&marker_path)
                     .ok()
-                    .map(|s| restore_display_dir(s.trim()))
+                    .map(|s| restore_display_dir(s.trim_end_matches(['\r', '\n'])))
                     .filter(|s| !s.is_empty())
                     .or_else(|| self.slug_to_dir.get(&bucket).cloned());
                 self.bucket_cache.insert(bucket.clone(), resolved.clone());
@@ -317,6 +320,35 @@ pub fn ensure_project_chats_dir(
     gemini_root: &Path,
     project_dir: &str,
 ) -> Result<(PathBuf, String)> {
+    register_chat(gemini_root, project_dir, None)
+}
+
+pub(crate) fn write_project_chat(
+    gemini_root: &Path,
+    project_dir: &str,
+    id: &str,
+    lines: &mut [Value],
+) -> Result<PathBuf> {
+    register_chat(gemini_root, project_dir, Some((id, lines))).map(|(file, _)| file)
+}
+
+fn chat_path(chats: &Path, id: &str) -> PathBuf {
+    let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H-%M").to_string();
+    let suffix: String = id.chars().take(8).collect();
+    let mut file = chats.join(format!("session-{timestamp}-{suffix}.jsonl"));
+    let mut collision = 1;
+    while file.exists() {
+        file = chats.join(format!("session-{timestamp}-{collision}-{suffix}.jsonl"));
+        collision += 1;
+    }
+    file
+}
+
+fn register_chat(
+    gemini_root: &Path,
+    project_dir: &str,
+    chat: Option<(&str, &mut [Value])>,
+) -> Result<(PathBuf, String)> {
     static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = REGISTRY_LOCK
         .lock()
@@ -338,10 +370,11 @@ pub fn ensure_project_chats_dir(
         .get_mut("projects")
         .and_then(Value::as_object_mut)
         .ok_or("Gemini projects.json 格式异常，已保留原文件")?;
-    if projects_map
-        .values()
-        .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
-    {
+    if projects_map.values().any(|v| {
+        v.as_str().is_none_or(|s| {
+            s.trim().is_empty() || s.contains(['/', '\\']) || Path::new(s).file_name().is_none()
+        })
+    }) {
         return Err("Gemini 项目映射格式异常，已保留原文件".into());
     }
     fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
@@ -417,25 +450,75 @@ pub fn ensure_project_chats_dir(
 
     let bucket_dir = tmp_root.join(&slug);
     let chats_dir = bucket_dir.join("chats");
-    fs::create_dir_all(&chats_dir).map_err(|e| e.to_string())?;
-
     let marker_path = bucket_dir.join(PROJECT_ROOT_MARKER);
-    match read_optional(&marker_path)? {
-        None => checked_write(&marker_path, norm_target.as_bytes(), None)?,
-        Some(owner) if normalize_registry_path(&String::from_utf8_lossy(&owner)) == norm_target => {
-        }
-        Some(_) => return Err("Gemini 项目目录已被其他项目占用".into()),
+    let existing_marker = read_optional(&marker_path)?;
+    if existing_marker.as_ref().is_some_and(|owner| {
+        normalize_registry_path(&String::from_utf8_lossy(owner)) != norm_target
+    }) {
+        return Err("Gemini 项目目录已被其他项目占用".into());
     }
-
-    if projects_map.get(&norm_target).and_then(Value::as_str) != Some(slug.as_str()) {
-        projects_map.insert(norm_target, Value::String(slug));
-        let pretty = serde_json::to_vec_pretty(&registry).map_err(|e| e.to_string())?;
-        checked_write(&registry_path, &pretty, original.as_deref())?;
-    }
-
-    // `ChatRecordingService` hashes `context.config.getProjectRoot()` (`clean_dir`) via SHA-256
+    let update = if projects_map.get(&norm_target).and_then(Value::as_str) != Some(slug.as_str()) {
+        projects_map.insert(norm_target.clone(), Value::String(slug));
+        Some(serde_json::to_vec_pretty(&registry).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let project_hash = sha256_hex(&clean_dir);
-    Ok((chats_dir, project_hash))
+    let created_bucket = !bucket_dir.exists();
+    let created_chats = !chats_dir.exists();
+    let mut created_marker = false;
+    let mut created_file = None;
+    let result = (|| {
+        fs::create_dir_all(&chats_dir).map_err(|e| e.to_string())?;
+        if let Some((id, lines)) = chat {
+            lines.first_mut().ok_or("缺少 Gemini 会话头")?["projectHash"] = json!(project_hash);
+            let path = chat_path(&chats_dir, id);
+            // write_new verifies the complete staged file before exposing it.
+            // Nothing is registered until this succeeds.
+            storage::write_new(&path, lines)?;
+            created_file = Some((path, lines));
+        }
+        if existing_marker.is_none() {
+            checked_write(&marker_path, norm_target.as_bytes(), None)?;
+            created_marker = true;
+        }
+        if let Some(bytes) = update {
+            checked_write(&registry_path, &bytes, original.as_deref())?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        // Never remove a pre-existing marker, a concurrently modified chat,
+        // or a directory another process has since populated.
+        let mut cleanup_failed = false;
+        if let Some((path, lines)) = created_file {
+            cleanup_failed = !storage::strict_history(&path).is_ok_and(|rows| rows == lines)
+                || fs::remove_file(&path).is_err();
+        }
+        if created_marker
+            && !cleanup_failed
+            && fs::read(&marker_path).is_ok_and(|data| data == norm_target.as_bytes())
+        {
+            cleanup_failed = fs::remove_file(&marker_path).is_err();
+        }
+        if created_chats {
+            let _ = fs::remove_dir(&chats_dir);
+        }
+        if created_bucket {
+            let _ = fs::remove_dir(&bucket_dir);
+        }
+        if cleanup_failed {
+            return Err(format!(
+                "{err}。无法安全清理新建副本，请检查 {}",
+                chats_dir.display()
+            ));
+        }
+        return Err(err);
+    }
+    Ok((
+        created_file.map_or(chats_dir, |(file, _)| file),
+        project_hash,
+    ))
 }
 
 #[cfg(test)]

@@ -20,9 +20,13 @@ export class AgentSession {
   private prompts = new Map<string, AgentPrompt>()
   private view: View = { phase: 'starting', draft: '' }
   private listeners = new Set<() => void>()
+  private editRevision = 0
+  sessionId?: string
   turn?: string
   focus?: () => void
-  constructor(private events: TerminalEvents) {}
+  constructor(private events: TerminalEvents, draft = '') {
+    this.view.draft = draft
+  }
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
@@ -44,6 +48,18 @@ export class AgentSession {
     a.lastActivityAt = Date.now()
     switch (ev.kind) {
       case 'ready':
+        // The protocol has already verified the ID and, on resume, matched
+        // the requested session. Transcript creation can lag the first turn.
+        this.sessionId = ev.sessionId
+        if (!pane.boundSessionId && (pane.launchKind === 'codex' || pane.launchKind === 'gemini')) {
+          latestRef.current.onSessionAutoDetected(pane.id, {
+            incarnation: pane.incarnation,
+            sessionId: ev.sessionId,
+            providerId: pane.launchKind,
+            sourcePath: null,
+            title: null
+          })
+        }
         term.writeln(
           'ⓘ ' + (pane.agentKind === 'gemini' ? 'Gemini CLI' : 'Codex') + ' · 飞书联动已就绪'
         )
@@ -108,18 +124,21 @@ export class AgentSession {
       action
     })
   }
-  private warn = (error: unknown) => this.events.latestRef.current.onToast('error', String(error))
+  private warn = (error: unknown) =>
+    this.events.latestRef.current.onToast('error', String(error).replace(/^\[interrupt-unconfirmed\]\s*/, ''))
   edit(text: string) {
+    this.editRevision++
     this.events.activity.lastUserInputAt = Date.now()
     this.update({ draft: text })
   }
   async send() {
     const text = this.view.draft
+    const revision = this.editRevision
     if (!text.trim() || this.view.phase !== 'idle') return
     try {
       this.begin()
       await this.local({ kind: 'send', text: text.trim() })
-      if (this.view.draft === text) this.edit('')
+      if (this.editRevision === revision && !this.events.activity.disposed) this.edit('')
     } catch (error) {
       this.failed()
       this.warn(error)

@@ -1,5 +1,5 @@
 import type { PaletteEntry } from './usePaletteEntries'
-import { baseName } from '../utils'
+import { baseName, cleanDirectory } from '../utils'
 
 type Task = { key: string; path: string; id: string }
 
@@ -10,9 +10,10 @@ function suffixes(values: string[], separator: string, min: number) {
   const sorted = [...new Set(values)]
     .map((value) => ({ value, parts: segments(value).reverse() }))
     .sort((a, b) => {
-      const left = a.parts.join(separator),
-        right = b.parts.join(separator)
-      return left < right ? -1 : left > right ? 1 : 0
+      for (let i = 0; i < Math.min(a.parts.length, b.parts.length); i++) {
+        if (a.parts[i] !== b.parts[i]) return a.parts[i] < b.parts[i] ? -1 : 1
+      }
+      return a.parts.length - b.parts.length
     })
   const result = new Map<string, string>()
   sorted.forEach(({ value, parts }, i) => {
@@ -25,6 +26,18 @@ function suffixes(values: string[], separator: string, min: number) {
     }
     result.set(value, parts.slice(0, length).reverse().join(separator))
   })
+  return result
+}
+
+// Index by the original directory. The shortened label is for display only.
+export function directoryLabels(dirs: string[]) {
+  const paths = new Map<string, string>()
+  for (const dir of dirs) {
+    if (dir && !paths.has(dir)) paths.set(dir, cleanDirectory(dir).replaceAll('\\', '/'))
+  }
+  const labels = suffixes([...paths.values()], '/', 1)
+  const result = new Map<string, string>()
+  for (const [dir, path] of paths) result.set(dir, labels.get(path) || baseName(dir))
   return result
 }
 

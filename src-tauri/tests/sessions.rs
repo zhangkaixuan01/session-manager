@@ -69,6 +69,7 @@ fn item(payload: Value) -> Value {
 fn args(provider: Provider, p: &Path) -> ConvertArgs {
     ConvertArgs {
         provider_id: provider,
+        content_revision: None,
         target_provider: None,
         source_path: p.to_string_lossy().into(),
         session_id: ID.into(),
@@ -149,6 +150,10 @@ fn paths_and_ids_are_validated_before_mutation() {
         .is_err());
     assert!(b
         .delete(FileArgs {
+            session_id: ID.to_owned(),
+            content_revision: Some(session_manager::sessions::content_revision(
+                &fs::metadata(&p).unwrap()
+            )),
             provider_id: Provider::Claude,
             source_path: outside.to_string_lossy().into()
         })
@@ -449,6 +454,10 @@ fn recycle_bin_roundtrip_restores_session_and_sidecar() {
     let backend = Backend::new(f.roots.clone());
     let result = backend
         .delete(FileArgs {
+            session_id: ID.to_owned(),
+            content_revision: Some(session_manager::sessions::content_revision(
+                &fs::metadata(&p).unwrap(),
+            )),
             provider_id: Provider::Claude,
             source_path: p.to_string_lossy().into(),
         })
@@ -506,6 +515,7 @@ fn claude_custom_title_survives_large_trailing_output_and_disk_cache_roundtrip()
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Claude,
+            content_revision: None,
             target_provider: None,
             source_path: p.to_string_lossy().into(),
             session_id: ID.into(),
@@ -792,6 +802,7 @@ fn three_way_claude_gemini_codex_roundtrip_conversion() {
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Claude,
+            content_revision: None,
             target_provider: Some(Provider::Gemini),
             source_path: claude_src.to_string_lossy().into(),
             session_id: ID.into(),
@@ -823,6 +834,7 @@ fn three_way_claude_gemini_codex_roundtrip_conversion() {
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Gemini,
+            content_revision: None,
             target_provider: Some(Provider::Codex),
             source_path: gemini_path.to_string_lossy().into(),
             session_id: gemini_id,
@@ -841,6 +853,7 @@ fn three_way_claude_gemini_codex_roundtrip_conversion() {
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Codex,
+            content_revision: None,
             target_provider: Some(Provider::Gemini),
             source_path: codex_path.to_string_lossy().into(),
             session_id: codex_id,
@@ -1015,6 +1028,7 @@ fn gemini_legacy_sha256_self_heal_media_preview_and_part_tool_conversion() {
         &f.roots,
         &ConvertArgs {
             provider_id: Provider::Gemini,
+            content_revision: None,
             target_provider: Some(Provider::Claude),
             source_path: migrated_jsonl.to_string_lossy().into(),
             session_id: ID.into(),
@@ -1166,6 +1180,7 @@ fn all_six_handoffs_preserve_source_and_readable_context() {
             &f.roots,
             &ConvertArgs {
                 provider_id: from,
+                content_revision: None,
                 target_provider: Some(to),
                 source_path: path.to_string_lossy().into(),
                 session_id: id.into(),

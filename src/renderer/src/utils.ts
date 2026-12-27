@@ -106,11 +106,18 @@ export function sessionKey({ providerId, sessionId }: { providerId: string; sess
   return providerId + ':' + sessionId.toLowerCase()
 }
 
+// A CLI binds to a logical session. A preview, export or body hit belongs
+// to one physical history, even when different files share the same ID.
+export function historyKey(s: Pick<SessionMeta, 'providerId' | 'sessionId' | 'sourcePath'>) {
+  return sessionKey(s) + ':' + s.sourcePath
+}
+
 export function cleanDirectory(dir: string) {
-  const raw = dir.trim()
-  if (/^[\\/]+$/.test(raw)) return raw[0]
-  if (/^[a-z]:[\\/]+$/i.test(raw)) return raw.slice(0, 3)
-  return raw.replace(/[\\/]+$/, '')
+  // Whitespace can be part of a real directory name. Never change its target.
+  if (!dir.trim()) return ''
+  if (/^[\\/]+$/.test(dir)) return dir[0]
+  if (/^[a-z]:[\\/]+$/i.test(dir)) return dir.slice(0, 3)
+  return dir.replace(/[\\/]+$/, '')
 }
 
 export const titleBytes = (value: string) => new TextEncoder().encode(value.trim()).length
@@ -126,9 +133,8 @@ export function baseName(dir: string): string {
 /** 提取项目根目录路径：自动剥离尾部斜杠及 Claude Code `/.claude/worktrees/<name>` 子目录，使同项目的隔离分支终端归入同一项目组 */
 export function projectRootFromCwd(dir: string | null | undefined): string {
   const raw = cleanDirectory(dir ?? '')
-  if (raw === '') return ''
-  const stripped = raw.replace(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/i, '')
-  return stripped || raw
+  const suffix = raw.search(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/i)
+  return suffix < 0 ? raw : cleanDirectory(raw.slice(0, suffix + 1))
 }
 
 /** 跨平台项目路径归一化 Key：解决 Windows 盘符大小写、尾部斜杠及 `.claude/worktrees` 子目录导致同项目分散问题 */
@@ -198,8 +204,10 @@ export function groupByProject(
 ): ProjectGroup[] {
   const map = new Map<string, ProjectGroup>()
   for (const s of sessions) {
-    const rawDir = cleanDirectory(s.projectDir ?? '')
-    const key = normalizeProjectKey(rawDir, isMac)
+    // A worktree belongs to the project, but its activity must never retarget
+    // the group's "new terminal" action to that worktree.
+    const rawDir = projectRootFromCwd(s.projectDir)
+    const key = normalizeProjectKey(s.projectDir, isMac)
     let g = map.get(key)
     if (!g) {
       g = {
@@ -224,11 +232,7 @@ export function groupByProject(
     }
     g.sessions.push(s)
     const t = s.lastActiveAt ?? s.createdAt
-    if (t !== null && (g.lastActive === null || t > g.lastActive)) {
-      g.lastActive = t
-      // 保留最新会话记录的原始目录写法作为展示/启动路径
-      if (rawDir !== '') g.dir = rawDir
-    }
+    if (t !== null && (g.lastActive === null || t > g.lastActive)) g.lastActive = t
   }
   return [...map.values()].sort((a, b) => {
     const aActive = a.needsInputCount > 0 || a.runningCount > 0
@@ -286,6 +290,7 @@ export function filterSessions(sessions: SessionMeta[], keyword: string): Sessio
   return sessions.filter(
     (s) =>
       (s.title?.toLowerCase().includes(q) ?? false) ||
+      (s.editableTitle?.toLowerCase().includes(q) ?? false) ||
       (s.summary?.toLowerCase().includes(q) ?? false) ||
       (s.projectDir?.toLowerCase().includes(q) ?? false) ||
       s.sessionId.toLowerCase().includes(q)

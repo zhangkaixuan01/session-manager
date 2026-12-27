@@ -149,6 +149,17 @@ pub async fn feishu_connect(
     state.start(link, app_id, secret, settings, Gate::new(), on_event)
 }
 
+#[tauri::command]
+pub fn feishu_refresh_pairing(state: State<'_, Bridge>, link: String) -> Result<Value> {
+    state
+        .active(&link)?
+        .gate
+        .lock()
+        .map_err(|_| "配对状态异常")?
+        .pairing()
+        .ok_or_else(|| "该连接已完成配对。".into())
+}
+
 // A local namespace for read-only task hints, never an authorization token.
 // Keep the app secret out of both the digest input and the IPC response.
 fn recovery_key(id: &str, owner: &str, settings: &Settings) -> Result<String> {
@@ -410,21 +421,25 @@ pub async fn feishu_input(
             pty.send_agent(&pane_id, &generation, projects, &message, image, turn)?
         }
         Some(Input::Paste(text)) => {
-            pty.remote_input(&pane_id, &generation, projects, Some(&text), None)?
+            pty.remote_input(&pane_id, &generation, projects, Some(&text), None)
+                .await?
         }
-        None => pty.remote_input(
-            &pane_id,
-            &generation,
-            projects,
-            None,
-            bot.settings.prompts_enabled().then_some(turn),
-        )?,
+        None => {
+            pty.remote_input(
+                &pane_id,
+                &generation,
+                projects,
+                None,
+                bot.settings.prompts_enabled().then_some(turn),
+            )
+            .await?
+        }
     }
     Ok(key)
 }
 
 #[tauri::command]
-pub fn feishu_control(
+pub async fn feishu_control(
     state: State<'_, Bridge>,
     pty: State<'_, crate::SharedPty>,
     link: String,
@@ -435,6 +450,7 @@ pub fn feishu_control(
     let bot = state.active(&link)?;
     bot.owner()?;
     pty.remote_control(&pane_id, &generation, &bot.settings.projects, &link, action)
+        .await
 }
 
 #[cfg(test)]

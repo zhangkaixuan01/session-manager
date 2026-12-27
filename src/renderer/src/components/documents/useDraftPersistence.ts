@@ -53,7 +53,9 @@ export function useDraftPersistence({
     flushRef.current = async () => {
       // 等待待办时可能又有文档输入，反之亦然。
       do {
-        await Promise.all([flushDrafts(), todoFlushRef.current?.flush()])
+        const writes = await Promise.allSettled([flushDrafts(), todoFlushRef.current?.flush()])
+        const failures = writes.flatMap(w => w.status === 'rejected' ? [String(w.reason)] : [])
+        if (failures.length) throw new Error(failures.join('。'))
         if (savingIdsRef.current.size) throw new Error('文档正在保存，请稍后再试')
       } while (draftsPending() || todoFlushRef.current?.pending())
     }

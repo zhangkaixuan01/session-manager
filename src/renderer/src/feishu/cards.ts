@@ -23,6 +23,7 @@ export interface Card {
   neutral?: boolean
   sensitive?: boolean
   expiresAt?: number
+  imageExpiresAt?: number
   valid?: () => boolean
   onDelivered?: (ok: boolean) => void
   deliveryUuid?: string
@@ -76,11 +77,13 @@ type Binding = {
   run: (value: string, receipt?: string) => Card | Promise<Card>
   group: string[]
   until: number
+  imageExpiresAt?: number
   shortcut?: string
   preserve?: boolean
   valid?: () => boolean
 }
 const expired = '卡片已操作或过期。点「会话」「待处理」或「待办」获取最新列表。'
+export const imageExpired = '图片已过期，本次操作未发送任务。如需继续，请重新发送图片。'
 
 function active(entry?: Binding): entry is Binding {
   return !!entry && Date.now() < entry.until && (!entry.valid || entry.valid())
@@ -90,6 +93,9 @@ function active(entry?: Binding): entry is Binding {
 // text shortcuts resolve to the very same local, single-use operation.
 export class Controls {
   private actions = new Map<string, Binding>()
+  // Remember opaque keys only, never the task or callback. A later render
+  // should not replace the re-upload instruction with a generic card error.
+  private expiredImages = new Map<string, string | undefined>()
   private last?: () => Card
   choices() {
     return this.last?.() ?? card('文字操作', '先打开「会话」「待处理」或「待办」。')
@@ -99,7 +105,16 @@ export class Controls {
   }
   render(input: Card): Outbound {
     const now = Date.now()
-    for (const [key, entry] of this.actions) if (entry.until <= now) this.actions.delete(key)
+    if (input.imageExpiresAt !== undefined)
+      input.expiresAt = Math.min(input.expiresAt ?? Infinity, input.imageExpiresAt)
+    for (const [key, entry] of this.actions) {
+      if (entry.until > now) continue
+      if (entry.imageExpiresAt !== undefined && now >= entry.imageExpiresAt)
+        this.expiredImages.set(key, entry.shortcut)
+      this.actions.delete(key)
+    }
+    while (this.expiredImages.size > 480)
+      this.expiredImages.delete(this.expiredImages.keys().next().value!)
     while (this.actions.size > 480) this.actions.delete(this.actions.keys().next().value!)
     const group: string[] = []
     let code = randomKey().slice(0, 6)
@@ -113,7 +128,11 @@ export class Controls {
         run,
         shortcut,
         preserve: input.preserve,
-        until: Math.min(input.expiresAt ?? Infinity, now + (reusable ? 3600000 : 600000)),
+        imageExpiresAt: input.imageExpiresAt,
+        until: Math.min(
+          input.expiresAt ?? Infinity,
+          now + (reusable ? 3600000 : input.imageExpiresAt ? 900000 : 600000)
+        ),
         valid: input.valid,
         group: reusable ? [] : group
       })
@@ -147,6 +166,8 @@ export class Controls {
     if (choices.length) {
       const valid = () => choices.every((key) => active(this.actions.get(key)))
       this.last = () => {
+        if (input.imageExpiresAt !== undefined && Date.now() >= input.imageExpiresAt)
+          return message(imageExpired)
         if (!valid()) return message(expired)
         // Reuse the actual fallback, including the command, directory and
         // item titles. Refresh deadlines without creating new permissions.
@@ -160,11 +181,21 @@ export class Controls {
   }
   async click(key: string, input?: string, receipt?: string) {
     const entry = this.actions.get(key)
+    if (
+      this.expiredImages.has(key) ||
+      (entry?.imageExpiresAt !== undefined && Date.now() >= entry.imageExpiresAt)
+    )
+      throw Error(imageExpired)
     if (!active(entry)) throw Error(expired)
     if (entry.shortcut ? input !== undefined : !input?.trim())
       throw Error('请填写内容后按回车，或在聊天框中发送文字。')
     for (const item of entry.group) this.actions.delete(item)
-    return entry.run(input?.trim() ?? '', receipt)
+    const result = await entry.run(input?.trim() ?? '', receipt)
+    // Every page, engine picker and confirmation inherits the original
+    // attachment deadline. A navigation click must never renew a handle.
+    if (entry.imageExpiresAt !== undefined && !result.updateOnly)
+      result.imageExpiresAt = entry.imageExpiresAt
+    return result
   }
   shortcut(text: string) {
     const value = text
@@ -173,7 +204,9 @@ export class Controls {
       .trim()
       .toLowerCase()
     const match = [...this.actions.entries()].find(([, b]) => b.shortcut === value)
-    return this.click(match?.[0] ?? '')
+    if (match) return this.click(match[0])
+    const old = [...this.expiredImages].find(([, shortcut]) => shortcut === value)
+    return this.click(old?.[0] ?? '')
   }
 }
 export function pages<T>(

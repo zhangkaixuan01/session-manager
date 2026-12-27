@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import type { SplitDirection, SplitLayoutNode } from '@shared/types'
+import { useResizeGesture } from '../../components/useResizeGesture'
 
 export function SplitSkeletonNode({
   node,
@@ -33,6 +34,8 @@ export function SplitSkeletonNode({
       </div>
 
       <SplitResizeHandle
+        splitId={node.id}
+        ratio={ratio}
         direction={node.direction}
         containerRef={containerRef}
         onRatioChange={(next) => onSetSplitRatio(node.id, next)}
@@ -66,10 +69,14 @@ const LeafSlot = memo(function LeafSlot({
 })
 
 function SplitResizeHandle({
+  splitId,
+  ratio,
   direction,
   containerRef,
   onRatioChange
 }: {
+  splitId: string
+  ratio: number
   direction: SplitDirection
   containerRef: React.RefObject<HTMLDivElement | null>
   onRatioChange: (ratio: number) => void
@@ -77,40 +84,23 @@ function SplitResizeHandle({
   const isHorizontal = direction === 'horizontal'
   const [dragging, setDragging] = useState(false)
 
+  const resize = useResizeGesture(splitId)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    e.stopPropagation()
     const container = containerRef.current
     if (!container) return
     const box = container.getBoundingClientRect()
     const span = Math.max(1, isHorizontal ? box.width : box.height)
     const origin = isHorizontal ? box.left : box.top
-    setDragging(true)
-
-    let rafId: number | null = null
-    let latestCoord = isHorizontal ? e.clientX : e.clientY
-
-    const onMove = (ev: PointerEvent) => {
-      latestCoord = isHorizontal ? ev.clientX : ev.clientY
-      if (rafId !== null) return
-      rafId = requestAnimationFrame(() => {
-        rafId = null
-        onRatioChange((latestCoord - origin) / span)
-      })
+    const update = (ev: PointerEvent) => {
+      const coordinate = isHorizontal ? ev.clientX : ev.clientY
+      onRatioChange((coordinate - origin) / span)
     }
-    const onUp = (ev: PointerEvent) => {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId)
-        rafId = null
-      }
-      const finalCoord = isHorizontal ? ev.clientX : ev.clientY
-      onRatioChange((finalCoord - origin) / span)
+    const started = resize(e, update, (release) => {
+      if (release) update(release)
+      else onRatioChange(ratio)
       setDragging(false)
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    })
+    if (started) setDragging(true)
   }
 
   return (
@@ -119,7 +109,7 @@ function SplitResizeHandle({
       title="拖拽调整分屏比例 · 双击均分"
       onPointerDown={handlePointerDown}
       onDoubleClick={() => onRatioChange(0.5)}
-      className={`group/sep relative z-20 shrink-0 select-none bg-[var(--sm-border)] ${
+      className={`group/sep relative z-20 shrink-0 touch-none select-none bg-[var(--sm-border)] ${
         isHorizontal ? 'w-px cursor-col-resize' : 'h-px cursor-row-resize'
       }`}
     >

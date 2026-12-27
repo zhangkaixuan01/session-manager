@@ -11,7 +11,6 @@ import {
   Search,
   Sun
 } from 'lucide-react'
-import { baseName } from '../../utils'
 import { clampMenuCoords } from './drawerPosition'
 
 function RailBtn({
@@ -162,12 +161,15 @@ export function SessionToolbar({
     dirBtnRef,
     newGroupRef,
     newMenuEstHeight,
+    dirLabels,
+    dirMenuPos,
+    newMenuPos,
     renderNewDropdown,
     renderDirDropdown
   } = menus
 
   return (
-    <div className="flex h-[38px] shrink-0 items-center justify-between gap-1.5 px-2.5">
+    <div className="@container flex h-[38px] shrink-0 items-center justify-between gap-1.5 px-2.5">
       <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
@@ -209,20 +211,24 @@ export function SessionToolbar({
             type="button"
             onClick={onOpenAvailableUpdate}
             title={`发现新版本 v${availableUpdateVersion}，点击查看更新内容并一键升级`}
-            className="ml-0.5 inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+            className="ml-0.5 inline-flex h-[22px] max-w-[92px] shrink-0 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-1 @[312px]:px-2 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
           >
             <ArrowUpCircle className="h-3 w-3 shrink-0" strokeWidth={2} />
-            <span className="font-mono">v{availableUpdateVersion}</span>
+            <span className="hidden truncate font-mono @[312px]:inline">
+              v{availableUpdateVersion}
+            </span>
           </button>
         )}
       </div>
 
       <div className="flex min-w-0 items-center justify-end gap-1.5">
         {/* 紧挨在「+ 新建」左侧的默认启动目录胶囊（下拉菜单通过 Portal + 视口边界钳制，永不超出窗口左边缘） */}
-        <div className="relative min-w-0" onPointerDown={(e) => e.stopPropagation()}>
+        <div className="relative min-w-0 max-w-[132px]" onPointerDown={(e) => e.stopPropagation()}>
           <button
             ref={dirBtnRef}
             type="button"
+            aria-haspopup={recentDirs.length > 1 ? 'menu' : undefined}
+            aria-expanded={recentDirs.length > 1 ? !!dirMenuPos : undefined}
             onClick={() => {
               setNewMenuPos(null)
               setRowMenu(null)
@@ -239,10 +245,10 @@ export function SessionToolbar({
               }
             }}
             title={`新建默认目录：${selectedDir || '~'}\n点击切换默认目录`}
-            className="inline-flex h-[24px] max-w-[132px] min-w-0 items-center gap-1 rounded-md bg-[var(--sm-inset)] px-2 text-[11px] text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            className="inline-flex h-[24px] max-w-full min-w-0 items-center gap-1 rounded-md bg-[var(--sm-inset)] px-1.5 text-[11px] text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
           >
             <FolderOpen className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
-            <span className="truncate font-mono">{selectedDir ? baseName(selectedDir) : '~'}</span>
+            <span className="truncate font-mono">{dirLabels.get(selectedDir) || '~'}</span>
           </button>
 
           {renderDirDropdown()}
@@ -257,7 +263,7 @@ export function SessionToolbar({
           <button
             type="button"
             onClick={() => onCreateTerminal('shell')}
-            title={`在 ${selectedDir ? baseName(selectedDir) : '~'} 新建 ${isMac ? '终端' : 'PowerShell'}`}
+            title={`在 ${selectedDir || '~'} 新建 ${isMac ? '终端' : 'PowerShell'}`}
             className="inline-flex h-[24px] items-center gap-1 rounded-l-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2 text-[11.5px] font-medium text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
           >
             <Plus className="h-3 w-3" strokeWidth={2} />
@@ -266,6 +272,8 @@ export function SessionToolbar({
           <button
             type="button"
             title="选择新建终端或 AI 会话类型"
+            aria-haspopup="menu"
+            aria-expanded={!!newMenuPos}
             onClick={() => {
               setDirMenuPos(null)
               setRowMenu(null)

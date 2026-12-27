@@ -10,15 +10,25 @@ const server = await createServer({
   server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }
 })
-const [{ TodoCards }, { Controls, card, button, message }, model, { sameTodo }, { Bot }, terminal] =
-  await Promise.all([
-    server.ssrLoadModule('/src/renderer/src/feishu/todoCards.ts'),
-    server.ssrLoadModule('/src/renderer/src/feishu/cards.ts'),
-    server.ssrLoadModule('/src/renderer/src/components/todos/todoModel.ts'),
-    server.ssrLoadModule('/src/renderer/src/feishu/todos.ts'),
-    server.ssrLoadModule('/src/renderer/src/feishu/bot.ts'),
-    server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts')
-  ]).finally(() => server.close())
+const [
+  { TodoCards },
+  { Controls, card, button, message },
+  model,
+  { sameTodo },
+  { Bot },
+  terminal,
+  { parseCommand },
+  { previewMove, commitMove }
+] = await Promise.all([
+  server.ssrLoadModule('/src/renderer/src/feishu/todoCards.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/cards.ts'),
+  server.ssrLoadModule('/src/renderer/src/components/todos/todoModel.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/todos.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/bot.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/commands.ts'),
+  server.ssrLoadModule('/src/renderer/src/components/todos/todoOrder.ts')
+]).finally(() => server.close())
 
 function buttons(view) {
   return view.card.body.elements
@@ -41,11 +51,13 @@ function fixture(n = 4) {
   const read = () => rows
   const store = {
     read,
+    isEditing: () => false,
     async change(action, text, todo) {
       if (todo && !rows.some((entry) => sameTodo(entry, todo))) throw Error('已变化')
       if (action === 'edit') rows = rows.map((row) => row.id === todo.id ? { ...todo, text } : row)
       if (action === 'toggle') rows = model.toggleDailyTodo(rows, todo.id, today, Date.now())
       if (action === 'add') rows = model.addDailyTodo(rows, text, today, Date.now())
+      return todo && rows.find((it) => it.id === todo.id)
     }
   }
   const todos = new TodoCards(() => store, (t) => message('分派 ' + t.text))
@@ -55,6 +67,87 @@ function fixture(n = 4) {
     render(await controls.click(key(view, label, index)))
   return { read, todos, controls, render, click, store }
 }
+
+test('todo punctuation and near-command typos never dispatch as an ordinary prompt', () => {
+  for (const input of ['待办：确认文档', '代办 : 确认文档', '今日待办：确认文档', '待办 确认文档'])
+    assert.deepEqual(parseCommand(input), { kind: 'todo', text: '待办 确认文档' })
+  assert.deepEqual(parseCommand('我的代办'), { kind: 'todo', text: '待办' })
+  assert.deepEqual(parseCommand('修改 abc123：新内容'), { kind: 'todo', text: '修改 abc123 新内容' })
+  assert.deepEqual(parseCommand('转代办 T1'), { kind: 'result', action: '转待办', id: 'T1' })
+  for (const input of ['修改 abc123新内容', '修改abc123 说明', '转待办 T 1', '转待办：T1'])
+    assert.equal(parseCommand(input).kind, 'ambiguous')
+  for (const input of ['修改 README', '修改代码', '待办事项怎么同步'])
+    assert.deepEqual(parseCommand(input), { kind: 'task', text: input })
+  assert.deepEqual(parseCommand('正文 待办：确认文档'), { kind: 'task', text: '待办：确认文档' })
+})
+
+test('sorting projects only the moved row onto the latest list and rejects changed groups', () => {
+  const { read } = fixture(3)
+  const [a, b, c] = read()
+  const move = { day: a.activeDate, source: a.id, anchor: b.id, after: true, completed: false }
+  assert.deepEqual(previewMove(read(), move), [b, a, c])
+  assert.deepEqual(read(), [a, b, c])
+  const newer = model.addDailyTodo([{ ...a, text: '改名' }, b, c], 'new', a.activeDate, 5)
+  const changed = model.toggleDailyTodo(newer, c.id, a.activeDate, 6)
+  const final = commitMove(changed, move)
+  assert.equal(final[0].text, '改名')
+  for (const i of [1, 2, 3]) assert.equal(final[i], changed[i])
+  assert.deepEqual(model.todosOnDay(final, a.activeDate).map((r) => r.id), [b.id, a.id, newer[3].id, c.id])
+  const stale = model.toggleDailyTodo(changed, b.id, a.activeDate, 7)
+  assert.equal(commitMove(stale, move), stale)
+  const tightlySpaced = read().map((r, sortOrder) => ({ ...r, sortOrder }))
+  const ordered = model.todosOnDay(commitMove(tightlySpaced, move), a.activeDate)
+  assert.deepEqual(ordered.map((r) => r.id), [b.id, a.id, c.id])
+  assert.ok(ordered.every((r) => Number.isSafeInteger(r.sortOrder)))
+})
+
+test('local edit locks are checked at assignment and again just before dispatch', async () => {
+  const { store, click, render } = fixture(1)
+  const [item] = store.read()
+  let v
+  const todos = new TodoCards(() => store, (_, version) => {
+    v = version
+    return message('picker')
+  })
+  const detail = () => click(render(todos.list()), '处理')
+  const open = await detail()
+  store.isEditing = (id) => id === item.id
+  await assert.rejects(click(open, '发给会话'), /正在电脑上编辑/)
+  store.isEditing = () => false
+  await click(await detail(), '发给会话')
+  assert.ok(todos.canDispatch(item, v))
+  store.isEditing = (id) => id === item.id
+  assert.throws(() => todos.check(item, v), /正在电脑上编辑/)
+  assert.equal(todos.canDispatch(item, v), false)
+})
+
+test('undo never adopts another completion during a slow flush, including timestamp ties', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 8, 1, 12) })
+  const { todos, store, click, render } = fixture(1)
+  const toggle = () => store.change('toggle', '', store.read()[0])
+  const original = store.change
+  let release
+  store.change = async (...args) => {
+    const saved = await original(...args)
+    store.change = original
+    await new Promise((resolve) => (release = resolve))
+    return saved
+  }
+  const pending = click(await click(render(todos.list()), '处理'), '标记完成')
+  await new Promise((resolve) => setImmediate(resolve))
+  await toggle()
+  await toggle()
+  release()
+  const stale = await pending
+  assert.ok(!buttons(stale).some((b) => b.text.content === '撤销'))
+  assert.ok(store.read()[0].completed)
+  await toggle()
+  const undo = await click(await click(render(todos.list()), '处理'), '标记完成')
+  await toggle()
+  await toggle()
+  await assert.rejects(click(undo, '撤销'), /已变更/)
+  assert.ok(store.read()[0].completed)
+})
 
 test('todo list separates item actions and retains page after edit, completion and cancel', async () => {
   const { todos, controls, read, render, click } = fixture(8)

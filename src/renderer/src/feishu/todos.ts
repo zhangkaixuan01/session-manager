@@ -5,17 +5,19 @@ import {
   addDailyTodo,
   getLocalDateKey,
   rolloverUnfinishedTodos,
-  toggleDailyTodo
+  toggleDailyTodo,
+  type MutateTodos
 } from '../components/todos/todoModel'
 
 export interface TodoPort {
   read(): TodoItem[]
+  isEditing(id: string): boolean
   change(
     action: 'add' | 'edit' | 'toggle',
     text: string,
     original?: TodoItem,
     expectedDay?: string
-  ): Promise<void>
+  ): Promise<TodoItem | undefined>
 }
 
 export function requireToday(day: string, today = getLocalDateKey()) {
@@ -40,7 +42,7 @@ export function useRemoteTodos(
   port: RefObject<TodoPort | null> | undefined,
   model: {
     itemsRef: RefObject<TodoItem[]>
-    setItems: React.Dispatch<React.SetStateAction<TodoItem[]>>
+    mutate: MutateTodos
     ready: boolean
     editingId: string | null
     flush: () => Promise<void>
@@ -51,6 +53,7 @@ export function useRemoteTodos(
     const read = () => rolloverUnfinishedTodos(model.itemsRef.current, getLocalDateKey()).items
     port.current = {
       read,
+      isEditing: (id) => model.editingId === id,
       async change(action, text, original, expectedDay) {
         if (
           original &&
@@ -58,26 +61,31 @@ export function useRemoteTodos(
         ) {
           throw Error('该待办正在编辑或已变化，请刷新清单。')
         }
-        const day = getLocalDateKey(),
-          now = Date.now()
+        const now = Date.now()
+        const day = getLocalDateKey(new Date(now))
         // Completed items do not roll over, so an exact row match alone
         // cannot authorize an old edit or undo after local midnight.
         if (original) requireToday(original.activeDate, day)
         if (expectedDay) requireToday(expectedDay, day)
         flushSync(() =>
-          model.setItems((prev) => {
-            const items = rolloverUnfinishedTodos(prev, day).items
+          model.mutate((items) => {
             if (action === 'add') return addDailyTodo(items, text, day, now)
             if (!original || !items.some((t) => sameTodo(t, original))) return items
             if (action === 'toggle') return toggleDailyTodo(items, original.id, day, now)
             return items.map((t) => (t.id === original.id ? { ...t, text } : t))
-          })
+          }, now)
         )
+        // Capture this immutable row before awaiting the shared writer. Its
+        // promise can also flush newer edits made on the computer.
+        const saved = original && model.itemsRef.current.find((it) => it.id === original.id)
+        if (original && (!saved || (action === 'toggle' && saved.completed === original.completed)))
+          throw Error('该待办已变化，请刷新清单。')
         try {
           await model.flush()
         } catch {
           throw Error('本地写入失败，请先检查电脑上的清单，避免重复添加。')
         }
+        return saved
       }
     }
     return () => {

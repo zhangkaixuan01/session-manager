@@ -176,6 +176,7 @@ function fixture() {
     agentKind: 'codex',
     boundProviderId: 'codex',
     boundSessionId: 'S3',
+    boundSourcePath: 'local-3',
     incarnation: 2,
     customTitle: '进行中',
     structured: true
@@ -398,6 +399,17 @@ test('fork rechecks the session project after discovery updates a pending confir
   session.projectDir = a
   press(fork(), '确认接续')
   assert.equal(state.launches[0].forkSessionId, 'S3')
+})
+
+test('a protocol id alone cannot authorize a fork before history discovery', () => {
+  const { state, launcher } = fixture()
+  const pane = state.panes.P
+  const fork = launcher.confirm({ cwd: a, provider: 'codex', title: '接续', fork: pane })
+  pane.boundSourcePath = null
+  assert.throws(() => press(fork, '确认接续'), /历史尚未就绪/)
+  pane.boundSourcePath = 'other-path'
+  assert.throws(() => press(fork, '确认接续'), /原会话状态已变化/)
+  assert.deepEqual(state.launches, [])
 })
 
 test('confirmation checks the fork and restore identities seen when the card was drawn', () => {

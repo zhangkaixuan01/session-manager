@@ -52,7 +52,7 @@ export function BindingDialog({
         ? {
             agentKind: session.providerId,
             launchKind: providerToLaunchKind(session.providerId),
-            customTitle: session.title
+            customTitle: session.editableTitle ?? session.title
           }
         : foreign
           ? { customTitle: null }

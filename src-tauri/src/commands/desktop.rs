@@ -57,6 +57,8 @@ pub(crate) fn app_info(app: tauri::AppHandle) -> Value {
         "version": app.package_info().version.to_string(),
         "os": std::env::consts::OS,
         "homeDir": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
+        "trial": cfg!(feature = "trial-keychain"),
+        "installKind": updater::detect_install_kind(),
         "installedProviders": installed,
         "installedVersions": versions,
         "windowsBuildNumber": windows_build_number(),

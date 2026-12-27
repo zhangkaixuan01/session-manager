@@ -1,20 +1,30 @@
 import { AgentSession } from '../../feishu/agentSession'
 import { agentOnly, registerTarget } from '../../feishu/terminal'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import type { SearchAddon } from '@xterm/addon-search'
 import type { TerminalPaneModel } from '@shared/types'
 import { api } from '../../api'
-import { appendVisibleOutputTail, detectNeedsInputPrompt } from '../agentStatus'
+import { appendVisibleOutputTail } from '../agentStatus'
+import { activeInputPrompt } from '../nativePrompt'
 import { registerPanePaster } from '../terminalRuntime'
 import type { LivePaneRef } from './paneTypes'
 import { TerminalActivity } from './terminalActivity'
 import { mountXterm } from './xtermView'
+import { registerSessionDetection } from './sessionDetection'
 import { registerTerminalSignals } from './terminalSignals'
 import { registerTerminalInput } from './terminalInput'
 
 const pendingPtyKills = new Map<string, ReturnType<typeof setTimeout>>()
+
+interface LocalDraft {
+  paneId: string
+  provider: TerminalPaneModel['launchKind']
+  cwd: string
+  sessionId?: string
+  text: string
+}
 
 export function useTerminalSession({
   pane,
@@ -53,6 +63,10 @@ export function useTerminalSession({
   handleCopySelection: () => Promise<boolean>
 }) {
   const [agent, setAgent] = useState<AgentSession>()
+  // Only carry drafts across process restarts in this mounted pane. Never
+  // include them in a layout snapshot, bot payload or a different session.
+  const held = useRef<LocalDraft | undefined>(undefined)
+  const [detachedDraft, setDetachedDraft] = useState<string>()
   const [starting, setStarting] = useState(true)
   // Mount xterm.js + spawn PTY once real slot dimensions are latched (re-runs only on pane.id / pane.incarnation)
   useEffect(() => {
@@ -69,7 +83,6 @@ export function useTerminalSession({
     setStarting(true)
     const activity = new TerminalActivity(latestRef)
 
-    let detecting = false
     let unregisterRemote: (() => void) | undefined
 
     let bootTimer: ReturnType<typeof setTimeout> | null = null
@@ -87,13 +100,23 @@ export function useTerminalSession({
     // TUI（Claude / Gemini 等）每次按键会重绘整块输入区，回显常达数 KB；无排队时直接写入，省掉一帧等待。
     // xterm 自身的 WriteBuffer 会按时间片解析大块数据，只有排队时才走动画帧合并。
     const DIRECT_WRITE_MAX_CHARS = 32_768
+    // A paste can race a large modal redraw queued behind other writes.
+    // The last xterm callback acknowledges all preceding chunks in order.
+    let outputRevision = 0
+    const writeFinalChunk = (text: string) => {
+      if (!remoteBoot) return term.write(text)
+      const revision = outputRevision
+      term.write(text, () => {
+        if (revision === outputRevision) activity.outputPending = false
+      })
+    }
     const flushPendingWrites = () => {
       writeFlushRaf = null
       if (activity.disposed || !pendingWriteBuf) return
       if (pendingWriteBuf.length <= MAX_FRAME_WRITE_CHARS) {
         const chunk = pendingWriteBuf
         pendingWriteBuf = ''
-        term.write(chunk)
+        writeFinalChunk(chunk)
       } else {
         const slice = pendingWriteBuf.slice(0, MAX_FRAME_WRITE_CHARS)
         pendingWriteBuf = pendingWriteBuf.slice(MAX_FRAME_WRITE_CHARS)
@@ -110,10 +133,20 @@ export function useTerminalSession({
     const unregisterPaster = registerPanePaster(pane.id, (text) => term.paste(text))
 
     const events = { term, pane, latestRef, activity }
-    if (remoteBoot && pane.structured) {
-      activity.agent = new AgentSession(events)
+    const draft = held.current
+    if (remoteBoot && pane.preferStructured) {
+      const restore =
+        draft &&
+        draft.paneId === pane.id &&
+        draft.provider === pane.launchKind &&
+        draft.cwd === pane.cwd &&
+        draft.sessionId &&
+        draft.sessionId === pane.boundSessionId
+      activity.agent = new AgentSession(events, restore ? draft.text : '')
+      if (restore) held.current = undefined
       term.write('\x1b[?25l')
     }
+    setDetachedDraft(held.current?.text)
     setAgent(activity.agent)
     const signals = registerTerminalSignals(events, gitRefreshRef)
     const input = registerTerminalInput(events, {
@@ -140,7 +173,7 @@ export function useTerminalSession({
           {
             paneId: pane.id,
             structured: !!activity.agent,
-            agentOnly: agentOnly(currentPane),
+            agentOnly: remoteBoot && agentOnly(currentPane),
             cwd: currentPane.cwd || null,
             launchKind: currentPane.launchKind,
             resumeSessionId: currentPane.boundSessionId,
@@ -153,29 +186,48 @@ export function useTerminalSession({
             if (activity.disposed || activity.phase === 'exited') return
             if (ev.type === 'agent') {
               activity.agent?.receive(ev.event)
+            } else if (ev.type === 'inputError') {
+              // Keep the process and its output for inspection, but never
+              // submit, retry, or infer completion from a disconnected writer.
+              activity.phase = 'failed'
+              activity.clearTurnTimers()
+              activity.fallbackTurnArmed = false
+              unregisterRemote?.()
+              latestRef.current.onToast('error', ev.message)
+              const live = latestRef.current.pane
+              if ((live.settledDoneTurnSeq ?? 0) < activity.turnSeq) {
+                latestRef.current.onStatusChange(pane.id, 'idle', null, false, 'error', activity.turnSeq)
+              }
+              term.writeln('\r\n\x1b[31m' + ev.message + '\x1b[0m')
             } else if (ev.type === 'output') {
               activity.lastActivityAt = Date.now()
               const chunkStr = ev.text
               if (!chunkStr) return
+              if (remoteBoot) {
+                outputRevision++
+                activity.outputPending = true
+              }
               // 快慢分流：按键回显 / TUI 局部重绘（无排队且 ≤32K）0ms 直写；海量日志流按动画帧合并节流防主线程卡顿
               if (
                 writeFlushRaf === null &&
                 pendingWriteBuf.length === 0 &&
                 chunkStr.length <= DIRECT_WRITE_MAX_CHARS
               ) {
-                term.write(chunkStr)
+                writeFinalChunk(chunkStr)
               } else {
                 pendingWriteBuf += chunkStr
                 if (writeFlushRaf === null) {
                   writeFlushRaf = scheduleFlush(flushPendingWrites)
                 }
               }
+              if (activity.phase === 'failed') return
               activity.recentOutputTail = appendVisibleOutputTail(
                 activity.recentOutputTail,
                 chunkStr
               )
 
               const currPane = latestRef.current.pane
+              const outputTurn = activity.turnSeq
               // 交互式权限询问雷达：仅在当前轮次仍在进行（或刚结束 2s 内）且尚未触发过待确认时检测，避免空闲重绘反复运行
               if (activity.promptCheckTimer) clearTimeout(activity.promptCheckTimer)
               const withinTurnWindow =
@@ -190,11 +242,17 @@ export function useTerminalSession({
                 withinTurnWindow
               ) {
                 activity.promptCheckTimer = setTimeout(() => {
+                  activity.promptCheckTimer = null
                   if (
                     !activity.disposed &&
+                    activity.phase === 'running' &&
+                    activity.turnSeq === outputTurn &&
+                    !activity.programStatusOwned &&
                     !activity.atShellPrompt &&
-                    detectNeedsInputPrompt(activity.recentOutputTail)
+                    activeInputPrompt(term, activity.recentOutputTail)
                   ) {
+                    // Menu redraws after arrow keys are not a resumed task.
+                    activity.fallbackTurnArmed = false
                     latestRef.current.onStatusChange(
                       pane.id,
                       latestRef.current.pane.status,
@@ -227,13 +285,16 @@ export function useTerminalSession({
                 }
                 if (activity.outputIdleTimer) clearTimeout(activity.outputIdleTimer)
                 activity.outputIdleTimer = setTimeout(() => {
+                  activity.outputIdleTimer = null
                   if (
                     !activity.disposed &&
+                    activity.phase === 'running' &&
+                    activity.turnSeq === outputTurn &&
                     !activity.oscOwnedStatus &&
                     !activity.programStatusOwned
                   ) {
                     activity.fallbackTurnArmed = false
-                    const needsInput = detectNeedsInputPrompt(activity.recentOutputTail)
+                    const needsInput = activeInputPrompt(term, activity.recentOutputTail)
                     if (!needsInput && activity.turnSeq > 0 && activity.doneSettledAt === 0) {
                       activity.doneSettledAt = Date.now()
                     }
@@ -242,7 +303,7 @@ export function useTerminalSession({
                       'idle',
                       null,
                       needsInput,
-                      undefined,
+                      needsInput ? undefined : 'quiet',
                       activity.turnSeq
                     )
                   }
@@ -250,6 +311,7 @@ export function useTerminalSession({
               }
             } else if (ev.type === 'exit') {
               activity.releaseProgramStatus()
+              activity.clearTurnTimers()
               activity.fallbackTurnArmed = false
               if (writeFlushRaf !== null) {
                 cancelFlush(writeFlushRaf)
@@ -281,6 +343,7 @@ export function useTerminalSession({
             unregisterRemote = registerTarget(events, res.remoteGeneration, res.remotePrompts)
           }
           latestRef.current.onSpawnMeta(pane.id, {
+            structured: !!activity.agent,
             cwd: res.effectiveCwd,
             shellLabel: res.shellLabel,
             cwdFallback: res.cwdFallback
@@ -331,45 +394,19 @@ export function useTerminalSession({
       raf = requestAnimationFrame(bootPty)
     }
 
-    // Auto-detect newly started sessions in unbound panes.
-    const detectTimer = setInterval(() => {
-      if (activity.disposed || activity.phase !== 'running' || detecting) return
-      if (typeof document !== 'undefined' && document.hidden && !unregisterRemote) return
-      const curr = latestRef.current.pane
-      if (curr.status === 'exited' || curr.boundSessionId || curr.detectionPaused) return
-      // Codex and Gemini use cwd/time matching. Before the first turn, the
-      // only transcript may belong to another CLI. Claude can match by PID,
-      // protocol sessions provide an exact ID and forks already have history.
-      if (
-        (curr.launchKind === 'codex' || curr.launchKind === 'gemini') &&
-        !activity.agent &&
-        !curr.forkSessionId &&
-        activity.turnSeq === 0
-      ) return
-      if (Date.now() - activity.lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000)
-        return
-
-      detecting = true
-      const epoch = activity.bindingEpoch
-      void api
-        .ptyDetectSession(pane.id, latestRef.current.allClaimedSessionIds)
-        .then((found) => {
-          if (!activity.disposed && epoch === activity.bindingEpoch && found) {
-            const live = latestRef.current.pane
-            if (live.agentKind !== 'shell' && live.agentKind !== found.providerId) return
-            latestRef.current.onSessionAutoDetected(pane.id, {
-              ...found,
-              incarnation: pane.incarnation
-            })
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          detecting = false
-        })
-    }, 3000)
+    const stopDetection = registerSessionDetection(events, () => !!unregisterRemote)
 
     return () => {
+      const text = activity.agent?.snapshot().draft
+      if (text) {
+        held.current = {
+          paneId: pane.id,
+          provider: pane.launchKind,
+          cwd: pane.cwd,
+          sessionId: activity.agent?.sessionId ?? pane.boundSessionId ?? undefined,
+          text
+        }
+      }
       activity.dispose()
       if (bootTimer) clearTimeout(bootTimer)
       if (raf) cancelAnimationFrame(raf)
@@ -380,7 +417,7 @@ export function useTerminalSession({
         clearTimeout(resizeThrottleRef.current.timer)
         resizeThrottleRef.current.timer = null
       }
-      clearInterval(detectTimer)
+      stopDetection()
       view.detach()
       unregisterRemote?.()
       unregisterPaster()
@@ -401,5 +438,13 @@ export function useTerminalSession({
     // Note: useDarkSurface is synced dynamically in the separate effect below so theme changes never restart PTY!
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canBoot, pane.id, pane.incarnation])
-  return {starting, agent}
+  return {
+    starting,
+    agent,
+    detachedDraft,
+    discardDetached: () => {
+      held.current = undefined
+      setDetachedDraft(undefined)
+    }
+  }
 }

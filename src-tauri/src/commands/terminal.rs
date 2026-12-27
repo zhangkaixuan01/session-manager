@@ -45,11 +45,10 @@ pub(crate) fn pty_write(
 #[tauri::command]
 pub(crate) async fn resolve_git_branch(cwd: String) -> Result<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let trimmed = cwd.trim();
-        if trimmed.is_empty() {
+        if cwd.trim().is_empty() {
             return Ok(None);
         }
-        Ok(storage::resolve_git_branch(Path::new(trimmed)))
+        Ok(storage::resolve_git_branch(Path::new(&cwd)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -117,9 +116,26 @@ pub(crate) async fn pty_inspect(
 }
 
 #[tauri::command]
-pub(crate) async fn pty_has_any_busy(pty_state: State<'_, SharedPty>) -> Result<bool> {
+pub(crate) fn pty_cancel_exit(pty_state: State<'_, SharedPty>) -> Result<u64> {
+    pty_state.cancel_exit()
+}
+
+#[tauri::command]
+pub(crate) async fn pty_begin_exit(
+    pty_state: State<'_, SharedPty>,
+    revision: u64,
+    confirmed: bool,
+) -> Result<bool> {
     let manager = pty_state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.has_any_busy())
+    tauri::async_runtime::spawn_blocking(move || manager.begin_exit(revision, confirmed))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn pty_exit_status(pty_state: State<'_, SharedPty>) -> Result<pty::ExitStatus> {
+    let manager = pty_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.exit_status())
         .await
         .map_err(|e| e.to_string())?
 }
@@ -141,11 +157,11 @@ pub(crate) async fn pty_detect_session(
 }
 
 #[tauri::command]
-pub(crate) fn agent_local(
+pub(crate) async fn agent_local(
     pty_state: State<'_, SharedPty>,
     pane_id: String,
     generation: String,
     action: crate::pty::agent::Local,
 ) -> Result<()> {
-    pty_state.local(&pane_id, &generation, action)
+    pty_state.local(&pane_id, &generation, action).await
 }

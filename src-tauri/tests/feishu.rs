@@ -39,16 +39,33 @@ fn remote_pane_rejects_shell_and_missing_project() {
 fn remote_cli_exits_without_dropping_to_interactive_shell() {
     use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, time::Duration};
     use tauri::ipc::InvokeResponseBody;
-    // In this isolated test executable, replace the login shell with a fixture
-    // that checks its command line. No installed AI client is started.
+    // Only the isolated test process sees this PATH and shell. Refuse to run
+    // the startup script unless it names the fixture and exits with its code.
     let temp = tempfile::tempdir().unwrap();
-    let shell = temp.path().join("zsh");
+    let bin = temp.path().join("fake CLI's bin");
+    fs::create_dir(&bin).unwrap();
+    let shell = bin.join("zsh");
+    let cli = bin.join("claude");
     fs::write(
-        &shell,
-        "#!/bin/sh\n[ \"$4\" = 'claude --settings \"$SM_CLAUDE_SESSION_SETTINGS\"; exit $?' ] && [ -s \"$SM_CLAUDE_SESSION_SETTINGS\" ] || exit 71\nexit 0\n",
+        &cli,
+        r#"#!/bin/sh
+[ "$1" = "--settings" ] && [ "$2" = "$SM_CLAUDE_SESSION_SETTINGS" ] && [ -s "$2" ] || exit 72
+exit 37
+"#,
     )
     .unwrap();
+    fs::write(
+        &shell,
+        r#"#!/bin/sh
+[ "$SM_CLI_EXECUTABLE" = "${0%/*}/claude" ] || exit 70
+[ "$4" = 'PATH="$SM_CLI_PATH:$PATH" "$SM_CLI_EXECUTABLE" --settings "$SM_CLAUDE_SESSION_SETTINGS"; exit $?' ] || exit 71
+exec /bin/sh -c "$4"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+    std::env::set_var("PATH", &bin);
     std::env::set_var("SHELL", shell);
     let manager = PtyManager::default();
     let generation = manager.reserve("remote").unwrap();
@@ -73,6 +90,6 @@ fn remote_cli_exits_without_dropping_to_interactive_shell() {
         )
         .unwrap();
     assert_eq!(pane.remote_generation, Some(generation.to_string()));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Some(0));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Some(37));
     assert!(!manager.inspect("remote").unwrap().alive);
 }

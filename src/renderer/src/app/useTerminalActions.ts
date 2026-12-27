@@ -84,6 +84,8 @@ export function useTerminalActions({
         providerId: ProviderId
         sessionId: string
         sourcePath: string
+        contentRevision?: string
+        editableTitle?: string | null
         title: string | null
         projectDir: string | null
       },
@@ -114,7 +116,8 @@ export function useTerminalActions({
           targetProvider,
           sessionId: source.sessionId,
           sourcePath: source.sourcePath,
-          title: source.title ?? undefined
+          contentRevision: source.contentRevision,
+          title: source.editableTitle ?? source.title ?? undefined
         })
         if (!res.ok || !res.newSessionId || !res.targetProvider) {
           push('error', res.error ?? '转换失败')
@@ -290,7 +293,7 @@ export function useTerminalActions({
       detected: {
         providerId: ProviderId
         sessionId: string
-        sourcePath: string
+        sourcePath: string | null
         title: string | null
         incarnation: number
       }
@@ -308,13 +311,15 @@ export function useTerminalActions({
         },
         detected.incarnation
       )
-      void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
+      if (detected.sourcePath)
+        void queryClient.invalidateQueries({ queryKey: ['sessions', detected.providerId] })
     },
     [updatePaneMeta, queryClient]
   )
   const handleSpawnMeta = useCallback(
-    (paneId: string, meta: { cwd: string; shellLabel: string; cwdFallback: boolean }) => {
+    (paneId: string, meta: { cwd: string; shellLabel: string; cwdFallback: boolean; structured: boolean }) => {
       updatePaneMeta(paneId, {
+        structured: meta.structured,
         cwd: meta.cwd,
         shellLabel: meta.shellLabel
       })

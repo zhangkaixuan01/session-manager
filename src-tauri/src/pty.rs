@@ -1,6 +1,9 @@
 pub(crate) mod agent;
 pub(crate) mod claude_hook;
 mod clipboard;
+mod exit;
+pub(crate) use exit::ExitStatus;
+mod input;
 mod inspect;
 mod launch;
 mod stream;
@@ -9,6 +12,7 @@ pub use clipboard::{cleanup_old_pastes, paste_temp_dir, save_rgba_png};
 
 use crate::model::{Provider, Result};
 use chrono::Utc;
+use input::{Input, Receipt, INPUT_ERROR};
 use inspect::{collect_descendants, is_ignored_helper_process};
 use launch::{build_agent_command, build_platform_command, resolve_cwd};
 use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
@@ -68,6 +72,7 @@ pub struct PtySpawnResult {
 pub enum PtyEvent {
     Agent { event: serde_json::Value },
     Output { text: String },
+    InputError { message: String },
     Exit { code: Option<u32> },
 }
 
@@ -98,7 +103,7 @@ struct TerminalIo {
     /// Non-blocking handoff to this pane's dedicated writer thread. Writing directly while
     /// holding `entries` would freeze every pane (and the IPC thread) whenever a busy CLI
     /// stops draining stdin and the ConPTY / tty input buffer fills up.
-    input_tx: mpsc::SyncSender<Vec<u8>>,
+    input_tx: mpsc::SyncSender<Input>,
 }
 struct PtyEntry {
     io: Endpoint,
@@ -112,6 +117,7 @@ struct PtyEntry {
 
 #[derive(Default)]
 pub struct PtyManager {
+    exit_gate: Mutex<exit::ExitGate>,
     pending: Mutex<HashMap<String, Uuid>>,
     entries: Arc<Mutex<HashMap<String, PtyEntry>>>,
 }
@@ -135,6 +141,7 @@ impl PtyManager {
         {
             return Err("终端已启动或正在启动".into());
         }
+        self.note_input()?;
         let generation = Uuid::new_v4();
         pending.insert(pane_id.to_owned(), generation);
         Ok(generation)
@@ -232,7 +239,7 @@ impl PtyManager {
             command
         });
         let (mut cmd, shell_label, deferred_stdin) =
-            build_platform_command(&cwd_path, agent_cmd.as_deref(), args.agent_only);
+            build_platform_command(&cwd_path, agent_cmd.as_deref(), args.agent_only)?;
         if let Some(hook) = &hook {
             cmd.env("SM_CLAUDE_SESSION_SETTINGS", hook.path());
         }
@@ -264,18 +271,26 @@ impl PtyManager {
         let killer = child.clone_killer();
 
         if let Some(initial_line) = deferred_stdin {
-            let _ = writer.write_all(initial_line.as_bytes());
-            let _ = writer.flush();
+            if writer
+                .write_all(initial_line.as_bytes())
+                .and_then(|_| writer.flush())
+                .is_err()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(INPUT_ERROR.into());
+            }
         }
 
         // Dedicated per-pane writer: preserves input order, and blocking writes only ever
         // stall this thread. Dropping the entry drops the sender, which ends the thread.
-        let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(512);
+        let (input_tx, input_rx) = mpsc::sync_channel(512);
+        let input_channel = on_event.clone();
         thread::spawn(move || {
-            while let Ok(chunk) = input_rx.recv() {
-                if writer.write_all(&chunk).is_err() || writer.flush().is_err() {
-                    break;
-                }
+            if input::write_loop(writer, input_rx).is_err() {
+                let _ = input_channel.send(PtyEvent::InputError {
+                    message: INPUT_ERROR.into(),
+                });
             }
         });
 
@@ -394,126 +409,6 @@ impl PtyManager {
         })
     }
 
-    pub(crate) fn remote_input(
-        &self,
-        pane_id: &str,
-        generation: &str,
-        projects: &[String],
-        text: Option<&str>,
-        turn: Option<claude_hook::Turn>,
-    ) -> Result<()> {
-        let data = match text {
-            Some(t) if valid_remote_text(t) => {
-                format!("\x1b[200~{t}\x1b[201~")
-            }
-            Some(_) => return Err("只支持普通任务文本".into()),
-            None => "\r".into(),
-        };
-        self.with_remote(pane_id, generation, projects, |entry| {
-            let Endpoint::Terminal(entry) = &entry.io else {
-                return Err("禁止向协议会话写入按键".into());
-            };
-            if let Some(hook) = &entry.hook {
-                hook.arm(turn);
-            }
-            entry.input_tx.try_send(data.into_bytes()).map_err(|_| {
-                if let Some(hook) = &entry.hook {
-                    hook.arm(None);
-                }
-                "终端繁忙或已断开".into()
-            })
-        })
-        // Only a synchronous refusal before queue insertion is safe to retry.
-        // A lost IPC response or failed PTY write has an unknown outcome.
-        .map_err(|err| format!("[not-enqueued] {err}"))
-    }
-
-    pub(crate) fn remote_control(
-        &self,
-        pane_id: &str,
-        generation: &str,
-        projects: &[String],
-        link: &str,
-        action: claude_hook::Control,
-    ) -> Result<()> {
-        use claude_hook::Control;
-        self.with_remote(pane_id, generation, projects, |entry| {
-            let entry = match &entry.io {
-                Endpoint::Agent(a) => return a.control(Some(link), action),
-                Endpoint::Terminal(io) => io,
-            };
-            match action {
-                Control::Escape { .. } => {
-                    entry
-                        .input_tx
-                        .try_send(vec![0x1b])
-                        .map_err(|_| "终端繁忙或已断开")?;
-                    if let Some(hook) = &entry.hook {
-                        hook.arm(None)
-                    }
-                    Ok(())
-                }
-                Control::Finish { turn } => {
-                    if let Some(hook) = &entry.hook {
-                        hook.finish(link, &turn)
-                    }
-                    Ok(())
-                }
-                Control::Answer { turn, id, decision } => entry
-                    .hook
-                    .as_ref()
-                    .ok_or("本机没有可回答的请求")?
-                    .answer(link, &turn, &id, decision),
-            }
-        })
-    }
-
-    fn with_remote(
-        &self,
-        pane_id: &str,
-        generation: &str,
-        projects: &[String],
-        run: impl FnOnce(&PtyEntry) -> Result<()>,
-    ) -> Result<()> {
-        let entries = self.entries.lock().map_err(|_| "终端状态锁异常")?;
-        let entry = entries
-            .get(pane_id)
-            .filter(|p| {
-                p.generation.to_string() == generation
-                    && p.remote_dir
-                        .as_ref()
-                        .is_some_and(|dir| projects.contains(dir) && dir == &p.cwd)
-            })
-            .ok_or("目标窗格已变化")?;
-        run(entry)
-    }
-
-    pub fn write(&self, pane_id: &str, data: &str) -> Result<()> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
-        let Some(entry) = map.get(pane_id) else {
-            return Err("终端会话不存在或已关闭".into());
-        };
-        let Endpoint::Terminal(entry) = &entry.io else {
-            return Err("请使用会话输入框".into());
-        };
-        // Invalidate open decisions before a local submit/cancel can race a callback.
-        if data.contains(['\r', '\n', '\x03']) || data == "\x1b" {
-            if let Some(hook) = &entry.hook {
-                hook.arm(None)
-            }
-        }
-        entry
-            .input_tx
-            .try_send(data.as_bytes().to_vec())
-            .map_err(|e| match e {
-                mpsc::TrySendError::Full(_) => "终端繁忙，未发送输入，请重试".into(),
-                mpsc::TrySendError::Disconnected(_) => "终端输入通道已关闭".into(),
-            })
-    }
-
     pub fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
         let map = self.entries.lock().map_err(|_| "终端状态锁异常")?;
         if let Some(entry) = map.get(pane_id) {
@@ -549,13 +444,12 @@ impl PtyManager {
     }
 
     pub fn sync_cwd(&self, pane_id: &str, cwd: String) {
-        let trimmed = cwd.trim();
-        if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
+        if cwd.trim().is_empty() || !Path::new(&cwd).is_dir() {
             return;
         }
         if let Ok(mut map) = self.entries.lock() {
             if let Some(entry) = map.get_mut(pane_id) {
-                entry.cwd = trimmed.to_owned();
+                update_cwd(&mut entry.cwd, cwd);
             }
         }
     }
@@ -583,7 +477,8 @@ impl PtyManager {
         }
         if let Ok(mut map) = self.entries.lock() {
             if let Some(entry) = map.get_mut(pane_id).filter(|e| e.generation == generation) {
-                entry.cwd = cwd.clone();
+                update_cwd(&mut entry.cwd, cwd);
+                return Some(entry.cwd.clone());
             }
         }
         Some(cwd)
@@ -603,6 +498,14 @@ impl PtyManager {
     }
 }
 
+fn update_cwd(current: &mut String, reported: String) {
+    // Preserve the launch spelling when OS polling only adds a trailing separator.
+    // Remote input still requires the exact authorized directory string.
+    if Path::new(current) != Path::new(&reported) {
+        *current = reported;
+    }
+}
+
 fn terminate_entry(entry: &mut PtyEntry) {
     if let Some(root_pid) = entry.pid {
         let system = sysinfo::System::new_with_specifics(
@@ -617,4 +520,15 @@ fn terminate_entry(entry: &mut PtyEntry) {
         }
     }
     let _ = entry.killer.kill();
+}
+
+#[test]
+fn cwd_poll_preserves_equivalent_spelling_only() {
+    let mut cwd = String::from("project");
+    update_cwd(&mut cwd, format!("project{}", std::path::MAIN_SEPARATOR));
+    assert_eq!(cwd, "project");
+    update_cwd(&mut cwd, "project/sub".into());
+    assert_eq!(cwd, "project/sub");
+    update_cwd(&mut cwd, "project/sub/..".into());
+    assert_eq!(cwd, "project/sub/..");
 }

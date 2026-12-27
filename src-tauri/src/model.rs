@@ -24,6 +24,10 @@ pub struct Session {
     pub provider_id: Provider,
     pub session_id: String,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_title: Option<String>,
+    #[serde(default)]
+    pub content_revision: String,
     pub title_source: String,
     pub summary: Option<String>,
     pub project_dir: Option<String>,
@@ -53,6 +57,8 @@ pub struct Preview {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileArgs {
+    pub session_id: String,
+    pub content_revision: Option<String>,
     pub provider_id: Provider,
     pub source_path: String,
 }
@@ -72,6 +78,8 @@ pub struct ConvertArgs {
     pub target_provider: Option<Provider>,
     pub source_path: String,
     pub session_id: String,
+    /// History selections pin a snapshot. A live terminal converts the current log.
+    pub content_revision: Option<String>,
     pub title: Option<String>,
 }
 

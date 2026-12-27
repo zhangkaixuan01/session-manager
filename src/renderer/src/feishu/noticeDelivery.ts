@@ -29,19 +29,39 @@ class Delivery {
 }
 
 export interface TurnDelivery {
-  inputSent(delivered: boolean): void
+  inputSent(delivered: boolean, blockSeq?: number): void
   close(delivered?: boolean): void
 }
 
-// One entry per active Feishu turn. An input request and the eventual result
-// have independent delivery outcomes, even when they share a terminal.
+// A turn may require several independent approvals. Neither the first
+// approval's receipt nor a late callback can silence a subsequent alert.
+class ApprovalDelivery {
+  private seq = 1
+  private delivery = new Delivery()
+  current(seq = 1) {
+    if (seq < this.seq) return
+    if (seq > this.seq) {
+      this.delivery.settle(false)
+      this.seq = seq
+      this.delivery = new Delivery()
+    }
+    return this.delivery
+  }
+  close() {
+    this.delivery.settle(false)
+  }
+  releaseWaiter() {
+    this.delivery.releaseWaiter()
+  }
+}
+
 export class NoticeDelivery {
   private turns = new Map<
     string,
     {
       incarnation: number
       seq: number
-      input: Delivery
+      input: ApprovalDelivery
       result: Delivery
     }
   >()
@@ -49,17 +69,17 @@ export class NoticeDelivery {
     const turn = {
       incarnation: pane.incarnation,
       seq,
-      input: new Delivery(),
+      input: new ApprovalDelivery(),
       result: new Delivery()
     }
     const previous = this.turns.get(pane.id)
-    previous?.input.settle(false)
+    previous?.input.close()
     previous?.result.settle(false)
     this.turns.set(pane.id, turn)
     return {
-      inputSent: (delivered) => turn.input.settle(delivered),
+      inputSent: (delivered, blockSeq) => turn.input.current(blockSeq)?.settle(delivered),
       close: (delivered = false) => {
-        turn.input.settle(false)
+        turn.input.close()
         turn.result.settle(delivered)
         if (this.turns.get(pane.id) === turn) this.turns.delete(pane.id)
       }
@@ -68,7 +88,9 @@ export class NoticeDelivery {
   wait(notice: PendingNotice) {
     const turn = this.turns.get(notice.paneId)
     if (!turn || turn.incarnation !== notice.incarnation || turn.seq !== notice.seq) return
-    return (notice.kind === 'needs-input' ? turn.input : turn.result).wait()
+    return notice.kind === 'needs-input'
+      ? turn.input.current(notice.blockSeq)?.wait()
+      : turn.result.wait()
   }
   // A temporary disconnect should release current alerts but must not change
   // the route of tasks that will finish after the connection recovers.

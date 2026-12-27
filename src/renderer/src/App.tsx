@@ -1,10 +1,9 @@
 import { useFeishu } from './feishu/useFeishu'
 import { FeishuDialog } from './feishu/FeishuDialog'
 import { ProviderLogo } from './components/ProviderLogo'
-import { sessionKey, isMacPlatform } from './utils'
+import { historyKey, sessionKey, isMacPlatform } from './utils'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { SessionMeta } from '@shared/types'
 import { api } from './api'
 import { applyTheme, loadTheme, saveTheme, type Theme } from './theme'
@@ -107,6 +106,7 @@ export default function App() {
     handleRefreshSessions,
     handleVisibleListChange,
     navigatePreview,
+    previewOutside,
     isFetchingAny
   } = useSessionList({ previewing, setPreviewing, push, queryClient, appInfoQuery, workspace })
 
@@ -133,11 +133,10 @@ export default function App() {
   const {
     exitPrompt,
     setExitPrompt,
-    allowForceExitRef,
+    closeWorkspace,
     desktopNotifyEnabled,
     handleToggleDesktopNotify,
-    flushBeforeExit,
-    handleSetForceExitForUpdate
+    prepare
   } = useWindowLifecycle({
     remoteDelivery: feishu.remoteDelivery,
     flushDocRef,
@@ -261,7 +260,7 @@ export default function App() {
         contentMatches={contentMatches}
         searchNote={searchNote}
         searchingContents={searchingContents}
-        previewingId={previewing ? sessionKey(previewing) : null}
+        previewingId={previewing ? historyKey(previewing) : null}
         boundSessionIds={workspace.boundSessionIds}
         boundSessionStates={workspace.boundSessionStates}
         isMac={isMac}
@@ -301,11 +300,13 @@ export default function App() {
       {showPreview && previewing !== null && (
         <Suspense fallback={null}>
           <PreviewDrawer
+            key={historyKey(previewing)}
             session={previewing}
+            outside={previewOutside}
             isConverting={isConverting}
             onRefresh={handleRefreshSessions}
             refreshing={appInfoQuery.isFetching}
-            matchedKeyword={contentMatches?.[sessionKey(previewing)] ? keyword.trim() : undefined}
+            matchedKeyword={contentMatches?.[historyKey(previewing)] ? keyword.trim() : undefined}
             availability={providerAvailability}
             isOpenInTerminal={workspace.boundSessionIds.has(sessionKey(previewing))}
             modalOpen={
@@ -358,6 +359,10 @@ export default function App() {
             }
             attentionDoneCount={
               workspace.attentionQueues.doneIds.filter((id) => id !== workspace.activePaneId).length
+            }
+            attentionUnverifiedCount={
+              workspace.attentionQueues.unverifiedIds.filter((id) => id !== workspace.activePaneId)
+                .length
             }
             onPickDirectory={handleSwitchDefaultDir}
             onSelectRecentDir={workspace.rememberDir}
@@ -427,7 +432,7 @@ export default function App() {
           onClose={() => setQuickOpen(false)}
           onFocusPane={handleJumpToOpenPane}
           onLaunchTerminal={handleCreateTerminalFromDrawer}
-          onPickDirectory={handlePickDirAndLaunch}
+          onPickDirectory={handleSwitchDefaultDir}
           onEqualize={workspace.equalizeAllPanes}
           onReopenClosedPane={handleReopenClosedPane}
           onGroupByProject={workspace.groupPanesByProject}
@@ -463,6 +468,7 @@ export default function App() {
           <DeleteConfirmDialog
             session={deleting}
             checkPaths={deleteCheck?.paths}
+            checkReason={deleteCheck?.reason}
             busy={deleteMutation.isPending}
             onClose={() => setDeleting(null)}
             onConfirm={() => deleteMutation.mutate({ session: deleting })}
@@ -471,33 +477,16 @@ export default function App() {
 
         {exitPrompt && (
           <ConfirmDialog
-            title={exitPrompt === 'busy' ? '确认退出工作区' : '工作区尚未保存，已取消退出'}
-            confirmText={exitPrompt === 'busy' ? '终止并退出' : '放弃未保存内容并退出'}
+            title={!exitPrompt.error ? '确认退出工作区' : '工作区尚未保存，已取消退出'}
+            confirmText={!exitPrompt.error ? '终止并退出' : '放弃未保存内容并退出'}
             danger
             onClose={() => setExitPrompt(null)}
-            onConfirm={async () => {
-              setExitPrompt(null)
-              if (exitPrompt === 'busy') {
-                try {
-                  await flushBeforeExit()
-                } catch (err) {
-                  setExitPrompt({ error: String(err) })
-                  return
-                }
-              }
-              allowForceExitRef.current = true
-              void api
-                .ptyKillAll()
-                .catch(() => {})
-                .finally(() => {
-                  void getCurrentWindow().close()
-                })
-            }}
+            onConfirm={() => void closeWorkspace(exitPrompt)}
           >
-            <p className="text-sm leading-relaxed text-[var(--sm-fg)]">
-              {exitPrompt === 'busy'
-                ? '仍有终端任务运行或无法确认运行状态。退出将中断当前任务。'
-                : `${exitPrompt.error}。请取消并重试保存或另存副本。强制退出会结束终端任务，未保存的改动可能丢失。`}
+            <p className="break-words text-sm leading-relaxed text-[var(--sm-fg)]">
+              {exitPrompt.error
+                ? `${exitPrompt.error}。请取消并重试保存或另存副本。强制退出会结束终端任务，未保存的改动可能丢失。`
+                : `${exitPrompt.ticket.changed ? '确认期间终端有新活动，请重新核对。' : ''}${exitPrompt.ticket.reason}退出将结束所有终端进程。`}
             </p>
           </ConfirmDialog>
         )}
@@ -507,7 +496,7 @@ export default function App() {
             result={updateResult}
             onClose={() => setUpdateResult(null)}
             onSkipVersion={handleSkipUpdateVersion}
-            onSetForceExit={handleSetForceExitForUpdate}
+            prepareExit={prepare}
             onOpenReleasePage={(url) => {
               void api.openExternal(url).catch((error) => push('error', String(error)))
             }}

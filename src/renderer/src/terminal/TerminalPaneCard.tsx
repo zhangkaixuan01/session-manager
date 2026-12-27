@@ -130,7 +130,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     return true
   }, [])
 
-  const {starting, agent} = useTerminalSession({
+  const { starting, agent, detachedDraft, discardDetached } = useTerminalSession({
     pane,
     fontSize,
     useDarkSurface,
@@ -180,6 +180,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
 
   const accentBar =
     pane.agentKind === 'shell' ? 'bg-[var(--sm-fg)]/60' : providerDotClass(pane.agentKind)
+  const pendingDraft = pane.status === 'exited' ? agent?.snapshot().draft : undefined
 
   return (
     <div
@@ -344,7 +345,42 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
           </div>
         )}
       </div>
-      {agent && pane.status !== 'exited' && <AgentComposer key={pane.incarnation} agent={agent} />}
+      {(pendingDraft || detachedDraft) && (
+        <div className="shrink-0 border-t border-[var(--sm-border)] px-3 py-2 text-xs">
+          <div className="mb-1 flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate">
+              {pendingDraft ? '未发送的本机草稿' : '上次会话的草稿未自动带入'}
+            </span>
+            <button
+              type="button"
+              className="shrink-0 underline"
+              onClick={() =>
+                void api.copyText(pendingDraft || detachedDraft || '').then(
+                  () => onToast('success', '已复制草稿'),
+                  () => onToast('error', '复制失败，请手动选择并复制')
+                )
+              }
+            >
+              复制草稿
+            </button>
+            {!pendingDraft && (
+              <button type="button" className="shrink-0 underline" onClick={discardDetached}>
+                丢弃
+              </button>
+            )}
+          </div>
+          <textarea
+            rows={2}
+            readOnly
+            aria-label="待恢复的本机草稿"
+            value={pendingDraft || detachedDraft}
+            className="w-full resize-none rounded border border-[var(--sm-border)] bg-transparent p-1"
+          />
+        </div>
+      )}
+      {agent && pane.status !== 'exited' && (
+        <AgentComposer key={pane.incarnation} agent={agent} latestRef={latestRef} />
+      )}
     </div>
   )
 })

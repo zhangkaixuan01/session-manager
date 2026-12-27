@@ -14,6 +14,47 @@ pub(super) fn is_ignored_helper_process(name_lower: &str) -> bool {
     )
 }
 
+// A node/bun process or a word in its arguments isn't evidence that this
+// terminal owns a recent transcript in the same directory. Look only at the
+// executable and, for JS runtimes, the CLI entry point.
+fn cli_process(name: &str, argv: &[std::ffi::OsString]) -> Option<Provider> {
+    let executable = |raw: &str| {
+        let lower = raw.to_ascii_lowercase();
+        let file = lower.rsplit(['/', '\\']).next()?.trim_end_matches(".exe");
+        match file {
+            "codex" | "codex-cli" => Some(Provider::Codex),
+            "gemini" | "gemini-cli" => Some(Provider::Gemini),
+            _ if file.starts_with("codex-aarch64-") || file.starts_with("codex-x86_64-") => {
+                Some(Provider::Codex)
+            }
+            _ => None,
+        }
+    };
+    if let Some(provider) =
+        executable(name).or_else(|| argv.first().and_then(|a| executable(&a.to_string_lossy())))
+    {
+        return Some(provider);
+    }
+    if !matches!(
+        name.to_ascii_lowercase().trim_end_matches(".exe"),
+        "node" | "nodejs" | "bun"
+    ) {
+        return None;
+    }
+    let entry = argv
+        .get(1)?
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    if entry.contains("/@google/gemini-cli/") || entry.ends_with("/bin/gemini") {
+        Some(Provider::Gemini)
+    } else if entry.contains("/@openai/codex/") || entry.ends_with("/bin/codex") {
+        Some(Provider::Codex)
+    } else {
+        None
+    }
+}
+
 /// Claude 会话文件固定位于 `projects/<编码后的目录>/<sid>.jsonl`：只逐个探测项目目录，
 /// 避免每 3 秒递归遍历整个 projects 树（含子代理 / 工具结果等大量文件）。
 fn find_claude_session_file(projects: &Path, sid: &str) -> Option<PathBuf> {
@@ -160,13 +201,13 @@ impl PtyManager {
             let entries = self.entries.lock().ok()?;
             let e = entries.get(pane_id)?;
             if matches!(e.io, super::Endpoint::Agent(_)) {
-                Some(super::agent::identity(e)?)
+                Some((super::agent::identity(e)?, e.cwd.clone()))
             } else {
                 None
             }
         };
-        if let Some((provider, id)) = exact {
-            return super::agent::binding(provider, id, roots);
+        if let Some(((provider, id), cwd)) = exact {
+            return super::agent::binding(provider, id, &cwd, roots);
         }
         let (root_pid, mut pane_cwd, spawned_at_ms, generation) = {
             let map = self.entries.lock().ok()?;
@@ -195,10 +236,10 @@ impl PtyManager {
             .map(|p| p.to_string_lossy().into_owned())
             .filter(|s| !s.trim().is_empty())
         {
-            pane_cwd = live_dir.clone();
+            super::update_cwd(&mut pane_cwd, live_dir);
             if let Ok(mut map) = self.entries.lock() {
                 if let Some(entry) = map.get_mut(pane_id).filter(|e| e.generation == generation) {
-                    entry.cwd = live_dir;
+                    super::update_cwd(&mut entry.cwd, pane_cwd.clone());
                 }
             }
         }
@@ -210,23 +251,25 @@ impl PtyManager {
 
         // 1. Exact PID-tree match for Claude Code via ~/.claude/sessions/*.json (reusing &system)
         let claude_live = sessions::live_by_pid_with_system(roots, &system);
-        for (child_pid, _) in &descendants {
-            if let Some(sid) = claude_live.get(child_pid) {
-                if claimed.contains(&format!("claude:{}", sid.to_lowercase())) {
-                    continue;
-                }
-                let found_file = find_claude_session_file(&roots.claude.join("projects"), sid);
-                if let Some(path) = found_file {
-                    let saved_title =
-                        sessions::resolve_saved_title(roots, Provider::Claude, sid, &path);
-                    return Some(DetectedSession {
-                        provider_id: Provider::Claude,
-                        session_id: sid.clone(),
-                        source_path: path.to_string_lossy().into_owned(),
-                        title: saved_title,
-                    });
-                }
+        let mut claude = descendants
+            .iter()
+            .filter_map(|(pid, _)| claude_live.get(pid));
+        if let Some(sid) = claude.next() {
+            // Ambiguous, claimed or not yet written: don't fall through to
+            // guessing a different provider from Claude's child processes.
+            if claude.any(|other| other != sid)
+                || claimed.contains(&format!("claude:{}", sid.to_lowercase()))
+            {
+                return None;
             }
+            let path = find_claude_session_file(&roots.claude.join("projects"), sid)?;
+            let title = sessions::resolve_saved_title(roots, Provider::Claude, sid, &path);
+            return Some(DetectedSession {
+                provider_id: Provider::Claude,
+                session_id: sid.clone(),
+                source_path: path.to_string_lossy().into_owned(),
+                title,
+            });
         }
 
         // Refresh cmdline ONLY for this pane's own descendant PIDs (typically 1-2 processes)
@@ -240,55 +283,30 @@ impl PtyManager {
             sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
         );
 
-        let mut explicit_gemini = false;
-        let mut explicit_codex = false;
-        let mut generic_node = false;
+        let mut provider = None;
+        let mut child_start = None::<i64>;
         for (child_pid, name) in &descendants {
-            let lower = name.to_lowercase();
-            let cmd_lower = system
-                .process(sysinfo::Pid::from_u32(*child_pid))
-                .map(|p| {
-                    p.cmd()
-                        .iter()
-                        .map(|s| s.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .to_ascii_lowercase()
-                })
-                .unwrap_or_default();
-            if (lower.contains("gemini")
-                || cmd_lower.contains("@google/gemini-cli")
-                || cmd_lower.contains("@google\\gemini-cli")
-                || cmd_lower.contains("gemini-cli"))
-                && !cmd_lower.contains("gemini-api")
-            {
-                explicit_gemini = true;
-            } else if lower.contains("codex") || cmd_lower.contains("codex") {
-                explicit_codex = true;
-            } else if lower.contains("node") || lower.contains("bun") {
-                generic_node = true;
+            let Some(child) = system.process(sysinfo::Pid::from_u32(*child_pid)) else {
+                continue;
+            };
+            let Some(kind) = cli_process(name, child.cmd()) else {
+                continue;
+            };
+            if provider.is_some_and(|previous| previous != kind) {
+                return None;
             }
+            provider = Some(kind);
+            let start = child.start_time() as i64 * 1000;
+            child_start = Some(child_start.map_or(start, |prev| prev.min(start)));
         }
 
+        let provider = provider?;
         let pane_cwd_key = storage::normalize_dir_key(&pane_cwd);
         // A newly launched CLI in a long-lived shell must not inherit a previous run's files.
-        let child_start = desc_pids
-            .iter()
-            .filter_map(|pid| system.process(*pid))
-            .filter_map(|p| {
-                let name = p.name().to_string_lossy().to_ascii_lowercase();
-                (name.contains("codex")
-                    || name.contains("gemini")
-                    || name.contains("node")
-                    || name.contains("bun"))
-                .then_some(p.start_time() as i64 * 1000)
-            })
-            .min()
-            .unwrap_or_default();
-        let min_time_ms = spawned_at_ms.max(child_start) - 3_000;
+        let min_time_ms = spawned_at_ms.max(child_start?) - 3_000;
 
-        // 2. Gemini CLI match when a gemini/node child process created a fresh session in this pane's cwd
-        if explicit_gemini || (!explicit_codex && generic_node) {
+        // 2. Only consider transcripts for the CLI actually observed.
+        if provider == Provider::Gemini {
             let mut resolver = crate::gemini::ProjectResolver::load(roots);
             let mut gemini_cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
 
@@ -341,8 +359,7 @@ impl PtyManager {
             }
         }
 
-        // 3. Codex match when a codex/node child process is active in this pane's cwd
-        if !explicit_codex && (explicit_gemini || !generic_node) {
+        if provider != Provider::Codex {
             return None;
         }
         let mut cwd_candidates: Vec<(i64, String, PathBuf)> = Vec::new();
@@ -410,6 +427,68 @@ impl PtyManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protocol_binding_waits_for_the_correct_transcript() {
+        use crate::model::Provider;
+        let dir = tempfile::tempdir().unwrap();
+        let roots = crate::storage::Roots {
+            claude: dir.path().join("claude"),
+            codex: dir.path().join("codex"),
+            gemini: dir.path().join("gemini"),
+            sqlite_home: None,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let sessions = roots.codex.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let path = sessions.join(format!("rollout-test-{id}.jsonl"));
+        let cwd = dir.path().to_str().unwrap();
+        let detect = || super::super::agent::binding(Provider::Codex, id.clone(), cwd, &roots);
+        assert!(detect().is_none());
+        std::fs::write(&path, "").unwrap();
+        assert!(detect().is_none());
+        let header = |project: &str| {
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":project}}).to_string()
+        };
+        std::fs::write(&path, header(sessions.to_str().unwrap())).unwrap();
+        assert!(detect().is_none());
+        std::fs::write(&path, header(cwd)).unwrap();
+        assert_eq!(detect().unwrap().session_id, id);
+    }
+
+    #[test]
+    fn only_recognized_cli_executables_or_entrypoints_can_bind() {
+        use crate::model::Provider;
+        let identify = |name: &str, args: &[&str]| {
+            super::cli_process(
+                name,
+                &args
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(identify("node", &["node", "server.js", "codex"]), None);
+        assert_eq!(identify("bun", &["bun", "/project/codex/tools.js"]), None);
+        assert_eq!(identify("zsh", &["zsh", "-c", "codex"]), None);
+        assert_eq!(identify("gemini-api", &[]), None);
+        assert_eq!(identify("codex.exe", &[]), Some(Provider::Codex));
+        assert_eq!(
+            identify(
+                "node.exe",
+                &["node", r"C:\node_modules\@google\gemini-cli\dist\index.js"]
+            ),
+            Some(Provider::Gemini)
+        );
+        assert_eq!(
+            identify("node", &["node", "/usr/local/bin/codex"]),
+            Some(Provider::Codex)
+        );
+        assert_eq!(
+            identify("node", &["node", "/usr/local/bin/gemini"]),
+            Some(Provider::Gemini)
+        );
+    }
+
     #[test]
     fn find_claude_session_file_checks_project_dirs_only() {
         let root = std::env::temp_dir().join(format!("sm-claude-find-{}", uuid::Uuid::new_v4()));

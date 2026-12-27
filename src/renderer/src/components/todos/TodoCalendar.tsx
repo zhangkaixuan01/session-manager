@@ -12,6 +12,7 @@ export interface CalendarPosition {
 }
 export function TodoCalendar({
   todayKey,
+  lastDay,
   selectedDate,
   setSelectedDate,
   dateMenuPos,
@@ -19,6 +20,7 @@ export function TodoCalendar({
   dateStatsMap
 }: {
   todayKey: string
+  lastDay: string
   selectedDate: string
   setSelectedDate: React.Dispatch<React.SetStateAction<string>>
   dateMenuPos: CalendarPosition | null
@@ -27,6 +29,7 @@ export function TodoCalendar({
 }) {
   if (!dateMenuPos) return null
   const todayYm = parseYmFromDateKey(todayKey)
+  const end = parseYmFromDateKey(lastDay)
   const selectedYm = parseYmFromDateKey(selectedDate)
   const { mode, year, month, yearPageEnd } = dateMenuPos
   const showBackToday =
@@ -44,10 +47,10 @@ export function TodoCalendar({
 
   const nextDisabled =
     mode === 'day'
-      ? year > todayYm.year || (year === todayYm.year && month >= todayYm.month)
+      ? year > end.year || (year === end.year && month >= end.month)
       : mode === 'month'
-        ? year >= todayYm.year
-        : yearPageEnd >= todayYm.year
+        ? year >= end.year
+        : yearPageEnd >= end.year
 
   const prevTitle = mode === 'day' ? '上个月' : mode === 'month' ? '上一年' : '前 12 年'
   const nextTitle = mode === 'day' ? '下个月' : mode === 'month' ? '下一年' : '后 12 年'
@@ -76,12 +79,11 @@ export function TodoCalendar({
           : { ...prev, month: prev.month + 1 }
       }
       if (prev.mode === 'month') {
-        const nextYear = Math.min(todayYm.year, prev.year + 1)
-        const nextMonth =
-          nextYear === todayYm.year && prev.month > todayYm.month ? todayYm.month : prev.month
+        const nextYear = Math.min(end.year, prev.year + 1)
+        const nextMonth = nextYear === end.year ? Math.min(prev.month, end.month) : prev.month
         return { ...prev, year: nextYear, month: nextMonth }
       }
-      return { ...prev, yearPageEnd: Math.min(todayYm.year, prev.yearPageEnd + 12) }
+      return { ...prev, yearPageEnd: Math.min(end.year, prev.yearPageEnd + 12) }
     })
   }
 
@@ -114,7 +116,7 @@ export function TodoCalendar({
               setDateMenuPos((prev) => {
                 if (!prev) return null
                 if (prev.mode === 'year') return { ...prev, mode: 'day' }
-                let pageEnd = todayYm.year
+                let pageEnd = end.year
                 while (prev.year <= pageEnd - 12) pageEnd -= 12
                 return { ...prev, mode: 'year', yearPageEnd: pageEnd }
               })
@@ -187,7 +189,7 @@ export function TodoCalendar({
       {mode === 'year' ? (
         <div className="grid grid-cols-3 gap-1.5 pt-1">
           {yearList.map((yItem) => {
-            const isFutureYear = yItem > todayYm.year
+            const isFutureYear = yItem > todayYm.year && !yearsWithRecords.has(yItem)
             const isActiveYear = yItem === year
             const isCurrentYear = yItem === todayYm.year
             const hasRecord = yearsWithRecords.has(yItem)
@@ -200,10 +202,7 @@ export function TodoCalendar({
                 onClick={() =>
                   setDateMenuPos((prev) => {
                     if (!prev) return null
-                    const clampedMonth =
-                      yItem === todayYm.year && prev.month > todayYm.month
-                        ? todayYm.month
-                        : prev.month
+                    const clampedMonth = yItem === end.year ? Math.min(prev.month, end.month) : prev.month
                     return {
                       ...prev,
                       year: yItem,
@@ -237,13 +236,13 @@ export function TodoCalendar({
       ) : mode === 'month' ? (
         <div className="grid grid-cols-3 gap-1.5 pt-1">
           {Array.from({ length: 12 }, (_, idx) => idx + 1).map((mItem) => {
+            const hasRecord = monthsWithRecords.has(`${year}-${pad2(mItem)}`)
             const isFutureMonth =
-              year > todayYm.year || (year === todayYm.year && mItem > todayYm.month)
+              !hasRecord && (year > todayYm.year || (year === todayYm.year && mItem > todayYm.month))
             const isActiveMonth =
               (year === selectedYm.year && mItem === selectedYm.month) || mItem === month
             const isPrimarySelectedMonth = year === selectedYm.year && mItem === selectedYm.month
             const isCurrentMonth = year === todayYm.year && mItem === todayYm.month
-            const hasRecord = monthsWithRecords.has(`${year}-${pad2(mItem)}`)
 
             return (
               <button
@@ -287,15 +286,13 @@ export function TodoCalendar({
 
           <div className="grid grid-cols-7 gap-y-0.5 text-center">
             {cells.map((cell) => {
-              const isFuture = cell.dateKey > todayKey
+              const isFuture = cell.dateKey > todayKey && !dateStatsMap.has(cell.dateKey)
               const isSelected = cell.dateKey === selectedDate
               const isTodayCell = cell.dateKey === todayKey
               const stat = dateStatsMap.get(cell.dateKey)
               const hasRecord = Boolean(stat && stat.total > 0)
               const tip = hasRecord
-                ? isTodayCell
-                  ? `${cell.dateKey}（今日）：已完成 ${stat!.done}/${stat!.total}`
-                  : `${cell.dateKey}：已完成 ${stat!.done} 项`
+                ? `${cell.dateKey}${isTodayCell ? '（今日）' : ''} · 已完成 ${stat!.done}/${stat!.total}`
                 : cell.dateKey
 
               return (

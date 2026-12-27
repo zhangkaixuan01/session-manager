@@ -68,6 +68,7 @@ fn item(payload: Value) -> Value {
 fn args(provider: Provider, p: &Path) -> ConvertArgs {
     ConvertArgs {
         provider_id: provider,
+        content_revision: None,
         target_provider: None,
         source_path: p.to_string_lossy().into(),
         session_id: ID.into(),

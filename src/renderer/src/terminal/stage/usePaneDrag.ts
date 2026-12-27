@@ -5,29 +5,31 @@ import { api, isTauriRuntime } from '../../api'
 import { baseName, formatPastedPath } from '../../utils'
 import { pasteIntoPane } from '../terminalRuntime'
 import { resolvePaneMoveZone } from '../splitTree'
-import type { PaneRect } from '../TerminalPaneCard'
+
+// Geometry snapshots can include hidden panes while a compact tab strip,
+// menu or dialog is above them. Only a visibly hit pane can receive a drop.
+function paneAt(stage: HTMLElement | null, x: number, y: number) {
+  const card = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-pane-card-id]')
+  return card && stage?.contains(card) ? card : null
+}
 
 export function usePaneDrag({
   panes,
-  activePaneId,
   zoomedPaneId,
   isMac,
   onFocusPane,
   onMoveOrSwapPane,
   onToast,
   stageRef,
-  rects,
   leafIds
 }: {
   panes: Record<string, TerminalPaneModel>
-  activePaneId: string | null
   zoomedPaneId: string | null
   isMac: boolean
   onFocusPane: (paneId: string) => void
   onMoveOrSwapPane: (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
   stageRef: React.RefObject<HTMLDivElement | null>
-  rects: Record<string, PaneRect>
   leafIds: string[]
 }) {
   const [externalDropPaneId, setExternalDropPaneId] = useState<string | null>(null)
@@ -43,24 +45,22 @@ export function usePaneDrag({
     zone: SplitDropZone
   } | null>(null)
   const paneGhostRef = useRef<HTMLDivElement | null>(null)
+  const cancelDrag = useRef<(() => void) | null>(null)
+  useEffect(() => () => cancelDrag.current?.(), [])
 
   // Tauri 原生外部文件拖拽通道（物理像素换算逻辑坐标命中目标终端窗格）
   const latestDropState = useRef({
-    rects,
     panes,
     leafCount: leafIds.length,
     zoomedPaneId,
-    activePaneId,
     isMac,
     onFocusPane,
     onToast
   })
   latestDropState.current = {
-    rects,
     panes,
     leafCount: leafIds.length,
     zoomedPaneId,
-    activePaneId,
     isMac,
     onFocusPane,
     onToast
@@ -72,6 +72,8 @@ export function usePaneDrag({
       if (latestDropState.current.leafCount < 2 || latestDropState.current.zoomedPaneId !== null) {
         return
       }
+      if (cancelDrag.current) return
+      const { pointerId } = startEvent
       const startX = startEvent.clientX
       const startY = startEvent.clientY
       let dragging = false
@@ -84,45 +86,15 @@ export function usePaneDrag({
         cx: number,
         cy: number
       ): { paneId: string; zone: SplitDropZone } | null => {
-        const stage = stageRef.current
-        if (!stage) return null
-        const stageBox = stage.getBoundingClientRect()
-        if (
-          cx < stageBox.left ||
-          cx > stageBox.right ||
-          cy < stageBox.top ||
-          cy > stageBox.bottom
-        ) {
-          return null
-        }
-        const relX = cx - stageBox.left
-        const relY = cy - stageBox.top
-        const currentRects = latestDropState.current.rects
-        for (const [id, r] of Object.entries(currentRects)) {
-          if (
-            relX >= r.left &&
-            relX <= r.left + r.width &&
-            relY >= r.top &&
-            relY <= r.top + r.height
-          ) {
-            if (id === sourcePaneId) return null
-            const zone = resolvePaneMoveZone(
-              {
-                left: stageBox.left + r.left,
-                top: stageBox.top + r.top,
-                width: r.width,
-                height: r.height
-              },
-              cx,
-              cy
-            )
-            return { paneId: id, zone }
-          }
-        }
-        return null
+        if (latestDropState.current.zoomedPaneId !== null) return null
+        const card = paneAt(stageRef.current, cx, cy)
+        const paneId = card?.dataset.paneCardId
+        if (!card || !paneId || paneId === sourcePaneId) return null
+        return { paneId, zone: resolvePaneMoveZone(card.getBoundingClientRect(), cx, cy) }
       }
 
       const cleanup = () => {
+        cancelDrag.current = null
         if (dragRafId !== null) {
           cancelAnimationFrame(dragRafId)
           dragRafId = null
@@ -137,6 +109,7 @@ export function usePaneDrag({
       }
 
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         latestX = ev.clientX
         latestY = ev.clientY
         if (!dragging && Math.hypot(latestX - startX, latestY - startY) > 6) {
@@ -169,7 +142,8 @@ export function usePaneDrag({
         }
       }
 
-      const onCancel = () => {
+      const onCancel = (ev: Event) => {
+        if (ev instanceof PointerEvent && ev.pointerId !== pointerId) return
         cleanup()
       }
 
@@ -181,21 +155,23 @@ export function usePaneDrag({
         }
       }
 
-      const onUp = () => {
-        const dropped = dragging ? currentTarget : null
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        const dropped = dragging ? computePaneTarget(ev.clientX, ev.clientY) : null
         cleanup()
         if (dropped && dropped.paneId !== sourcePaneId) {
           onMoveOrSwapPane(sourcePaneId, dropped.paneId, dropped.zone)
         }
       }
 
+      cancelDrag.current = cleanup
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
       window.addEventListener('pointercancel', onCancel)
       window.addEventListener('blur', onCancel)
       window.addEventListener('keydown', onKeyDown, true)
     },
-    [onMoveOrSwapPane]
+    [onMoveOrSwapPane, stageRef]
   )
 
   useEffect(() => {
@@ -204,35 +180,10 @@ export function usePaneDrag({
     let cancelled = false
 
     const hitTestPane = (physX: number, physY: number): string | null => {
-      const stage = stageRef.current
-      if (!stage) return null
       const dpr = window.devicePixelRatio || 1
-      const clientX = physX / dpr
-      const clientY = physY / dpr
-      const stageBox = stage.getBoundingClientRect()
-      if (
-        clientX < stageBox.left ||
-        clientX > stageBox.right ||
-        clientY < stageBox.top ||
-        clientY > stageBox.bottom
-      ) {
-        return null
-      }
-      const { zoomedPaneId: zoomed, rects: currentRects } = latestDropState.current
-      if (zoomed) return zoomed
-      const relX = clientX - stageBox.left
-      const relY = clientY - stageBox.top
-      for (const [id, r] of Object.entries(currentRects)) {
-        if (
-          relX >= r.left &&
-          relX <= r.left + r.width &&
-          relY >= r.top &&
-          relY <= r.top + r.height
-        ) {
-          return id
-        }
-      }
-      return null
+      const id = paneAt(stageRef.current, physX / dpr, physY / dpr)?.dataset.paneCardId
+      const pane = id && latestDropState.current.panes[id]
+      return pane && pane.status !== 'exited' ? pane.id : null
     }
 
     void getCurrentWebview()
@@ -274,7 +225,7 @@ export function usePaneDrag({
       cancelled = true
       unlisten?.()
     }
-  }, [])
+  }, [stageRef])
 
   return {
     externalDropPaneId,

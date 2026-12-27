@@ -50,12 +50,9 @@ pub(crate) async fn delete_session(
 #[tauri::command]
 pub(crate) async fn preview_session(state: State<'_, Shared>, args: FileArgs) -> Result<Preview> {
     let roots = state.roots.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let p = roots.verify(args.provider_id, &args.source_path, None)?;
-        sessions::preview(&p, args.provider_id)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || args.read_dialog(&roots, false))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -74,8 +71,7 @@ pub(crate) async fn export_session(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let source = roots.verify(args.provider_id, &args.source_path, None)?;
-        let preview = sessions::dialog(&source, args.provider_id, true)?;
+        let preview = args.read_dialog(&roots, true)?;
         if let Some(reason) = preview.warning {
             return Err(format!("无法完整导出，{reason}"));
         }
@@ -101,13 +97,20 @@ pub(crate) async fn search_session_contents(
     query: String,
     provider: Option<Provider>,
     scope: String,
+    request_id: String,
 ) -> Result<sessions::SearchResults> {
     let roots = state.roots.clone();
+    let token = sessions::start_search(&scope, request_id);
     tauri::async_runtime::spawn_blocking(move || {
-        sessions::search_filtered(&roots, &query, provider, &scope)
+        sessions::search_with_token(&roots, &query, provider, &scope, token)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn cancel_session_search(scope: String, request_id: String) {
+    sessions::cancel_search(&scope, &request_id);
 }
 
 #[tauri::command]

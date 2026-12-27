@@ -100,7 +100,7 @@ impl Records {
                 count += self
                     .reader
                     .by_ref()
-                    .take(MAX_HISTORY - self.read - count + 1)
+                    .take((MAX_HISTORY + 1).saturating_sub(self.read + count))
                     .skip_until(b'\n')
                     .map_err(|e| e.to_string())? as u64;
             }
@@ -280,4 +280,30 @@ pub fn claude_markers(p: &Path) -> Result<Vec<Value>> {
         }
     }
     Ok(markers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_row_at_total_byte_limit_is_drained_without_underflow() {
+        for strict in [true, false] {
+            let mut input = Records {
+                reader: Box::new(std::io::Cursor::new(vec![b'x'; MAX_LINE as usize + 1])),
+                line: vec![],
+                number: 0,
+                read: MAX_HISTORY - MAX_LINE,
+                strict,
+                skipped: 0,
+                exhausted: false,
+            };
+            if strict {
+                assert!(input.next_record().unwrap_err().contains("上限"));
+            } else {
+                assert!(input.next_record().unwrap().is_none());
+                assert!(input.warning().unwrap().contains("64 MiB"));
+            }
+        }
+    }
 }

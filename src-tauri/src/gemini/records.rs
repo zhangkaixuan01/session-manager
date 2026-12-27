@@ -29,6 +29,8 @@ struct Accumulator {
     kind: Option<String>,
     messages: Vec<GeminiMessage>,
     index_by_id: HashMap<String, usize>,
+    record: usize,
+    incomplete: Option<String>,
 }
 
 impl Accumulator {
@@ -43,6 +45,8 @@ impl Accumulator {
             kind: None,
             messages: Vec::new(),
             index_by_id: HashMap::new(),
+            record: 0,
+            incomplete: None,
         }
     }
 
@@ -113,7 +117,25 @@ impl Accumulator {
         }
     }
 
+    fn ingest_message(&mut self, v: &Value, item: Option<usize>) -> bool {
+        if let Some(msg) = parse_message_record(v).filter(|m| !m.id.trim().is_empty()) {
+            self.push_or_replace_message(msg);
+            return true;
+        }
+        if matches!(v["type"].as_str(), Some("user" | "gemini")) && self.incomplete.is_none() {
+            let position = item
+                .map(|i| format!("的第 {} 条消息", i + 1))
+                .unwrap_or_default();
+            self.incomplete = Some(format!(
+                "Gemini 第 {} 条记录{position}缺少有效消息 ID 或格式异常，内容可能不完整",
+                self.record
+            ));
+        }
+        false
+    }
+
     fn process_record(&mut self, v: &Value) {
+        self.record += 1;
         // 1. `$rewindTo`
         if let Some(rewind_id) = v.get("$rewindTo").and_then(Value::as_str) {
             if let Some(&idx) = self.index_by_id.get(rewind_id) {
@@ -174,18 +196,15 @@ impl Accumulator {
             if let Some(msgs) = set_obj.get("messages").and_then(Value::as_array) {
                 self.messages.clear();
                 self.index_by_id.clear();
-                for m in msgs {
-                    if let Some(parsed) = parse_message_record(m) {
-                        self.push_or_replace_message(parsed);
-                    }
+                for (i, m) in msgs.iter().enumerate() {
+                    self.ingest_message(m, Some(i));
                 }
             }
             return;
         }
 
         // 4. `MessageRecord`
-        if let Some(msg) = parse_message_record(v) {
-            self.push_or_replace_message(msg);
+        if self.ingest_message(v, None) {
             return;
         }
 
@@ -193,13 +212,25 @@ impl Accumulator {
         if v.get("sessionId").is_some() {
             self.apply_meta_fields(v);
             if let Some(msgs) = v.get("messages").and_then(Value::as_array) {
-                for m in msgs {
-                    if let Some(parsed) = parse_message_record(m) {
-                        self.push_or_replace_message(parsed);
-                    }
+                for (i, m) in msgs.iter().enumerate() {
+                    self.ingest_message(m, Some(i));
                 }
             }
         }
+    }
+
+    fn checked(
+        mut self,
+        strict: bool,
+        warning: &mut Option<String>,
+    ) -> Result<Option<LoadedGeminiConversation>> {
+        if let Some(reason) = self.incomplete.take() {
+            if strict {
+                return Err(format!("无法完整转换，{reason}"));
+            }
+            warning.get_or_insert(reason);
+        }
+        Ok(self.finalize())
     }
 
     fn finalize(self) -> Option<LoadedGeminiConversation> {
@@ -257,29 +288,41 @@ pub fn load_records(
     strict: bool,
     warning: &mut Option<String>,
 ) -> Result<Option<LoadedGeminiConversation>> {
+    load_records_checked(path, strict, warning, &|| Ok(()))
+}
+
+pub(super) fn load_records_checked(
+    path: &Path,
+    strict: bool,
+    warning: &mut Option<String>,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Option<LoadedGeminiConversation>> {
+    check()?;
     if path.extension().is_some_and(|e| e == "json") {
         let doc = read_legacy_json(path)?;
         let mut acc = Accumulator::new();
         acc.process_record(&doc);
-        return Ok(acc.finalize());
+        check()?;
+        return acc.checked(strict, warning);
     }
 
     let mut records = storage::Records::open(path, strict)?;
     let mut acc = Accumulator::new();
     let mut parsed_any = false;
     while let Some(v) = records.next_record()? {
+        check()?;
         parsed_any = true;
         acc.process_record(&v);
     }
     *warning = records.warning();
-    if let Some(conv) = acc.finalize() {
+    if let Some(conv) = acc.checked(strict, warning)? {
         return Ok(Some(conv));
     }
     if !parsed_any {
         if let Ok(doc) = read_legacy_json(path) {
             let mut fallback = Accumulator::new();
             fallback.process_record(&doc);
-            return Ok(fallback.finalize());
+            return fallback.checked(strict, warning);
         }
     }
     Ok(None)

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UpdateCheckResult, AppInfo } from '@shared/types'
+import { readPreference } from '../preferences'
 import { api, isTauriRuntime } from '../api'
 import type { PushToast } from '../components/Toast'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -42,50 +43,49 @@ export function useUpdateCheck({
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
 
-  const checkUpdates = useCallback(async () => {
-    setCheckingUpdate(true)
+  // A manual check supersedes a slow startup request. A startup timer must
+  // never replace a result the user already requested.
+  const generation = useRef(0)
+  const checkUpdates = useCallback(async (silent = false) => {
+    const request = ++generation.current
+    if (!silent) setCheckingUpdate(true)
     try {
-      const r = await api.checkUpdates()
-      if (r.error) {
-        push('error', r.error)
-      } else if (r.hasUpdate && r.latestVersion) {
-        try {
-          localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
-          localStorage.setItem(AUTO_UPDATE_CACHED_KEY, JSON.stringify(r))
-        } catch {
-          // ignore storage error
-        }
-        setAvailableUpdate(r)
-        setUpdateResult(r)
-      } else {
-        try {
-          localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
-          localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
-        } catch {
-          // ignore
-        }
-        setAvailableUpdate(null)
-        push('success', `当前已是最新版本 v${r.currentVersion}`)
+      const result = await api.checkUpdates()
+      if (request !== generation.current) return
+      if (result.error) throw new Error(result.error)
+      const available = result.hasUpdate && result.latestVersion ? result : null
+      try {
+        if (available) localStorage.setItem(AUTO_UPDATE_CACHED_KEY, JSON.stringify(available))
+        else localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
+        localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
+      } catch {
+        // Cache failure does not invalidate a live result.
       }
+      const skipped = silent && result.latestVersion === readPreference(AUTO_UPDATE_SKIPPED_VER_KEY)
+      setAvailableUpdate(skipped ? null : available)
+      setUpdateResult(open => open ? result : silent ? null : available)
+      if (!available && !silent) push('success', `当前已是最新版本 v${result.currentVersion}`)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      push('error', msg || '检查更新失败')
+      if (!silent && request === generation.current)
+        push('error', err instanceof Error ? err.message : String(err))
     } finally {
-      setCheckingUpdate(false)
+      if (!silent && request === generation.current) setCheckingUpdate(false)
     }
   }, [push])
 
   // 启动后延迟 3.5s 静默检查版本更新（12 小时冷却 + 跳过版本记忆 + 离线 0 报错打扰，不弹模态框抢焦点，仅点亮顶栏微胶囊）
   const currentAppVersion = appInfoQuery.data?.version
+  const installKind = appInfoQuery.data?.installKind
+  const trial = appInfoQuery.data?.trial
   useEffect(() => {
     if (!isTauriRuntime() || !currentAppVersion) return
 
-    let cancelled = false
-    const skippedVer = localStorage.getItem(AUTO_UPDATE_SKIPPED_VER_KEY)
+    if (generation.current) return
+    const skippedVer = readPreference(AUTO_UPDATE_SKIPPED_VER_KEY)
 
     // 若 12 小时内已缓存过新版本记录，先做本地版本比对（升级完成后自动清理旧缓存，仍需升级且未跳过则立即点亮胶囊）
     try {
-      const rawCached = localStorage.getItem(AUTO_UPDATE_CACHED_KEY)
+      const rawCached = readPreference(AUTO_UPDATE_CACHED_KEY)
       if (rawCached) {
         const cached = JSON.parse(rawCached) as UpdateCheckResult
         if (
@@ -93,7 +93,12 @@ export function useUpdateCheck({
           isStrictlyNewerSemver(cached.latestVersion, currentAppVersion)
         ) {
           if (cached.latestVersion !== skippedVer) {
-            setAvailableUpdate({ ...cached, currentVersion: currentAppVersion })
+            setAvailableUpdate({
+              ...cached,
+              currentVersion: currentAppVersion,
+              trial,
+              installKind: trial ? 'browser-only' : installKind ?? cached.installKind
+            })
           }
         } else {
           localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
@@ -104,50 +109,17 @@ export function useUpdateCheck({
     }
 
     if (!import.meta.env.PROD) return
-    const lastCheck = Number(localStorage.getItem(AUTO_UPDATE_LAST_CHECK_KEY) || '0')
+    const lastCheck = Number(readPreference(AUTO_UPDATE_LAST_CHECK_KEY) || '0')
     if (Number.isFinite(lastCheck) && Date.now() - lastCheck < AUTO_UPDATE_COOLDOWN_MS) {
       return
     }
 
     const timer = setTimeout(() => {
-      void api
-        .checkUpdates()
-        .then((r) => {
-          if (cancelled || r.error) return
-          try {
-            localStorage.setItem(AUTO_UPDATE_LAST_CHECK_KEY, String(Date.now()))
-          } catch {
-            // ignore
-          }
-          if (r.hasUpdate && r.latestVersion) {
-            try {
-              localStorage.setItem(AUTO_UPDATE_CACHED_KEY, JSON.stringify(r))
-            } catch {
-              // ignore
-            }
-            const latestSkipped = localStorage.getItem(AUTO_UPDATE_SKIPPED_VER_KEY)
-            if (r.latestVersion !== latestSkipped) {
-              setAvailableUpdate(r)
-            }
-          } else {
-            try {
-              localStorage.removeItem(AUTO_UPDATE_CACHED_KEY)
-            } catch {
-              // ignore
-            }
-            setAvailableUpdate(null)
-          }
-        })
-        .catch(() => {
-          // 启动静默检查遇到断网/限流时完全静默，绝不打扰用户
-        })
+      if (!generation.current) void checkUpdates(true)
     }, 3500)
 
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [currentAppVersion])
+    return () => clearTimeout(timer)
+  }, [currentAppVersion, installKind, trial, checkUpdates])
 
   const handleOpenAvailableUpdate = useCallback(() => {
     if (availableUpdate) {

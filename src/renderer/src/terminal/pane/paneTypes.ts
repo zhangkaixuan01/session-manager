@@ -62,13 +62,13 @@ export interface TerminalPaneCardProps {
       incarnation: number
       providerId: ProviderId
       sessionId: string
-      sourcePath: string
+      sourcePath: string | null
       title: string | null
     }
   ) => void
   onSpawnMeta: (
     paneId: string,
-    meta: { cwd: string; shellLabel: string; cwdFallback: boolean }
+    meta: { cwd: string; shellLabel: string; cwdFallback: boolean; structured: boolean }
   ) => void
   onStatusChange: (
     paneId: string,

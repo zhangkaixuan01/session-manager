@@ -1,4 +1,4 @@
-import { sessionKey, baseName, filterSessions } from '../utils'
+import { historyKey, sessionKey, baseName, filterSessions } from '../utils'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -62,11 +62,13 @@ function matchOpenPane(pane: TerminalPaneModel, q: string): boolean {
       ? '待确认'
       : pane.attention === 'error'
         ? '失败'
-        : pane.attention === 'done' || pane.unreadDone
-          ? '已完成'
-          : pane.status === 'working'
-            ? '运行中'
-            : ''
+        : pane.attention === 'unverified'
+          ? '已空闲 待核对'
+          : pane.attention === 'done' || pane.unreadDone
+            ? '已完成'
+            : pane.status === 'working'
+              ? '运行中'
+              : ''
   return (
     pane.boundSessionId?.toLowerCase().includes(q) ||
     title.includes(q) ||
@@ -123,8 +125,8 @@ export function usePaletteEntries({
   limit: number
 }) {
   const contentSearchQuery = useQuery({
-    queryKey: ['session-content-search', 'palette', debouncedQuery],
-    queryFn: () => api.searchSessionContents(debouncedQuery, 'palette'),
+    queryKey: ['session-content-search', 'palette', open ? debouncedQuery : ''],
+    queryFn: ({ signal }) => api.searchSessionContents(debouncedQuery, 'palette', 'all', signal),
     retry: false,
     enabled: open && debouncedQuery.length >= 2,
     staleTime: 0,
@@ -279,7 +281,7 @@ export function usePaletteEntries({
               (c.label.toLowerCase().includes(q) || (c.hint?.toLowerCase().includes(q) ?? false))
           )
 
-    const contentHits = query.trim() === debouncedQuery ? contentSearchQuery.data?.hits : undefined
+    const contentHits = query.trim() === debouncedQuery ? contentSearchQuery.data : undefined
     const metaSessions = filterSessions(sessions, query)
     const seenSessionKeys = new Set(
       metaSessions.map((s) => `${s.providerId}:${s.sessionId}:${s.sourcePath}`)
@@ -288,7 +290,9 @@ export function usePaletteEntries({
       contentHits && q.length >= 2
         ? sessions.filter((s) => {
             const key = `${s.providerId}:${s.sessionId}:${s.sourcePath}`
-            const hit = contentHits[sessionKey(s)]
+            const hit = contentHits.bySource
+              ? contentHits.bySource[historyKey(s)]
+              : contentHits.hits[sessionKey(s)]
             return !seenSessionKeys.has(key) && Boolean(hit)
           })
         : []
@@ -297,20 +301,31 @@ export function usePaletteEntries({
     const shownPanes = new Set(
       sortedOpenPanes.flatMap((entry) => {
         if (entry.kind !== 'pane') return []
-        const { boundProviderId, boundSessionId, status } = entry.pane
-        return status !== 'exited' && boundProviderId && boundSessionId
-          ? [sessionKey({ providerId: boundProviderId, sessionId: boundSessionId })]
+        const { boundProviderId, boundSessionId, boundSourcePath, status } = entry.pane
+        return status !== 'exited' && boundProviderId && boundSessionId && boundSourcePath
+          ? [
+              historyKey({
+                providerId: boundProviderId,
+                sessionId: boundSessionId,
+                sourcePath: boundSourcePath
+              })
+            ]
           : []
       })
     )
     const candidates = [...metaSessions, ...bodySessions].filter(
-      (s) => !shownPanes.has(sessionKey(s))
+      (s) => !shownPanes.has(historyKey(s))
     )
     const matchedSessions: PaletteEntry[] = candidates.slice(0, q ? limit : 12).map((s) => ({
       kind: 'session',
       id: `${s.providerId}:${s.sessionId}:${s.sourcePath}`,
       session: s,
-      snippet: q.length >= 2 ? contentHits?.[sessionKey(s)] : undefined
+      snippet:
+        q.length >= 2
+          ? contentHits?.bySource
+            ? contentHits.bySource[historyKey(s)]
+            : contentHits?.hits[sessionKey(s)]
+          : undefined
     }))
 
     if (q === '') {

@@ -1,10 +1,9 @@
 import type { Terminal } from '@xterm/xterm'
 import type { PaneAgentKind } from '@shared/types'
+import { isCursorNavigation } from '../agentStatus'
 
 // Backspace, line/word deletion, navigation and forward delete.
-const EDIT_KEYS = new Set([
-  '\x7f', '\b', '\x15', '\x17', '\x1b[A', '\x1b[B', '\x1b[C', '\x1b[D', '\x1b[3~'
-])
+const EDIT_KEYS = new Set(['\x7f', '\b', '\x15', '\x17', '\x0b', '\x1b[3~'])
 
 // Track the type of local input, never its contents. The CLI owns the editor.
 export class TerminalDraft {
@@ -15,8 +14,20 @@ export class TerminalDraft {
   }
 
   record(input: string, term: Terminal, kind: PaneAgentKind) {
+    // History navigation can recall text even from an empty editor. A cursor
+    // move or redraw alone must neither manufacture text nor erase a draft.
+    if (isCursorNavigation(input)) {
+      if (/[AB]$/.test(input)) this.state = 'editing'
+      return
+    }
+    if (input === '\x03') {
+      if (this.state !== 'empty') this.state = 'editing'
+      return
+    }
     if (EDIT_KEYS.has(input)) {
       this.state = 'editing'
+    } else if (/^[\x01\x02\x05\x06\x0c]$/.test(input)) {
+      return
     } else if (
       /^ +$/.test(input) &&
       (this.state === 'spaces' || (this.state !== 'editing' && !this.present(term, kind)))

@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 
 // Use the renderer's actual card producers and callback registry. Only the
 // workspace and user data are synthetic. No live connection or credentials.
-async function samples() {
+async function samples(t) {
   const server = await createServer({
     configFile: false,
     appType: 'custom',
@@ -98,13 +98,14 @@ async function samples() {
       cancel: () => button('取消', noop),
       saveOption: () => []
     })
+    const imageExpiresAt = Date.now() + 15 * 60_000
     const image = new Attachments('fixture').compose(
-      { text: '', imageId: 'sample' },
+      { text: '', imageId: 'sample', imageExpiresAt },
       targets.label(panes[1]),
       noop,
       noop
     )
-    assert.match(image.subtitle, /10 分钟/)
+    assert.equal(image.imageExpiresAt, imageExpiresAt)
     globalThis.window = { __TAURI_INTERNALS__: { transformCallback: () => 1 } }
     const inbox = new PromptInbox({}, () => true, noop)
     inbox.start('fixture')
@@ -121,7 +122,16 @@ async function samples() {
     const controls = new Controls()
     const select = picker.list({ text: '复核导出结果' })
     return [picker.list(), tasks.list(), todos.list(), image, permission, select].map((view) => {
-      const { card } = controls.render(view)
+      // Render after part of the attachment lifetime has already elapsed.
+      const clock = view === image && t.mock.method(Date, 'now', () => imageExpiresAt - 813_000)
+      const { card, fallback } = controls.render(view)
+      if (clock) {
+        clock.mock.restore()
+        const time = new Date(imageExpiresAt).toLocaleTimeString('zh-CN', { hour12: false })
+        const deadline = `有效至 ${time} · 发出时剩余 813 秒`
+        assert.ok(card.body.elements.some((row) => row.text?.content === deadline))
+        assert.ok(fallback.includes(deadline))
+      }
       assert.equal(card.schema, '2.0')
       return {
         card,
@@ -232,7 +242,7 @@ function render(samples) {
 }
 
 test('Feishu card geometry on narrow mobile chat layouts', async (t) => {
-  const views = await samples()
+  const views = await samples(t)
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' })
   t.after(() => browser.close())
   const page = await browser.newPage({ isMobile: true, hasTouch: true })

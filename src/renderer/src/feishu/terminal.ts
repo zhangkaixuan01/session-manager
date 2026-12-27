@@ -1,7 +1,7 @@
 import { PromptInbox } from './prompts'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { TerminalPaneModel as Pane } from '@shared/types'
-import { detectNeedsInputPrompt } from '../terminal/agentStatus'
+import { inspectNativePrompt } from '../terminal/nativePrompt'
 import type { NoticeDelivery } from './noticeDelivery'
 import type { TerminalEvents } from '../terminal/pane/terminalActivity'
 import {
@@ -26,6 +26,18 @@ export function shareProjects(projects: ReadonlySet<string>, allowPrompts = true
 }
 export function agentOnly(pane: Pane) {
   return projectShared(pane.cwd) && ['codex', 'claude', 'gemini'].includes(pane.launchKind)
+}
+// A new launch begins at turn zero. Even a draft typed and then erased
+// locally changes the context of a pending "create and send" request.
+export function pristineTarget(p: Pane) {
+  const target = targets.get(p.id)
+  return (
+    !!target &&
+    target.pane.incarnation === p.incarnation &&
+    !p.turnSeq &&
+    !target.activity.turnSeq &&
+    !target.activity.lastUserInputAt
+  )
 }
 export function capabilities(p: Pane) {
   const target = targets.get(p.id)
@@ -64,24 +76,6 @@ export function needsAttention(p: Pane) {
   )
 }
 
-function screen(target: Target) {
-  const b = target.term.buffer.active
-  const lines = []
-  for (let y = Math.max(0, b.cursorY - 9); y < Math.min(target.term.rows, b.cursorY + 7); y++) {
-    lines.push(b.getLine(b.baseY + y)?.translateToString(true) ?? '')
-  }
-  return lines.join('\n')
-}
-
-function localPrompt(tail: string) {
-  return (
-    detectNeedsInputPrompt(tail) ||
-    /(?:^|\n)\s*[›❯>]\s*\d+[.)]\s|trust (?:the |this )?(?:folder|directory|workspace|files)|esc to cancel|confirm you trust|是否信任/i.test(
-      tail
-    )
-  )
-}
-
 export function unavailable(p: Pane): string | null {
   if (p.agentKind === 'shell' || p.status === 'exited') return '已退出'
   if (needsAttention(p)) return '待本机确认'
@@ -97,13 +91,13 @@ export function unavailable(p: Pane): string | null {
     if (phase === 'idle') return null
     return phase === 'working' ? '运行中' : '未就绪'
   }
-  const tail = screen(target)
-  if (localPrompt(tail)) return '待本机确认'
+  const prompt = inspectNativePrompt(term)
+  if (prompt.blocked) return '待本机确认'
   if (paneInfo(p)?.interrupted?.seq === a.turnSeq) return '请在本机检查输入'
   if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind))
     return '本机正在输入'
   if ((p.turnSeq ?? 0) > 0 && (p.settledDoneTurnSeq ?? 0) < (p.turnSeq ?? 0)) return '等待本轮结束'
-  if (!term.modes.bracketedPasteMode || !/(?:^|\n)\s*[│┃╭]?\s*[›❯>»](?:\s|$)/u.test(tail))
+  if (a.outputPending || !term.modes.bracketedPasteMode || !prompt.editor)
     return '等待输入提示'
   return null
 }
@@ -187,10 +181,11 @@ export function recoverInput(p: Pane, interrupted: InterruptedInput) {
     a.atShellPrompt ||
     now.boundSessionId !== p.boundSessionId ||
     now.cwd !== p.cwd ||
+    a.outputPending ||
     !term.modes.bracketedPasteMode ||
     a.draft.present(term, now.agentKind) ||
     !a.draft.emptyEditor(term, now.agentKind) ||
-    localPrompt(screen(target)) ||
+    inspectNativePrompt(term).blocked ||
     Date.now() - a.lastUserInputAt < 1000
   )
     throw Error('请先在终端核对任务、清空输入并等待一秒。不能确认空闲时请重新打开会话。')
@@ -214,7 +209,19 @@ export async function submit(
   imageId?: string
 ) {
   const target = targets.get(p.id)
-  if (!target || unavailable(p) || !validPrompt(text) || !live())
+  const latest = target?.latestRef.current.pane
+  if (
+    !target ||
+    !latest ||
+    latest.incarnation !== p.incarnation ||
+    latest.cwd !== p.cwd ||
+    latest.agentKind !== p.agentKind ||
+    latest.boundSessionId !== p.boundSessionId ||
+    latest.turnSeq !== p.turnSeq ||
+    unavailable(latest) ||
+    !validPrompt(text) ||
+    !live()
+  )
     throw Error('目标或任务已变化，未发送。')
   const { activity: a, latestRef, generation } = target
   const args = { link, paneId: p.id, generation }
@@ -254,6 +261,8 @@ export async function submit(
     }
   }
   const before = a.turnSeq
+  const decisionEpoch = a.decisionEpoch
+  const editor = inspectNativePrompt(target.term, undefined, text)
   target.pending = true
   try {
     await invoke('feishu_input', { ...args, text, onPrompt: new Channel() })
@@ -268,6 +277,10 @@ export async function submit(
   await new Promise((r) => setTimeout(r, 260))
   target.pending = false
   const current = latestRef.current.pane
+  const after =
+    !a.disposed && targets.get(p.id) === target
+      ? inspectNativePrompt(target.term, editor, text)
+      : undefined
   if (
     !live() ||
     targets.get(p.id) !== target ||
@@ -279,7 +292,9 @@ export async function submit(
     a.atShellPrompt ||
     current.status !== 'idle' ||
     needsAttention(current) ||
-    detectNeedsInputPrompt(screen(target)) ||
+    a.outputPending ||
+    !after?.editor ||
+    after.blocked ||
     current.cwd !== p.cwd ||
     current.turnSeq !== p.turnSeq ||
     current.boundSessionId !== p.boundSessionId ||
@@ -307,7 +322,7 @@ export async function submit(
           a.phase === 'running' &&
           !a.atShellPrompt &&
           a.turnSeq === seq &&
-          a.lastUserInputAt === inputAt &&
+          a.decisionEpoch === decisionEpoch &&
           pane.cwd === p.cwd &&
           pane.agentKind === 'claude' &&
           (!p.boundSessionId || pane.boundSessionId === p.boundSessionId)

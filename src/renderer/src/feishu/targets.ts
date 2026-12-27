@@ -7,15 +7,36 @@ import { paneInfo, publishPaneInfo, requiresBindingReview, selectFeishuPane } fr
 import { projectLabel, sharedSessionTitle } from './history'
 import { capabilities } from './terminal'
 
+type Sessions = WorkspaceData['allSessions']
+// Reuse the lookup for the current immutable React Query snapshot only. Never
+// cache a permission decision: projects and pane bindings can change separately.
+const indexes = new WeakMap<Sessions, Map<string, Sessions>>()
+function matching(p: Pane, sessions: Sessions) {
+  if (!p.boundSessionId) return
+  let index = indexes.get(sessions)
+  if (!index) {
+    index = new Map()
+    for (const s of sessions) {
+      const key = s.providerId + ':' + s.sessionId.toLowerCase()
+      const entries = index.get(key)
+      if (entries) entries.push(s)
+      else index.set(key, [s])
+    }
+    indexes.set(sessions, index)
+  }
+  const rows = index.get(p.boundProviderId + ':' + p.boundSessionId.toLowerCase())
+  // A duplicate ID in a shared directory cannot authorize the source bound
+  // in another one. Protocol-only sessions can still start before discovery.
+  if (rows && rows.length > 1 && p.boundSourcePath)
+    return rows.filter((s) => s.sourcePath === p.boundSourcePath)
+  return rows
+}
+
 // Session discovery may finish after a picker or a launch confirmation was sent.
-export function canSharePane(p: Pane, projects: string[], sessions: WorkspaceData['allSessions']) {
+export function canSharePane(p: Pane, projects: string[], sessions: Sessions) {
   if (!projects.includes(p.cwd) || requiresBindingReview(p)) return false
-  if (!p.boundSessionId) return true
-  const bound = p.boundSessionId.toLowerCase()
-  const matches = sessions.filter(
-    (s) => s.providerId === p.boundProviderId && s.sessionId.toLowerCase() === bound
-  )
-  return !matches.length || matches.some((s) => s.projectDir === p.cwd)
+  const matches = matching(p, sessions)
+  return !matches || matches.some((s) => s.projectDir === p.cwd)
 }
 
 export class Targets {
@@ -107,14 +128,7 @@ export class Targets {
     return [this.project(p), state, mode].filter(Boolean).join(' · ')
   }
   label(p: Pane) {
-    const session =
-      p.boundSessionId &&
-      this.data().allSessions.find(
-        (s) =>
-          s.providerId === p.boundProviderId &&
-          s.sessionId === p.boundSessionId &&
-          s.projectDir === p.cwd
-      )
+    const session = matching(p, this.data().allSessions)?.find((s) => s.projectDir === p.cwd)
     const name = !this.canShare(p)
       ? this.project(p)
       : p.customTitle || (session && session.title) || baseName(p.cwd)

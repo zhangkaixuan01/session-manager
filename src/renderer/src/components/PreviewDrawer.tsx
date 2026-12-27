@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react'
 import type { ProviderAvailability, ProviderId, SessionMeta } from '@shared/types'
-import { api } from '../api'
+import { api, historyFile, previewKey } from '../api'
 import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
 import { ProviderLogo } from './ProviderLogo'
 
@@ -24,6 +24,7 @@ import { TurnGroupView, groupConsecutiveTurns } from './sessions/PreviewTurns'
 export function PreviewDrawer({
   session,
   matchedKeyword,
+  outside,
   isConverting,
   onRefresh,
   refreshing,
@@ -37,6 +38,7 @@ export function PreviewDrawer({
 }: {
   session: SessionMeta | null
   matchedKeyword?: string
+  outside: 'other' | 'empty' | null
   isConverting: (s: SessionMeta, target: ProviderId) => boolean
   onRefresh: () => void
   refreshing: boolean
@@ -54,9 +56,9 @@ export function PreviewDrawer({
   const [atBottom, setAtBottom] = useState(true)
 
   const q = useQuery({
-    queryKey: ['preview', session?.providerId, session?.sourcePath, session?.lastActiveAt],
+    queryKey: previewKey(session),
     queryFn: () =>
-      api.previewSession({ providerId: session!.providerId, sourcePath: session!.sourcePath }),
+      api.previewSession(historyFile(session!)),
     enabled: session !== null,
     staleTime: 30 * 1000,
     gcTime: 45 * 1000
@@ -70,6 +72,7 @@ export function PreviewDrawer({
   const matches = usePreviewMatches(scrollRef, matchedKeyword, q.data?.messages)
   const hit = matches.active
 
+  const [exporting, setExporting] = useState(false)
   const [exportNote, setExportNote] = useState('')
   const [copiedAll, setCopiedAll] = useState(false)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -124,29 +127,20 @@ export function PreviewDrawer({
   useEffect(() => {
     return () => {
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
     }
   }, [])
 
-  const viewed = useRef<string | null>(null)
-  const scrollAnchor = useRef({ bottom: true, top: 0 })
-  // 同一文件刷新正文时保留正在阅读的位置。
-  useEffect(() => {
+  const scrollAnchor = useRef<{ bottom: boolean; top: number } | null>(null)
+  // App 按历史文件标识挂载抽屉。先恢复同一文件的阅读位置，
+  // 新关键词或主动切换匹配项时再由 usePreviewMatches 定位。
+  useLayoutEffect(() => {
     if (!q.data || !scrollRef.current) return
     const el = scrollRef.current
-    const frame = requestAnimationFrame(() => {
-      if (el.querySelector('[data-preview-hit]')) {
-        syncScrollEdgeState()
-        return
-      }
-      const viewKey = JSON.stringify([session?.providerId, session?.sourcePath, matchedKeyword])
-      const changed = viewed.current !== viewKey
-      el.scrollTop =
-        changed || scrollAnchor.current.bottom ? el.scrollHeight : scrollAnchor.current.top
-      viewed.current = viewKey
-      syncScrollEdgeState()
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [session?.providerId, session?.sourcePath, matchedKeyword, q.data, syncScrollEdgeState])
+    const anchor = scrollAnchor.current
+    el.scrollTop = !anchor || (anchor.bottom && !matchedKeyword) ? el.scrollHeight : anchor.top
+    syncScrollEdgeState()
+  }, [matchedKeyword, q.data, syncScrollEdgeState])
 
   const scrollToTop = useCallback(() => {
     const el = scrollRef.current
@@ -177,21 +171,24 @@ export function PreviewDrawer({
   useEffect(() => {
     if (!session || modalOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      const target = e.target as HTMLElement | null
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+      const target = e.target instanceof HTMLElement ? e.target : null
       if (
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
-          Boolean(target.closest('[data-terminal-stage], [role="menu"]')))
+          Boolean(target.closest('[data-terminal-stage], [role="menu"], dialog')))
       ) {
         return
       }
       if (e.key === 'Escape') {
         e.stopPropagation()
         onClose()
+      } else if (target?.closest('a[href], button, summary, [role="button"], [role="link"]')) {
+        // Leave activation and navigation to the focused control.
+        return
       } else if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         onNavigate(1)
@@ -204,7 +201,7 @@ export function PreviewDrawer({
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
-        !(target && target.tagName === 'BUTTON')
+        !e.repeat
       ) {
         e.preventDefault()
         onOpenTerminal(session)
@@ -219,14 +216,16 @@ export function PreviewDrawer({
 
   const convertTargets = conversionTargetsFor(session.providerId, availability)
   const exportFull = async () => {
+    if (exporting) return
+    setExporting(true)
+    setExportNote('')
     try {
-      const count = await api.exportSession({
-        providerId: session.providerId,
-        sourcePath: session.sourcePath
-      })
+      const count = await api.exportSession(historyFile(session))
       if (count != null) setExportNote('已导出 ' + count + ' 条消息')
     } catch (e) {
       setExportNote(String(e))
+    } finally {
+      setExporting(false)
     }
   }
   const hasMessages = turnGroups.length > 0
@@ -269,9 +268,9 @@ export function PreviewDrawer({
               type="button"
               title="导出完整对话为 Markdown"
               className="rounded p-1 hover:bg-[var(--sm-hover)]"
-              onClick={exportFull}
+              disabled={exporting} onClick={exportFull}
             >
-              <Download className="h-4 w-4" />
+              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
             </button>
             <button
               type="button"
@@ -343,7 +342,7 @@ export function PreviewDrawer({
               <button className="underline" disabled={refreshing} onClick={onRefresh}>
                 {refreshing ? '检测中…' : '重新检测'}
               </button>
-              <button className="underline" onClick={exportFull}>
+              <button className="underline" disabled={exporting} onClick={exportFull}>
                 导出完整对话
               </button>
             </div>
@@ -390,9 +389,9 @@ export function PreviewDrawer({
       )}
       {(exportNote || q.data?.warning || q.data?.truncated) && (
         <div role="status" className="px-4 py-1 text-xs text-[var(--sm-muted)]">
-          {exportNote ||
-            q.data?.warning ||
-            '预览最多显示 500 条、1 MiB。复制仅包含当前预览，可导出完整对话。'}
+          {exportNote && <div>{exportNote}</div>}
+          {q.data?.warning && <div>{q.data.warning}</div>}
+          {q.data?.truncated && <div>预览最多显示 500 条、1 MiB。复制仅包含当前预览，可导出完整对话。</div>}
         </div>
       )}
       <div className="relative min-h-0 flex-1">
@@ -456,7 +455,9 @@ export function PreviewDrawer({
 
       {/* 底部键盘引导栏（shrink-0 防止贴底裁切） */}
       <footer className="flex shrink-0 items-center justify-between border-t border-[var(--sm-border)] px-3.5 py-1.5 text-[11px] text-[var(--sm-muted)]">
-        <span>↑ / ↓ 连续预览相邻会话</span>
+        {outside === 'other' ? (
+          <button className="underline" onClick={() => onNavigate(1)}>不在当前列表 · 查看首项</button>
+        ) : <span>{outside ? '当前列表为空' : '↑ / ↓ 连续预览相邻会话'}</span>}
         <span>Enter 恢复 · Esc 关闭</span>
       </footer>
     </aside>

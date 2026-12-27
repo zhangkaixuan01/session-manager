@@ -36,6 +36,9 @@ jobs:
       - run: pnpm test:web
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: pnpm test
+      - if: runner.os == 'Windows'
+        name: Restore a disposable session and sidecar from the Recycle Bin
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --test sessions -- --ignored --exact recycle_bin_roundtrip_restores_session_and_sidecar
       - run: pnpm check:rust
       - name: Build native input driver with the application manifest
         run: cargo build --manifest-path src-tauri/Cargo.toml --features native-input --bin native_input

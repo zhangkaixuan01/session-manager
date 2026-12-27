@@ -1,13 +1,16 @@
 //! One stdio connection per pane. Only correlate replies to a request made
 //! here. Never forward stderr, history, tool output, reasoning or other threads.
-use super::super::claude_hook::{Control, Decision, Turn};
+mod controls;
+use super::super::claude_hook::Turn;
+use super::super::input::{INPUT_ERROR, INTERRUPT_UNCONFIRMED};
 use super::super::PtyEvent;
 use super::prompt::{self, Pending};
 use super::InlineImage;
 use crate::model::{Provider, Result};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::mpsc::SyncSender, time::Duration};
+use std::{collections::HashMap, sync::mpsc::SyncSender};
 use tauri::ipc::Channel;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const STALE: &str = "请求已处理、已过期或不属于当前会话。";
@@ -48,8 +51,14 @@ struct Active {
     pending: HashMap<String, Pending>,
     follow_up: Vec<Value>,
     response: String,
+    interrupt: Option<Interrupt>,
     stopped: bool,
     rejected: bool,
+}
+
+struct Interrupt {
+    id: u64,
+    notify: oneshot::Sender<Result<()>>,
 }
 
 pub(super) struct Session {
@@ -61,6 +70,7 @@ pub(super) struct Session {
     active: Option<Active>,
     gemini_command_title: bool,
     gemini_images: bool,
+    disconnected: bool,
     next: u64,
     tx: SyncSender<Value>,
     ui: Channel<PtyEvent>,
@@ -83,6 +93,7 @@ impl Session {
             active: None,
             gemini_command_title: false,
             gemini_images: false,
+            disconnected: false,
             next: 3,
             tx,
             ui,
@@ -163,6 +174,9 @@ impl Session {
         image: Option<InlineImage>,
         remote: Option<Turn>,
     ) -> Result<()> {
+        if self.disconnected {
+            return Err(INPUT_ERROR.into());
+        }
         let id = self.id.as_ref().ok_or(BUSY)?;
         if self.active.is_some() {
             return Err(BUSY.into());
@@ -203,10 +217,19 @@ impl Session {
             pending: HashMap::new(),
             follow_up: Vec::new(),
             response: String::new(),
+            interrupt: None,
             stopped: false,
             rejected: false,
         });
         Ok(())
+    }
+    pub fn writer_failed(&mut self) {
+        if self.disconnected {
+            return;
+        }
+        self.disconnected = true;
+        self.finish(Some(INPUT_ERROR));
+        self.emit(json!({"kind":"error","message":INPUT_ERROR}));
     }
     fn finish(&mut self, err: Option<&str>) {
         let Some(mut a) = self.active.take() else {
@@ -220,6 +243,13 @@ impl Session {
         }
         let failed = err.is_some() || a.rejected;
         let cancelled = err == Some(INTERRUPTED);
+        if let Some(stop) = a.interrupt.take() {
+            let _ = stop.notify.send(if cancelled {
+                Ok(())
+            } else {
+                Err("本轮已结束，请查看任务结果。".into())
+            });
+        }
         for id in a.pending.keys() {
             if let Some(t) = a.remote.as_ref().filter(|t| t.allow_prompts) {
                 let _ = t.events.send(json!({"id":id}));
@@ -241,94 +271,6 @@ impl Session {
             let _ = t.events.send(json!({"result":result}));
         }
         self.emit(json!({"kind":"end","failed":failed,"cancelled":cancelled,"body":body}));
-    }
-    pub fn control(&mut self, link: Option<&str>, action: Control) -> Result<()> {
-        let a = self.active.as_ref().ok_or(STALE)?;
-        if link.is_some() && link != a.remote.as_ref().map(|t| t.link.as_str()) {
-            return Err(STALE.into());
-        }
-        match action {
-            Control::Escape { turn: Some(turn) } if turn == a.key => self.stop(),
-            Control::Finish { turn } if turn == a.key => {
-                self.active.as_mut().unwrap().remote = None;
-                Ok(())
-            }
-            Control::Answer { turn, id, decision } if turn == a.key && !a.stopped => {
-                if link.is_some() && !a.remote.as_ref().is_some_and(|t| t.allow_prompts) {
-                    return Err(STALE.into());
-                }
-                let p = a
-                    .pending
-                    .get(&id)
-                    .filter(|p| link.is_none() || p.start.elapsed() < Duration::from_secs(300))
-                    .ok_or(STALE)?;
-                let cancel = matches!(decision, Decision::Cancel {});
-                let response = p.response(&decision)?;
-                if p.rpc_id.is_null() {
-                    if cancel {
-                        return self.stop();
-                    }
-                    let Decision::Answers { values } = decision else {
-                        return Err(STALE.into());
-                    };
-                    return self.continue_with_answers(&id, values);
-                }
-                self.send(json!({"id":p.rpc_id,"result":response}))?;
-                self.remove(&id);
-                if cancel {
-                    self.stop()?
-                }
-                Ok(())
-            }
-            _ => Err(STALE.into()),
-        }
-    }
-    // Async questions do not block the model. Wait for turn/completed before
-    // offering a continuation. Keep the same pane, receipt and turn key, so
-    // replies cannot be redirected by a later switch in the Feishu chat.
-    fn continue_with_answers(&mut self, id: &str, values: Vec<String>) -> Result<()> {
-        let text = format!("用户按问题顺序回答\n{}", json!(values));
-        if !super::valid_remote_text(&text) {
-            return Err("回答超过 8 KB，请精简内容。".into());
-        }
-        let request = self.next;
-        self.send(json!({"id":request,"method":"turn/start","params":{
-            "threadId":self.id,"input":[{"type":"text","text":text}]
-        }}))?;
-        self.next += 1;
-        self.remove(id);
-        let a = self.active.as_mut().ok_or(STALE)?;
-        a.request = request;
-        a.response.clear();
-        Ok(())
-    }
-    fn stop(&mut self) -> Result<()> {
-        let a = self.active.as_ref().ok_or(STALE)?;
-        if a.stopped {
-            return Err(STALE.into());
-        }
-        if a.pending.values().any(|p| p.rpc_id.is_null()) {
-            self.finish(Some(INTERRUPTED));
-            return Ok(());
-        }
-        if self.codex() {
-            if let Some(turn) = &a.turn_id {
-                self.send(json!({"id":self.next,"method":"turn/interrupt","params":{"threadId":self.id,"turnId":turn}}))?;
-                self.next += 1;
-            }
-        } else {
-            self.send(json!({"method":"session/cancel","params":{"sessionId":self.id}}))?;
-        }
-        // ACP may not unblock a permission request on session/cancel alone.
-        for id in a.pending.keys().cloned().collect::<Vec<_>>() {
-            if !self.codex() {
-                let req = &self.active.as_ref().ok_or(STALE)?.pending[&id];
-                self.send(json!({"id":req.rpc_id,"result":req.response(&Decision::Cancel{})?}))?;
-            }
-            self.remove(&id)
-        }
-        self.active.as_mut().unwrap().stopped = true;
-        Ok(())
     }
     fn remove(&mut self, id: &str) {
         if let Some(a) = &mut self.active {
@@ -401,6 +343,10 @@ impl Session {
         self.send(json!({"id":rpc_id,"result":result}))
     }
     pub fn read(&mut self, v: Value) -> Result<()> {
+        if self.disconnected {
+            return Ok(());
+        }
+        self.discard_expired_interrupt();
         let p = &v["params"];
         let m = v["method"].as_str().unwrap_or_default();
         if !m.is_empty() && !v["id"].is_null() {
@@ -424,6 +370,16 @@ impl Session {
                     _ => Ok(()),
                 };
             }
+            if self
+                .active
+                .as_ref()
+                .filter(|a| a.turn_id.is_some())
+                .and_then(|a| a.interrupt.as_ref())
+                .is_some_and(|s| s.id == id)
+            {
+                self.interrupt_result(v["error"].is_null() && v.get("result").is_some());
+                return Ok(());
+            }
             if self.active.as_ref().is_none_or(|a| a.request != id) {
                 return Ok(());
             }
@@ -432,10 +388,15 @@ impl Session {
                 self.finish(Some(FAILED))
             } else if self.codex() {
                 let a = self.active.as_mut().unwrap();
-                a.turn_id = Some(r["turn"]["id"].as_str().ok_or(FAILED)?.to_string());
-                if a.stopped {
-                    a.stopped = false;
-                    self.stop()?
+                if a.turn_id.is_some() {
+                    return Ok(());
+                }
+                let turn = r["turn"]["id"].as_str().ok_or(FAILED)?;
+                a.turn_id = Some(turn.to_string());
+                if let Some(id) = a.interrupt.as_ref().map(|s| s.id) {
+                    if self.request_interrupt(id, turn).is_err() {
+                        self.interrupt_result(false);
+                    }
                 }
             } else {
                 let err = match r["stopReason"].as_str() {
@@ -505,6 +466,9 @@ impl Session {
                 && p["turn"]["status"] == "completed"
             {
                 if let Some(req) = prompt::follow_up(&a.follow_up, &self.cwd) {
+                    if let Some(stop) = a.interrupt.take() {
+                        let _ = stop.notify.send(Err(INTERRUPT_UNCONFIRMED.into()));
+                    }
                     a.follow_up.clear();
                     a.turn_id = None;
                     for id in a.pending.keys().cloned().collect::<Vec<_>>() {

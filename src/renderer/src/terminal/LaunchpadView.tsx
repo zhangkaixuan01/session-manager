@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { ArrowUpRight, FolderOpen, GitBranch, MessagesSquare, SquareTerminal } from 'lucide-react'
 import type { ProviderAvailability, PtyLaunchKind } from '@shared/types'
 import { ProviderLogo } from '../components/ProviderLogo'
-import { baseName, isImeComposing } from '../utils'
+import { isImeComposing } from '../utils'
+import { directoryLabels } from '../components/paletteLabels'
 import { LinkLaunch } from '../feishu/LinkLaunch'
 import { useProjectShared } from '../feishu/paneInfo'
 
@@ -27,6 +28,7 @@ export function LaunchpadView({
   const [worktreeName, setWorktreeName] = useState('')
   const [showLink, setShowLink] = useState(false)
   const shared = useProjectShared(selectedDir)
+  const dirLabels = directoryLabels([...recentDirs, selectedDir])
   const mod = isMac ? '⌘' : 'Ctrl+'
   const { installed } = availability
   const anyCliInstalled = installed.claude || installed.codex || installed.gemini
@@ -53,7 +55,7 @@ export function LaunchpadView({
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" />
               <span className="truncate font-mono text-[11.5px]">
-                {selectedDir ? baseName(selectedDir) : '~'}
+                {dirLabels.get(selectedDir) || '~'}
               </span>
               <span className="text-[11px] text-[var(--sm-muted)]">切换</span>
             </button>
@@ -63,7 +65,9 @@ export function LaunchpadView({
             <div className="flex flex-wrap items-center gap-1">
               <span className="mr-1 text-[11px] text-[var(--sm-faint)]">最近</span>
               {recentDirs.slice(0, 5).map((dir) => {
-                const active = dir.toLowerCase() === selectedDir.toLowerCase()
+                const active = isMac
+                  ? dir === selectedDir
+                  : dir.toLowerCase() === selectedDir.toLowerCase()
                 return (
                   <button
                     key={dir}
@@ -76,7 +80,7 @@ export function LaunchpadView({
                         : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]'
                     }`}
                   >
-                    {baseName(dir)}
+                    {dirLabels.get(dir)}
                   </button>
                 )
               })}
@@ -242,12 +246,17 @@ export function LaunchpadView({
                 <MessagesSquare size={16} className="text-blue-500" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-medium text-[var(--sm-fg)]">飞书联动会话</span>
+                <span className="block text-[13px] font-medium text-[var(--sm-fg)]">
+                  飞书联动会话
+                </span>
                 <span className="block truncate text-[11.5px] text-[var(--sm-muted)]">
                   查看可用的审批类型，选择原生终端或联动模式
                 </span>
               </span>
-              <ArrowUpRight size={14} className="text-[var(--sm-faint)] group-hover:text-[var(--sm-fg)]" />
+              <ArrowUpRight
+                size={14}
+                className="text-[var(--sm-faint)] group-hover:text-[var(--sm-fg)]"
+              />
             </button>
           )}
           {showLink && (

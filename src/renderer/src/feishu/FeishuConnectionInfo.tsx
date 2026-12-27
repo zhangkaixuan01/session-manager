@@ -1,47 +1,114 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Clipboard, Check } from 'lucide-react'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { services, errorCode } from './connectionChecks'
 import type { FeishuState } from './useFeishu'
 
+function Pairing({
+  code,
+  expiresAt,
+  refresh
+}: {
+  code: string
+  expiresAt: number
+  refresh: () => Promise<void>
+}) {
+  const [now, setNow] = useState(Date.now)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000))
+  const expired = !code || !seconds
+  const pair = '配对 ' + code
+  useEffect(() => {
+    if (expired) return
+    const tick = () => setNow(Date.now())
+    const timer = window.setInterval(tick, 1000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [expired])
+  async function copy() {
+    if (Date.now() >= expiresAt) {
+      setNow(Date.now())
+      return
+    }
+    setError('')
+    try {
+      await writeText(pair)
+      setCopied(true)
+    } catch {
+      setError('请选中配对指令手动复制。')
+    }
+  }
+  return (
+    <div className="rounded-lg bg-blue-500/10 p-3">
+      {expired ? (
+        <div className="flex items-center justify-between gap-2">
+          <span>配对码已过期</span>
+          <button
+            type="button"
+            className="text-blue-500 disabled:opacity-50"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true)
+              setError('')
+              void refresh()
+                .catch(() => setError('刷新失败，请检查连接后重试。'))
+                .finally(() => setBusy(false))
+            }}
+          >
+            {busy ? '刷新中…' : '刷新配对码'}
+          </button>
+        </div>
+      ) : (
+        <>
+          <p>在飞书私聊机器人，发送以下配对指令。请勿转发。</p>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <code className="select-text text-sm">{pair}</code>
+            <span className="text-[var(--sm-muted)] tabular-nums">
+              剩余 {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+            </span>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-blue-500"
+              onClick={copy}
+            >
+              {copied ? <Check size={14} /> : <Clipboard size={14} />}
+              {copied ? '已复制' : '复制'}
+            </button>
+          </div>
+        </>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-red-500">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function FeishuConnectionInfo({
   status,
   selfCheck,
+  refreshPairing,
   onEdit
-}: Pick<FeishuState, 'status' | 'selfCheck'> & { onEdit: () => void }) {
-  const [copied, setCopied] = useState(false)
-  const [copyFailed, setCopyFailed] = useState(false)
-  const pair = '配对 ' + status.code
+}: Pick<FeishuState, 'status' | 'selfCheck' | 'refreshPairing'> & { onEdit: () => void }) {
   const { settings, checks } = status
   const paired = status.phase === 'paired'
   const editable = paired || (status.phase === 'retry' && !!checks?.success.paired)
   return (
     <>
       {status.phase === 'online' && (
-        <div className="rounded-lg bg-blue-500/10 p-3">
-          <p>在飞书私聊机器人，10 分钟内发送以下配对指令。</p>
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <code className="select-text text-sm">{pair}</code>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-blue-500"
-              onClick={() =>
-                void writeText(pair)
-                  .then(() => setCopied(true))
-                  .catch(() => setCopyFailed(true))
-              }
-            >
-              {copied ? <Check size={14} /> : <Clipboard size={14} />}
-              {copied ? '已复制' : '复制'}
-            </button>
-          </div>
-          <p className="mt-2 text-[var(--sm-muted)]">请勿转发。超时请断开重连。</p>
-        </div>
-      )}
-      {copyFailed && status.phase === 'online' && (
-        <p role="alert" className="text-red-500">
-          请选中配对指令手动复制。
-        </p>
+        <Pairing
+          key={status.code}
+          code={status.code ?? ''}
+          expiresAt={status.codeExpiresAt ?? 0}
+          refresh={refreshPairing}
+        />
       )}
       {paired && (
         <p className="rounded-lg bg-emerald-500/10 p-2.5 leading-5">

@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
-import { addDailyTodo, toggleDailyTodo } from './todoModel'
+import { addDailyTodo, toggleDailyTodo, type MutateTodos } from './todoModel'
 
 export function useTodoEditing({
-  setSelectedDate,
-  setItems,
-  todayKeyRef
+  mutate,
+  itemsRef
 }: {
-  setSelectedDate: React.Dispatch<React.SetStateAction<string>>
-  setItems: React.Dispatch<React.SetStateAction<TodoItem[]>>
-  todayKeyRef: React.RefObject<string>
+  mutate: MutateTodos
+  itemsRef: React.RefObject<TodoItem[]>
 }) {
   const draftKey = 'sm-new-todo-draft-v1'
   const [newText, setNewText] = useState(() => {
@@ -20,11 +18,18 @@ export function useTodoEditing({
     }
   })
   const [draftError, setDraftError] = useState('')
+  const storedDraft = useRef(newText)
   const composing = useRef(false)
-  useEffect(() => {
+  // Expose storage failures before an outstanding close/upgrade flush resumes.
+  useLayoutEffect(() => {
+    if (newText === storedDraft.current) {
+      setDraftError('')
+      return
+    }
     try {
       if (newText) localStorage.setItem(draftKey, newText)
       else localStorage.removeItem(draftKey)
+      storedDraft.current = newText
       setDraftError('')
     } catch {
       setDraftError(newText ? '待办输入草稿保存失败，请复制或提交后再退出' : '')
@@ -32,6 +37,13 @@ export function useTodoEditing({
   }, [newText])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
+  const [deleted, setDeleted] = useState<TodoItem[]>([])
+  const lastDeleted = deleted.at(-1)
+  useEffect(() => {
+    if (!lastDeleted) return
+    const timer = window.setTimeout(() => setDeleted([]), 8000)
+    return () => window.clearTimeout(timer)
+  }, [lastDeleted])
 
   const editInputRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -47,25 +59,33 @@ export function useTodoEditing({
   const handleAddTodo = useCallback(() => {
     const trimmed = newText.trim()
     if (!trimmed) return
-    const targetDate = todayKeyRef.current
-    const now = Date.now()
-    setItems((prev) => addDailyTodo(prev, trimmed, targetDate, now))
-    setSelectedDate(targetDate)
+    mutate((items, day, now) => addDailyTodo(items, trimmed, day, now))
     setNewText('')
-  }, [newText])
+  }, [mutate, newText])
 
   const handleToggleComplete = useCallback((id: string) => {
-    const currToday = todayKeyRef.current
-    const now = Date.now()
-    setItems((prev) => toggleDailyTodo(prev, id, currToday, now))
-  }, [])
+    mutate((items, day, now) => toggleDailyTodo(items, id, day, now))
+  }, [mutate])
 
   const handleDeleteTodo = useCallback((id: string) => {
-    setItems((prev) => {
-      const next = prev.filter((it) => it.id !== id)
-      return next
+    const item = itemsRef.current.find((it) => it.id === id)
+    if (!item) return
+    setDeleted((prev) => [...prev.slice(-19), item])
+    mutate((items) => items.filter((it) => it.id !== id))
+  }, [itemsRef, mutate])
+
+  const undoDelete = useCallback(() => {
+    if (!lastDeleted) return
+    setDeleted((prev) => prev.slice(0, -1))
+    mutate((items, day) => {
+      if (items.some((it) => it.id === lastDeleted.id)) return items
+      const restored =
+        !lastDeleted.completed && lastDeleted.activeDate < day
+          ? { ...lastDeleted, activeDate: day }
+          : lastDeleted
+      return [...items, restored]
     })
-  }, [])
+  }, [lastDeleted, mutate])
 
   const commitInlineEdit = useCallback(() => {
     if (!editingId) return
@@ -73,11 +93,10 @@ export function useTodoEditing({
     const targetId = editingId
     setEditingId(null)
     if (!trimmed) return
-    setItems((prev) => {
-      const next = prev.map((it) => (it.id === targetId ? { ...it, text: trimmed } : it))
-      return next
-    })
-  }, [editingId, editingText])
+    mutate((prev) =>
+      prev.map((it) => (it.id === targetId && it.text !== trimmed ? { ...it, text: trimmed } : it))
+    )
+  }, [editingId, editingText, mutate])
 
   return {
     newText,
@@ -92,6 +111,8 @@ export function useTodoEditing({
     handleAddTodo,
     handleToggleComplete,
     handleDeleteTodo,
+    lastDeleted,
+    undoDelete,
     commitInlineEdit
   }
 }

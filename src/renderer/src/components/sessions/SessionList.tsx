@@ -2,8 +2,9 @@ import { useMemo, useLayoutEffect, useRef, useState, useImperativeHandle } from 
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
-import { sessionKey, type groupByProject } from '../../utils'
+import { historyKey, projectRootFromCwd, sessionKey, type groupByProject } from '../../utils'
 import { SessionCardRow } from './SessionCardRow'
+import { directoryLabels } from '../paletteLabels'
 import type { SessionDrawerProps } from './drawerTypes'
 import type { useSessionMenus } from './useSessionMenus'
 
@@ -58,13 +59,18 @@ export function SessionList({
     providerFilter
   } = options
   const { rowMenu, setRowMenu, toggleRowMenu } = menus
+  // Use all projects so narrowing a search doesn't change a project's name.
+  const projectLabels = useMemo(
+    () => directoryLabels(options.allSessions.map((s) => projectRootFromCwd(s.projectDir))),
+    [options.allSessions]
+  )
   const { rows, height } = useMemo(() => {
     const rows: Row[] = []
     let height = 0
     const add = (session: SessionMeta) => {
       rows.push({
         session,
-        key: sessionKey(session) + ':' + session.sourcePath,
+        key: historyKey(session),
         top: height,
         height: 51
       })
@@ -124,7 +130,7 @@ export function SessionList({
   const lastPreview = useRef<string | null>(null)
   useLayoutEffect(() => {
     if (previewingId && lastPreview.current !== previewingId) {
-      const row = rows.find((r) => 'session' in r && sessionKey(r.session) === previewingId)
+      const row = rows.find((r) => 'session' in r && historyKey(r.session) === previewingId)
       if (row) reveal(row)
     }
     lastPreview.current = previewingId
@@ -176,7 +182,7 @@ export function SessionList({
       return
     }
     focusRow(next)
-    if (previewingId && 'session' in row && sessionKey(row.session) !== previewingId)
+    if (previewingId && 'session' in row && historyKey(row.session) !== previewingId)
       actions.onPreview(row.session)
   }
 
@@ -222,7 +228,7 @@ export function SessionList({
                       <ChevronDown className="h-3 w-3 shrink-0 text-[var(--sm-faint)]" />
                     )}
                     <span className="truncate font-medium text-[var(--sm-fg-subtle)]">
-                      {g.label}
+                      {projectLabels.get(g.dir) ?? g.label}
                     </span>
                     {g.needsInputCount > 0 ? (
                       <span
@@ -240,7 +246,7 @@ export function SessionList({
                     <button
                       type="button"
                       tabIndex={tabIndex}
-                      title={`在 ${g.label} 目录新建终端`}
+                      title={`在 ${g.dir} 目录新建终端`}
                       onClick={() => actions.onNewTerminalInDir(g.dir)}
                       className=" pointer-events-none inline-flex rounded p-0.5 text-[var(--sm-muted)] opacity-0 transition-opacity hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)] group-focus-within/grp:opacity-100 group-focus-within/grp:pointer-events-auto group-hover/grp:pointer-events-auto group-hover/grp:opacity-100"
                     >
@@ -258,11 +264,12 @@ export function SessionList({
                   rowKey={row.key}
                   session={s}
                   showProjectName={!grouped}
-                  selectedForPreview={previewingId === sessionKey(s)}
+                  projectLabel={projectLabels.get(projectRootFromCwd(s.projectDir))}
+                  selectedForPreview={previewingId === historyKey(s)}
                   isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
                   boundLiveState={boundSessionStates?.get(sessionKey(s))}
                   matchedSnippet={
-                    keyword.trim().length >= 2 ? contentMatches?.[sessionKey(s)] : undefined
+                    keyword.trim().length >= 2 ? contentMatches?.[historyKey(s)] : undefined
                   }
                   menuOpen={rowMenu?.key === row.key}
                   onToggleMenu={toggleRowMenu}

@@ -2,11 +2,10 @@ use crate::model::Result;
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use super::MAX_PREVIEW_BYTES;
+use super::{looks_binary, BINARY_PROBE_LEN, MAX_PREVIEW_BYTES};
 
-const LINK_BINARY_PROBE_LEN: usize = 512;
 const MAX_PROJECT_DOCS: usize = 36;
 const MAX_LINK_CANDIDATES: usize = 24;
 
@@ -73,7 +72,10 @@ fn scan_dir_shallow(
         if !ft.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(name) = entry.file_name().into_string() else {
+            // A lossy replacement can resolve to another existing file.
+            continue;
+        };
         let rel = if prefix.is_empty() {
             name
         } else {
@@ -104,20 +106,19 @@ fn scan_dir_shallow(
 
 /// 快速列出当前终端目录下的常用文档与配置文件（仅扫根目录 + `docs/` + `doc/` + `.claude/` 一层，耗时 <1ms）
 pub fn list_project_docs(raw_dir: &str) -> Result<Vec<ProjectDocEntry>> {
-    let trimmed = raw_dir.trim();
-    if trimmed.is_empty() {
+    if raw_dir.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let root = PathBuf::from(trimmed);
+    let root = Path::new(raw_dir);
     if !root.is_dir() {
         return Ok(Vec::new());
     }
     let mut collected = Vec::new();
-    scan_dir_shallow(&root, &root, "", &mut collected);
+    scan_dir_shallow(root, root, "", &mut collected);
     for sub in ["docs", "doc", ".claude"] {
         let sub_dir = root.join(sub);
         if sub_dir.is_dir() {
-            scan_dir_shallow(&root, &sub_dir, sub, &mut collected);
+            scan_dir_shallow(root, &sub_dir, sub, &mut collected);
         }
     }
     collected.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -183,102 +184,97 @@ fn is_known_binary_extension(path: &Path) -> bool {
     )
 }
 
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !matches!(
-                    out.components().next_back(),
-                    Some(Component::RootDir | Component::Prefix(_)) | None
-                ) {
-                    out.pop();
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 fn verify_text_file(candidate: &Path) -> Option<String> {
-    if is_known_binary_extension(candidate) {
+    // Resolve .. *after* following any symlink in the previous component.
+    // Verify precisely the object we return to the editor.
+    let path = fs::canonicalize(candidate).ok()?;
+    if is_known_binary_extension(&path) {
         return None;
     }
-    let meta = fs::metadata(candidate).ok()?;
+    let meta = fs::metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > MAX_PREVIEW_BYTES {
         return None;
     }
     if meta.len() > 0 {
-        let mut f = File::open(candidate).ok()?;
-        let mut probe = [0u8; LINK_BINARY_PROBE_LEN];
-        let n = f.read(&mut probe).ok()?;
-        if probe[..n].contains(&0) {
+        let mut probe = Vec::with_capacity(BINARY_PROBE_LEN);
+        File::open(&path)
+            .ok()?
+            .take(BINARY_PROBE_LEN as u64)
+            .read_to_end(&mut probe)
+            .ok()?;
+        if looks_binary(&probe) {
             return None;
         }
     }
-    let cleaned = normalize_lexical_path(candidate);
-    Some(cleaned.to_string_lossy().into_owned())
+    path.into_os_string().into_string().ok()
 }
 
-fn resolve_single_doc_link(base_dir: Option<&Path>, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 512
-        || trimmed.contains("://") && !trimmed.starts_with("file://")
-        || trimmed.chars().any(char::is_control)
+fn local_file_uri(rest: &str) -> Option<PathBuf> {
+    // Do not use URL path normalization here, since it collapses symlink/..
+    // before the filesystem can apply its own semantics.
+    if rest.starts_with(['/', '\\'])
+        || rest.contains(['?', '#'])
+        || rest.match_indices('%').any(|(i, _)| {
+            !rest
+                .as_bytes()
+                .get(i + 1..i + 3)
+                .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+        })
     {
         return None;
     }
-
-    let unprefixed: String = if let Some(rest) = trimmed.strip_prefix("file:///") {
-        if cfg!(windows)
-            && rest.as_bytes().get(1) == Some(&b':')
-            && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        {
-            rest.replace('/', "\\")
-        } else {
-            format!("/{rest}")
-        }
-    } else if trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        let home = dirs::home_dir()?;
-        home.join(&trimmed[2..]).to_string_lossy().into_owned()
+    let decoded = percent_encoding::percent_decode_str(rest)
+        .decode_utf8()
+        .ok()?;
+    if decoded.chars().any(char::is_control) || decoded.starts_with(['/', '\\']) {
+        return None;
+    }
+    let path = if cfg!(windows) {
+        PathBuf::from(decoded.replace('/', "\\"))
     } else {
-        trimmed.to_owned()
+        PathBuf::from(format!("/{decoded}"))
     };
+    path.is_absolute().then_some(path)
+}
 
-    let candidate_path = Path::new(&unprefixed);
-    if candidate_path.is_absolute() {
-        return verify_text_file(candidate_path);
+fn resolve_single_doc_link(base_dir: Option<&Path>, raw: &str) -> Option<String> {
+    if raw.trim().is_empty() || raw.len() > 2048 || raw.chars().any(char::is_control) {
+        return None;
     }
-
-    let cwd = base_dir?;
-    if let Some(found) = verify_text_file(&cwd.join(candidate_path)) {
-        return Some(found);
-    }
-    // 兼容 git diff 输出中的 `a/src/...` 与 `b/src/...` 前缀
-    if let Some(stripped) = unprefixed
-        .strip_prefix("a/")
-        .or_else(|| unprefixed.strip_prefix("b/"))
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:///"))
     {
-        if !stripped.is_empty() {
-            if let Some(found) = verify_text_file(&cwd.join(stripped)) {
-                return Some(found);
-            }
-        }
+        return verify_text_file(&local_file_uri(&raw[8..])?);
     }
-    None
+    if raw.contains("://") {
+        return None;
+    }
+    if raw.starts_with("~/") || raw.starts_with("~\\") {
+        return verify_text_file(&dirs::home_dir()?.join(&raw[2..]));
+    }
+    let candidate = Path::new(raw);
+    if candidate.is_absolute() {
+        return verify_text_file(candidate);
+    }
+    let cwd = base_dir?;
+    let primary = cwd.join(candidate);
+    if !matches!(fs::symlink_metadata(&primary), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return verify_text_file(&primary);
+    }
+    // git diff prefixes apply only when there is no literal source file.
+    let stripped = raw.strip_prefix("a/").or_else(|| raw.strip_prefix("b/"))?;
+    verify_text_file(&cwd.join(stripped))
 }
 
 /// 批量校验终端行内疑似文件路径是否对应真实存在的纯文本文件（用于终端 Ctrl+点击零误判打开）
 pub fn resolve_doc_links(raw_cwd: &str, candidates: &[String]) -> Vec<Option<String>> {
     let base_dir = {
-        let t = raw_cwd.trim();
-        if t.is_empty() {
+        if raw_cwd.trim().is_empty() {
             None
         } else {
-            let p = PathBuf::from(t);
+            let p = PathBuf::from(raw_cwd);
             p.is_dir().then_some(p)
         }
     };

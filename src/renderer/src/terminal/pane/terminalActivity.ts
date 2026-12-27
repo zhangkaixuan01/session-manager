@@ -21,6 +21,8 @@ export class TerminalActivity {
 
   lastActivityAt = Date.now()
   lastUserInputAt = 0
+  decisionEpoch = 0
+  outputPending = false
   readonly draft = new TerminalDraft()
   lastUserKeyAt = 0
   lastTurnArmedAt = 0
@@ -50,12 +52,11 @@ export class TerminalActivity {
     this.programStatusAgent = null
   }
 
-  advanceTurn(now = Date.now(), armFallback = false) {
-    this.turnSeq += 1
-    this.lastTurnArmedAt = now
-    this.draft.reset()
-    this.doneSettledAt = 0
-    this.recentOutputTail = ''
+  clearTurnTimers() {
+    if (this.outputIdleTimer) {
+      clearTimeout(this.outputIdleTimer)
+      this.outputIdleTimer = null
+    }
     if (this.promptCheckTimer) {
       clearTimeout(this.promptCheckTimer)
       this.promptCheckTimer = null
@@ -64,15 +65,21 @@ export class TerminalActivity {
       clearTimeout(this.titleRestTimer)
       this.titleRestTimer = null
     }
-    if (armFallback) this.fallbackTurnArmed = true
+  }
+
+  advanceTurn(now = Date.now(), armFallback = false) {
+    this.clearTurnTimers()
+    this.turnSeq += 1
+    this.lastTurnArmedAt = now
+    this.draft.reset()
+    this.doneSettledAt = 0
+    this.recentOutputTail = ''
+    this.fallbackTurnArmed = armFallback
   }
 
   maybeArmTurnOnProtocolWork() {
     const curr = this.latestRef.current.pane
-    const settledAll =
-      this.turnSeq === 0 ||
-      (curr.settledDoneTurnSeq ?? 0) >= this.turnSeq ||
-      (curr.settledNeedsInputTurnSeq ?? 0) >= this.turnSeq
+    const settledAll = this.turnSeq === 0 || (curr.settledDoneTurnSeq ?? 0) >= this.turnSeq
     const now = Date.now()
     if (
       settledAll &&
@@ -87,9 +94,7 @@ export class TerminalActivity {
     this.disposed = true
     if (this.macCwdTimer) clearTimeout(this.macCwdTimer)
 
-    if (this.outputIdleTimer) clearTimeout(this.outputIdleTimer)
-    if (this.promptCheckTimer) clearTimeout(this.promptCheckTimer)
-    if (this.titleRestTimer) clearTimeout(this.titleRestTimer)
+    this.clearTurnTimers()
   }
 }
 

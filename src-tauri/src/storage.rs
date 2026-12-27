@@ -11,6 +11,10 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[derive(Debug, Clone)]
 pub struct Roots {
@@ -134,22 +138,8 @@ impl Roots {
             if uuid::Uuid::parse_str(id).is_err() {
                 return Err("sessionId 无效".into());
             }
-            let header_id = head(&p, 40)?.iter().find_map(|v| match provider {
-                Provider::Claude => v["sessionId"].as_str().map(str::to_owned),
-                Provider::Codex if v["type"] == "session_meta" => v["payload"]["id"]
-                    .as_str()
-                    .or(v["payload"]["session_id"].as_str())
-                    .map(str::to_owned),
-                _ => None,
-            });
-            let named = match provider {
-                Provider::Claude => name == format!("{id}.jsonl"),
-                Provider::Codex => {
-                    name.ends_with(&format!("-{id}.jsonl"))
-                        || name.ends_with(&format!("-{id}.jsonl.zst"))
-                }
-                Provider::Gemini => unreachable!(),
-            };
+            let header_id = history_header(provider, &p)?;
+            let named = standard_history_name(provider, name, id);
             if !named || header_id.as_deref().is_some_and(|actual| actual != id) {
                 return Err("会话文件与 sessionId 不匹配".into());
             }
@@ -158,13 +148,60 @@ impl Roots {
     }
 }
 
+pub(crate) fn history_header(provider: Provider, p: &Path) -> Result<Option<String>> {
+    match provider {
+        Provider::Gemini => crate::gemini::read_header_session_id(p),
+        Provider::Claude => Ok(head_skipping(
+            p,
+            40,
+            "{\"type\":\"file-history-snapshot\"",
+            2 * 1024 * 1024,
+        )?
+        .iter()
+        .find_map(|v| v["sessionId"].as_str().map(str::to_owned))),
+        Provider::Codex => Ok(head(p, 40)?.iter().find_map(|v| {
+            if v["type"] != "session_meta" {
+                return None;
+            }
+            v["payload"]["id"]
+                .as_str()
+                .or(v["payload"]["session_id"].as_str())
+                .map(str::to_owned)
+        })),
+    }
+}
+
+pub(crate) fn standard_history_name(provider: Provider, name: &str, id: &str) -> bool {
+    match provider {
+        Provider::Claude => name == format!("{id}.jsonl"),
+        Provider::Codex => {
+            name.ends_with(&format!("-{id}.jsonl")) || name.ends_with(&format!("-{id}.jsonl.zst"))
+        }
+        Provider::Gemini => crate::gemini::filename_matches_session_id(name, id),
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 pub struct ScanIssues {
     pub count: usize,
     pub first: Option<String>,
+    #[serde(skip)]
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl ScanIssues {
+    pub(crate) fn cancellable(token: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelled: Some(token),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.cancelled
+            .as_ref()
+            .is_some_and(|token| token.load(Ordering::Relaxed))
+    }
+
     pub fn record(&mut self, path: &Path, error: impl std::fmt::Display) {
         self.count += 1;
         if self.first.is_none() {
@@ -174,6 +211,9 @@ impl ScanIssues {
 
     pub fn entries(&mut self, root: &Path) -> Vec<(PathBuf, fs::FileType)> {
         let mut result = Vec::new();
+        if self.stopped() {
+            return result;
+        }
         match fs::read_dir(root) {
             // Some platforms return NotFound for read_dir on a regular file.
             Err(e)
@@ -182,6 +222,9 @@ impl ScanIssues {
             Err(e) => self.record(root, e),
             Ok(entries) => {
                 for entry in entries {
+                    if self.stopped() {
+                        break;
+                    }
                     match entry.and_then(|v| Ok((v.path(), v.file_type()?))) {
                         Ok((path, kind)) if !kind.is_symlink() => result.push((path, kind)),
                         Ok(_) => (),
@@ -196,6 +239,9 @@ impl ScanIssues {
     pub fn files(&mut self, root: &Path) -> Vec<PathBuf> {
         let mut result = Vec::new();
         for (path, kind) in self.entries(root) {
+            if self.stopped() {
+                break;
+            }
             if kind.is_dir() {
                 result.extend(self.files(&path));
             } else if kind.is_file() {
@@ -254,8 +300,10 @@ pub fn resolve_git_branch(dir: &Path) -> Option<String> {
     None
 }
 
-pub fn normalize_dir_key(dir: &str) -> String {
-    let raw = dir.trim();
+pub fn normalize_dir_key(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
     let mut trimmed = raw.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() && !raw.is_empty() {
         trimmed = &raw[..1];
@@ -299,6 +347,10 @@ pub fn truncate(s: &str, max: usize) -> String {
 }
 
 pub fn append(p: &Path, value: &Value) -> Result<()> {
+    append_limited(p, value, u64::MAX)
+}
+
+pub(crate) fn append_limited(p: &Path, value: &Value, limit: u64) -> Result<()> {
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -320,6 +372,9 @@ pub fn append(p: &Path, value: &Value) -> Result<()> {
     }
     serde_json::to_writer(&mut data, value).map_err(|e| e.to_string())?;
     data.push(b'\n');
+    if len.saturating_add(data.len() as u64) > limit {
+        return Err("追加标题后文件将超过 64 MiB 读取上限，未修改文件".into());
+    }
     file.write_all(&data).map_err(|e| e.to_string())
 }
 

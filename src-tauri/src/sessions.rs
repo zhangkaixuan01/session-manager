@@ -3,8 +3,10 @@ mod dialog;
 mod live;
 mod scan;
 mod search;
+mod visibility;
 
-pub use cache::Cache;
+pub use cache::{content_revision, Cache};
+pub(crate) use dialog::dialog_checked;
 pub use dialog::{dialog, preview};
 pub use live::{
     ambiguous_use, invalidate_process_snapshot, live, live_by_pid, live_by_pid_with_system,
@@ -12,7 +14,9 @@ pub use live::{
 };
 pub(crate) use scan::scan_checked;
 pub use scan::{scan, scan_with_known_dirs};
+pub(crate) use search::{cancel_search, search_with_token, start_search};
 pub use search::{search_contents, search_filtered, SearchResults};
+pub(crate) use visibility::conversion_records;
 
 use crate::db;
 use crate::model::Provider;
@@ -30,7 +34,13 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid uuid regex")
 });
 
-static REMINDER_RE: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) fn session_file_id(path: &Path) -> Option<&str> {
+    UUID_RE
+        .find(path.file_name()?.to_str()?)
+        .map(|id| id.as_str())
+}
+
+pub(crate) static REMINDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<system-reminder>.*?</system-reminder>").expect("valid reminder regex")
 });
 
@@ -154,6 +164,12 @@ fn has_image_path(s: &str) -> bool {
         })
 }
 
+// Never give a rename field a clipped or reflowed copy of a saved title.
+// Keep the same privacy boundary as list metadata for image directives.
+pub(crate) fn editable_title(s: &str) -> Option<String> {
+    (s.len() <= 512 && !s.chars().any(char::is_control) && !has_image_path(s)).then(|| s.to_owned())
+}
+
 pub(crate) fn session_excerpt(s: &str, max: usize) -> String {
     if !has_image_path(s) {
         return storage::truncate(s, max);
@@ -199,20 +215,22 @@ pub fn resolve_saved_title(
         let titles = db::titles(roots);
         return titles
             .get(session_id)
-            .map(|t| session_excerpt(t, 160))
+            .map(|t| editable_title(t).unwrap_or_else(|| session_excerpt(t, 160)))
             .filter(|s| !s.is_empty());
     }
     if provider == Provider::Gemini {
         let mut resolver = crate::gemini::ProjectResolver::load(roots);
         let s = crate::gemini::scan_file(path, &mut resolver).ok()??;
-        return (s.title_source == "custom").then_some(s.title).flatten();
+        return (s.title_source == "custom")
+            .then_some(s.editable_title.or(s.title))
+            .flatten();
     }
     let Ok(meta) = scan_file(path, Provider::Claude) else {
         return None;
     };
     let s = meta?;
     if s.title_source == "custom" || s.title_source == "auto" {
-        s.title
+        s.editable_title.or(s.title)
     } else {
         None
     }

@@ -194,6 +194,7 @@ export function useDocumentSave({
                   savedContent: content,
                   baseVersion: result.version,
                   mtimeMs: result.mtimeMs,
+                  sizeBytes: result.sizeBytes,
                   lineEnding,
                   hasBom,
                   readOnly: false,

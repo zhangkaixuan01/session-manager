@@ -24,7 +24,25 @@ import type {
   UpdateProgressEvent
 } from '@shared/types'
 
-type FileArgs = { providerId: ProviderId; sourcePath: string }
+let searchSequence = 0
+
+export type ExitStatus = { revision: number; busy: boolean; uncertain: boolean }
+
+type FileArgs = Pick<SessionMeta, 'providerId' | 'sourcePath' | 'sessionId' | 'contentRevision'>
+export function historyFile(s: SessionMeta): FileArgs {
+  const { providerId, sourcePath, sessionId, contentRevision } = s
+  return { providerId, sourcePath, sessionId, contentRevision }
+}
+
+export function previewKey(s: SessionMeta | null) {
+  return [
+    'preview',
+    s?.providerId,
+    s?.sessionId,
+    s?.sourcePath,
+    s?.contentRevision ?? s?.lastActiveAt
+  ]
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -67,12 +85,27 @@ export const api = {
   searchSessionContents: (
     query: string,
     scope: 'sidebar' | 'palette',
-    provider: ProviderId | 'all' = 'all'
-  ) =>
-    invoke<{ hits: Record<string, string>; incomplete: number; limited: boolean }>(
-      'search_session_contents',
-      { query, scope, provider: provider === 'all' ? null : provider }
-    ),
+    provider: ProviderId | 'all',
+    signal: AbortSignal
+  ) => {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    const requestId = String(++searchSequence)
+    const cancel = () => {
+      void invoke('cancel_session_search', { scope, requestId }).catch(() => {})
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    return invoke<{
+      hits: Record<string, string>
+      bySource?: Record<string, string>
+      incomplete: number
+      limited: boolean
+    }>('search_session_contents', {
+      query,
+      scope,
+      requestId,
+      provider: provider === 'all' ? null : provider
+    }).finally(() => signal.removeEventListener('abort', cancel))
+  },
 
   convertSession: (
     args: FileArgs & { sessionId: string; targetProvider?: ProviderId; title?: string }
@@ -92,7 +125,8 @@ export const api = {
 
   readDocFile: (path: string) => invoke<DocFilePayload>('read_doc_file', { path }),
 
-  statDocFile: (path: string) => invoke<DocFileStat>('stat_doc_file', { path }),
+  statDocFile: (path: string, checkVersion = false) =>
+    invoke<DocFileStat>('stat_doc_file', { path, checkVersion }),
 
   writeDocFile: (args: {
     path: string
@@ -141,7 +175,10 @@ export const api = {
   ptyInspect: (paneId: string) =>
     inspectWithTimeout(invoke<PtyInspectResult>('pty_inspect', { paneId })),
 
-  ptyHasAnyBusy: () => inspectWithTimeout(invoke<boolean>('pty_has_any_busy')),
+  exitStatus: () => inspectWithTimeout(invoke<ExitStatus>('pty_exit_status')),
+  beginExit: (revision: number, confirmed: boolean) =>
+    invoke<boolean>('pty_begin_exit', { revision, confirmed }),
+  cancelExit: () => invoke<number>('pty_cancel_exit'),
 
   ptyDetectSession: (paneId: string, claimedIds: string[]) =>
     invoke<DetectedSession | null>('pty_detect_session', { paneId, claimedIds }),

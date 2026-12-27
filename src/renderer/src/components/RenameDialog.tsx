@@ -15,13 +15,18 @@ export function RenameDialog({
   onClose: () => void
   onSubmit: (title: string) => Promise<boolean>
 }) {
-  const [title, setTitle] = useState(session.title ?? '')
+  const original = useRef(session.editableTitle ?? session.title ?? '').current
+  const [title, setTitle] = useState(original)
 
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const submitted = useRef(false)
   const submit = async () => {
     if (submitted.current || !title.trim() || titleBytes(title) > TITLE_LIMIT) return
+    if (title.trim() === original.trim()) {
+      onClose()
+      return
+    }
     submitted.current = true
     setSaving(true)
     setFailed(false)

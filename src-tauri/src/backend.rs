@@ -6,6 +6,67 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+impl FileArgs {
+    // Live previews may follow an active log. Destructive or durable operations
+    // must refer to the exact version the user selected.
+    pub(crate) fn check_version(&self, path: &Path) -> Result<()> {
+        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+        if self.content_revision.as_deref() != Some(&sessions::content_revision(&meta)) {
+            return Err("会话文件已变化，请刷新列表并重新选择".into());
+        }
+        Ok(())
+    }
+
+    fn verify_deletion(&self, roots: &storage::Roots) -> Result<(PathBuf, bool)> {
+        let path = roots.verify(self.provider_id, &self.source_path, None)?;
+        self.check_version(&path)?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let standard = storage::standard_history_name(self.provider_id, name, &self.session_id);
+        if standard || self.provider_id == Provider::Gemini {
+            if roots.verify(self.provider_id, &self.source_path, Some(&self.session_id))? != path {
+                return Err("会话路径已变化，请刷新后重试".into());
+            }
+        } else if uuid::Uuid::parse_str(&self.session_id).is_err()
+            || sessions::session_file_id(&path).is_some_and(|id| id != self.session_id)
+            || storage::history_header(self.provider_id, &path)?.as_deref()
+                != Some(&self.session_id)
+        {
+            return Err("无法核对导入会话的标识，请手动核对文件".into());
+        }
+        Ok((path, standard))
+    }
+
+    pub(crate) fn read_dialog(
+        &self,
+        roots: &storage::Roots,
+        full: bool,
+    ) -> Result<crate::model::Preview> {
+        let path = roots.verify(self.provider_id, &self.source_path, None)?;
+        if full {
+            self.check_version(&path)?;
+        }
+        let preview = sessions::dialog(&path, self.provider_id, full)?;
+        // Some imported histories have a nonstandard filename. Prefer the
+        // actual header, only falling back to a validated filename if absent.
+        match preview.session_id.as_deref() {
+            Some(id) if !id.is_empty() && id == self.session_id => {}
+            Some(_) => return Err("预览来源与所选会话不一致，请刷新列表".into()),
+            None if self.provider_id != Provider::Gemini
+                && sessions::session_file_id(&path) == Some(&self.session_id) => {}
+            None => {
+                roots.verify(self.provider_id, &self.source_path, Some(&self.session_id))?;
+            }
+        }
+        if full {
+            self.check_version(&path)?;
+        }
+        Ok(preview)
+    }
+}
+
 pub struct Backend {
     pub roots: storage::Roots,
     claude_cache: Mutex<sessions::Cache>,
@@ -150,9 +211,10 @@ impl Backend {
         } else {
             let mut pending = self.overrides.lock().map_err(|_| "标题同步状态异常")?;
             let timestamp = chrono::Utc::now().timestamp_millis();
-            storage::append(
+            storage::append_limited(
                 &self.roots.codex.join("session_index.jsonl"),
                 &json!({"id":args.session_id,"thread_name":title,"updated_at":storage::iso(Some(timestamp))}),
+                storage::MAX_HISTORY,
             )?;
             let mut request = db::PendingRename {
                 title: title.into(),
@@ -194,9 +256,7 @@ impl Backend {
     ) -> Result<Value> {
         // Deletion must see processes started within the shared snapshot's TTL.
         sessions::invalidate_process_snapshot();
-        let path = self
-            .roots
-            .verify(args.provider_id, &args.source_path, None)?;
+        let (path, standard) = args.verify_deletion(&self.roots)?;
         let stem_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -207,12 +267,13 @@ impl Backend {
             None
         };
         let is_live = match args.provider_id {
-            Provider::Claude => sessions::live(&self.roots)
-                .into_iter()
-                .any(|id| stem_name == format!("{id}.jsonl")),
+            Provider::Claude => sessions::live(&self.roots).into_iter().any(|id| {
+                args.session_id.eq_ignore_ascii_case(&id) || stem_name == format!("{id}.jsonl")
+            }),
             Provider::Codex => sessions::live_codex(&self.roots).into_iter().any(|id| {
                 let lower = stem_name.to_lowercase();
-                lower.ends_with(&format!("-{id}.jsonl"))
+                args.session_id.eq_ignore_ascii_case(&id)
+                    || lower.ends_with(&format!("-{id}.jsonl"))
                     || lower.ends_with(&format!("-{id}.jsonl.zst"))
             }),
             Provider::Gemini => {
@@ -231,6 +292,7 @@ impl Backend {
 
         let mut extra_candidates = Vec::new();
         match args.provider_id {
+            _ if !standard => {} // Imported names give no authority over similarly named siblings.
             Provider::Claude => extra_candidates.push(path.with_extension("")),
             Provider::Codex => {
                 if path.extension().is_some_and(|x| x == "zst") {
@@ -313,24 +375,70 @@ impl Backend {
             {
                 return Err("关联文件路径不是受支持的 Gemini 会话文件".into());
             }
+            if args.provider_id == Provider::Codex {
+                self.roots.verify(
+                    args.provider_id,
+                    &extra.to_string_lossy(),
+                    Some(&args.session_id),
+                )?;
+            }
+            if args.provider_id == Provider::Claude && !resolved.is_dir() {
+                return Err("Claude 关联目录类型已变化，请手动核对".into());
+            }
             if !paths.contains(&resolved) {
                 paths.push(resolved);
             }
         }
         paths.sort();
-        if paths
-            .iter()
-            .filter(|p| p.is_file())
-            .any(|p| sessions::ambiguous_use(&self.roots, args.provider_id, p))
-        {
-            let mut revision = String::new();
+        let revision = || -> Result<String> {
+            let mut parts = Vec::new();
             for p in &paths {
                 let meta = fs::metadata(p).map_err(|e| e.to_string())?;
-                revision.push_str(&format!("{:?}:{}:{:?};", p, meta.len(), meta.modified()));
+                parts.push((p, sessions::content_revision(&meta)));
             }
-            if confirmed.as_deref() != Some(revision.as_str()) {
-                return Ok(json!({"ok":false,"confirmation":revision,"paths":paths}));
+            serde_json::to_string(&parts).map_err(|e| e.to_string())
+        };
+        let selected = revision()?;
+        let ambiguous = paths
+            .iter()
+            .filter(|p| p.is_file())
+            .any(|p| sessions::ambiguous_use(&self.roots, args.provider_id, p));
+        if (!standard || confirmed.is_some() || ambiguous)
+            && confirmed.as_deref() != Some(selected.as_str())
+        {
+            let reason = if ambiguous {
+                "可能有外部 CLI 正在使用该会话，继续可能中断记录。请核对以上路径。"
+            } else if !standard {
+                "导入记录的文件名不符合常规格式。只移动以上文件，不处理同名关联项。"
+            } else {
+                "关联记录发生变化，请重新核对以上路径。"
+            };
+            return Ok(json!({"ok":false,"confirmation":selected,"paths":paths,"reason":reason}));
+        }
+        // Recheck after scanning processes and collecting sidecars.
+        for item in &paths {
+            if fs::canonicalize(item).as_ref().ok() != Some(item) {
+                return Err("会话路径已变化，请刷新后重试".into());
             }
+            if item == &path {
+                if args.verify_deletion(&self.roots)?.0 != path {
+                    return Err("会话路径已变化，请刷新后重试".into());
+                }
+            } else if item.is_file() {
+                if args.provider_id == Provider::Claude {
+                    return Err("关联目录已变化，请刷新后重试".into());
+                }
+                self.roots.verify(
+                    args.provider_id,
+                    &item.to_string_lossy(),
+                    Some(&args.session_id),
+                )?;
+            } else if args.provider_id != Provider::Claude || *item != path.with_extension("") {
+                return Err("关联文件已变化，请刷新后重试".into());
+            }
+        }
+        if revision()? != selected {
+            return Err("会话或关联文件已变化，请刷新后重试".into());
         }
         // Never fall back to permanent deletion if recycle-bin operations fail.
         trash::delete_all(&paths)
@@ -351,5 +459,89 @@ impl Backend {
             cache.invalidate_codex_titles();
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn imported_history_does_not_authorize_a_sibling() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = Backend::new(storage::Roots {
+            claude: temp.path().join("claude"),
+            codex: temp.path().join("codex"),
+            gemini: temp.path().join("gemini"),
+            sqlite_home: None,
+        });
+        let dir = backend.roots.claude.join("projects").join("demo");
+        fs::create_dir_all(dir.join("import")).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join("import.jsonl");
+        let row =
+            json!({"type":"user","sessionId":id,"message":{"role":"user","content":"example"}});
+        storage::write_new(&path, &[row]).unwrap();
+        let selected = |file: &Path| FileArgs {
+            provider_id: Provider::Claude,
+            source_path: file.to_string_lossy().into_owned(),
+            session_id: id.clone(),
+            content_revision: Some(sessions::content_revision(&fs::metadata(file).unwrap())),
+        };
+        assert!(selected(&path).read_dialog(&backend.roots, true).is_ok());
+        let result = backend.delete(selected(&path)).unwrap();
+        assert_eq!(result["paths"], json!([path.canonicalize().unwrap()]));
+        assert!(result["confirmation"].is_string());
+        assert!(path.is_file());
+        let headerless = dir.join(format!("copy-{id}.jsonl"));
+        storage::write_new(
+            &headerless,
+            &[json!({"type":"user","message":{"content":"import"}})],
+        )
+        .unwrap();
+        assert!(selected(&headerless)
+            .read_dialog(&backend.roots, true)
+            .is_ok());
+        assert!(backend.delete(selected(&headerless)).is_err());
+    }
+
+    #[test]
+    fn selecting_a_history_does_not_authorize_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = storage::Roots {
+            claude: temp.path().join("claude"),
+            codex: temp.path().join("codex"),
+            gemini: temp.path().join("gemini"),
+            sqlite_home: None,
+        };
+        let backend = Backend::new(roots);
+        let dir = backend.roots.claude.join("projects").join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join(format!("{id}.jsonl"));
+        let replace = |sid: &str, text: &str| {
+            let row = json!({"type":"user","sessionId":sid,"cwd":"/example","message":{"role":"user","content":text}});
+            fs::write(&path, format!("{row}\n")).unwrap();
+        };
+        replace(&id, "first");
+        let expected = sessions::content_revision(&fs::metadata(&path).unwrap());
+        let selected = || FileArgs {
+            provider_id: Provider::Claude,
+            source_path: path.to_string_lossy().into_owned(),
+            session_id: id.clone(),
+            content_revision: Some(expected.clone()),
+        };
+        assert!(selected().read_dialog(&backend.roots, true).is_ok());
+        replace(&id, "same session, newer message");
+        assert!(selected().read_dialog(&backend.roots, true).is_err());
+        assert!(selected().check_version(&path).is_err());
+        assert!(selected().read_dialog(&backend.roots, false).is_ok());
+        replace(&uuid::Uuid::new_v4().to_string(), "second");
+        let mut forged = selected();
+        forged.content_revision = Some(sessions::content_revision(&fs::metadata(&path).unwrap()));
+        assert!(forged.read_dialog(&backend.roots, false).is_err());
+        assert!(forged.read_dialog(&backend.roots, true).is_err());
+        assert!(backend.delete(forged).is_err());
+        assert!(path.is_file());
     }
 }

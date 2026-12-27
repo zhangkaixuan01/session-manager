@@ -6,17 +6,16 @@ import {
   TODOS_LOCAL_CACHE_KEY,
   getLocalDateKey,
   rolloverUnfinishedTodos,
-  isValidTodoItem,
-  normalizeTodoItem,
-  pendingOrderKey,
-  completedOrderKey,
+  parseTodoRows,
+  todosOnDay,
+  type MutateTodos,
   loadCachedTodos
 } from './todoModel'
 
 export function useDailyTodos() {
   const [todayKey, setTodayKey] = useState<string>(() => getLocalDateKey())
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateKey())
-  const [items, setItems] = useState<TodoItem[]>(() => loadCachedTodos(getLocalDateKey()))
+  const [items, setItems] = useState<TodoItem[]>([])
 
   const itemsRef = useRef(items)
   itemsRef.current = items
@@ -24,36 +23,47 @@ export function useDailyTodos() {
   todayKeyRef.current = todayKey
   const selectedDateRef = useRef(selectedDate)
   selectedDateRef.current = selectedDate
-  const [ready, setReady] = useState(!isTauriRuntime())
+  const [ready, setReady] = useState(false)
   const [readError, setReadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const savedItems = useRef<TodoItem[] | null>(null)
 
+  // Sample one local date for each mutation, including changes made in Feishu.
+  // A timer alone leaves an interval after midnight in which completion would
+  // be archived on the previous day.
+  const mutate = useCallback<MutateTodos>((change, now = Date.now()) => {
+    const day = getLocalDateKey(new Date(now))
+    const previous = todayKeyRef.current
+    if (day !== previous) {
+      todayKeyRef.current = day
+      setTodayKey(day)
+      setSelectedDate((selected) => (selected === previous ? day : selected))
+    }
+    setItems((rows) => change(rolloverUnfinishedTodos(rows, day).items, day, now))
+  }, [])
+
   // 只有确实没有磁盘文件时才迁移缓存。成功读取的 [] 表示用户已清空列表。
   useEffect(() => {
-    if (!isTauriRuntime()) return
     let cancelled = false
     setReadError(null)
-    void api
-      .loadTodos()
+    const load = isTauriRuntime() ? api.loadTodos() : Promise.resolve(null)
+    void load
       .then((disk) => {
         if (cancelled) return
-        if (disk !== null && (!Array.isArray(disk) || !disk.every(isValidTodoItem))) {
-          throw new Error('待办记录格式异常')
-        }
-        const initial =
-          disk === null ? loadCachedTodos(todayKeyRef.current) : disk.map(normalizeTodoItem)
+        const initial = disk === null ? loadCachedTodos('migrate') : parseTodoRows(disk)
         savedItems.current = disk === null && initial.length ? null : initial
-        setItems(rolloverUnfinishedTodos(initial, todayKeyRef.current).items)
+        mutate((_, day) => rolloverUnfinishedTodos(initial, day).items)
         setReady(true)
       })
       .catch((err) => {
-        if (!cancelled) setReadError(String(err))
+        if (cancelled) return
+        setItems(loadCachedTodos('preview'))
+        setReadError(String(err))
       })
     return () => {
       cancelled = true
     }
-  }, [attempt])
+  }, [attempt, mutate])
 
   const save = useCallback(async (value: TodoItem[]) => {
     if (isTauriRuntime() && value !== savedItems.current) {
@@ -71,16 +81,7 @@ export function useDailyTodos() {
   // 跨零点自动切日与未完成顺延（应用彻夜不关也能在 00:00 自动把昨日未完成顺延到新今日）
   useEffect(() => {
     const checkRollover = () => {
-      const nowKey = getLocalDateKey()
-      const prevToday = todayKeyRef.current
-      if (nowKey === prevToday) return
-      todayKeyRef.current = nowKey
-      setTodayKey(nowKey)
-      setItems((prev) => {
-        const rolled = rolloverUnfinishedTodos(prev, nowKey)
-        return rolled.items
-      })
-      setSelectedDate((currSel) => (currSel === prevToday ? nowKey : currSel))
+      if (getLocalDateKey() !== todayKeyRef.current) mutate((rows) => rows)
     }
     const onVisibility = () => {
       if (!document.hidden) checkRollover()
@@ -93,21 +94,12 @@ export function useDailyTodos() {
       window.removeEventListener('focus', checkRollover)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [mutate])
 
   const isToday = selectedDate === todayKey
 
   // 当前所选日期下的待办（未完成排上方并按 sortOrder/创建时间升序，已完成沉底并按完成顺序升序）
-  const dayItems = useMemo(() => {
-    const filtered = items.filter((it) => it.activeDate === selectedDate)
-    const pending = filtered
-      .filter((it) => !it.completed)
-      .sort((a, b) => pendingOrderKey(a) - pendingOrderKey(b) || a.createdAt - b.createdAt)
-    const done = filtered
-      .filter((it) => it.completed)
-      .sort((a, b) => completedOrderKey(a) - completedOrderKey(b) || a.createdAt - b.createdAt)
-    return [...pending, ...done]
-  }, [items, selectedDate])
+  const dayItems = useMemo(() => todosOnDay(items, selectedDate), [items, selectedDate])
 
   const completedCount = useMemo(() => dayItems.filter((it) => it.completed).length, [dayItems])
 
@@ -122,12 +114,18 @@ export function useDailyTodos() {
     }
     return summary
   }, [items])
+  // Clock/time-zone rollback can put existing entries beyond today's date.
+  // Preserve their original dates and let the user reach only days with data.
+  const futureDates = useMemo(
+    () => [...dateStatsMap.keys()].filter((day) => day > todayKey).sort(),
+    [dateStatsMap, todayKey]
+  )
   return {
     todayKey,
     selectedDate,
     setSelectedDate,
     items,
-    setItems,
+    mutate,
     itemsRef,
     todayKeyRef,
     selectedDateRef,
@@ -140,6 +138,7 @@ export function useDailyTodos() {
     isToday,
     dayItems,
     completedCount,
-    dateStatsMap
+    dateStatsMap,
+    futureDates
   }
 }

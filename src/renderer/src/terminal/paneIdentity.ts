@@ -1,6 +1,15 @@
 import type { TerminalPaneModel, SplitLayoutNode } from '@shared/types'
 import { sessionKey } from '../utils'
 
+// During restoration the saved preference is known before the actual launch
+// mode. Never offer to change the identity of a pending protocol session.
+export function canEditBinding(pane: TerminalPaneModel) {
+  return (
+    !pane.structured &&
+    (!pane.preferStructured || !!pane.shellLabel || pane.status === 'exited')
+  )
+}
+
 export function ownerOf(
   panes: Record<string, TerminalPaneModel>,
   providerId: string | null | undefined,

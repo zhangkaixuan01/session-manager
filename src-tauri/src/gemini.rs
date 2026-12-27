@@ -7,19 +7,19 @@ pub use messages::{
     is_internal_gemini_slash_cmd, GeminiMessage, GeminiToolCall, GeminiToolOutput,
     LoadedGeminiConversation,
 };
-pub(crate) use projects::chat_files_checked;
 pub use projects::{
     chat_files, ensure_project_chats_dir, filename_matches_session_id, is_valid_chat_file_layout,
     read_header_session_id, restore_display_dir, sha256_hex, slugify_project_name, ProjectResolver,
     SESSION_FILE_PREFIX,
 };
+pub(crate) use projects::{chat_files_checked, write_project_chat};
 pub use records::{
     load_conversation, load_records, read_header_meta, read_legacy_json, GeminiHeaderMeta,
 };
 
 use crate::model::{Preview, PreviewMessage, Provider, Result, Session};
 use crate::persistence::checked_write;
-use crate::sessions::session_excerpt;
+use crate::sessions::{editable_title, session_excerpt};
 use crate::storage;
 use serde_json::{json, Value};
 use std::fs;
@@ -48,7 +48,22 @@ fn mtime_ms(p: &Path) -> Option<i64> {
 }
 
 pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<Session>> {
-    let Some(conv) = load_conversation(path)? else {
+    scan_with_location(path, resolver, &mut ProjectLocation::default(), &mut None)
+}
+
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProjectLocation {
+    pub cwd: Option<String>,
+    pub project_hash: Option<String>,
+}
+
+pub(crate) fn scan_with_location(
+    path: &Path,
+    resolver: &mut ProjectResolver,
+    location: &mut ProjectLocation,
+    warning: &mut Option<String>,
+) -> Result<Option<Session>> {
+    let Some(conv) = load_records(path, false, warning)? else {
         return Ok(None);
     };
     let has_content = conv.messages.iter().any(is_visible_user_or_gemini_msg);
@@ -86,8 +101,13 @@ pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<S
         })
         .map(|m| m.text.trim().to_owned());
 
-    let project_dir =
-        resolver.resolve_for_file(path, conv.cwd.as_deref(), conv.project_hash.as_deref());
+    location.cwd = conv.cwd;
+    location.project_hash = conv.project_hash;
+    let project_dir = resolver.resolve_for_file(
+        path,
+        location.cwd.as_deref(),
+        location.project_hash.as_deref(),
+    );
 
     let (title, title_source) = if let Some(custom) = conv.custom_summary {
         (Some(custom), "custom")
@@ -107,6 +127,11 @@ pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<S
     Ok(Some(Session {
         provider_id: Provider::Gemini,
         session_id: conv.session_id.clone(),
+        editable_title: title
+            .as_deref()
+            .filter(|_| title_source == "custom")
+            .and_then(editable_title),
+        content_revision: String::new(),
         title: title.map(|s| session_excerpt(&s, 160)),
         title_source: title_source.into(),
         summary: latest_summary.map(|s| session_excerpt(&s, 240)),
@@ -125,24 +150,48 @@ pub fn preview(path: &Path) -> Result<Preview> {
 }
 
 pub fn dialog(path: &Path, full: bool) -> Result<Preview> {
+    dialog_checked(path, full, &|| Ok(()))
+}
+
+pub(crate) fn dialog_checked(
+    path: &Path,
+    full: bool,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Preview> {
+    Ok(read_dialog(path, full, check)?.0)
+}
+
+// Search must use exactly the activity timestamp and visibility used by listing,
+// without decoding a second time just to decide between a JSON and JSONL record.
+pub(crate) fn read_dialog(
+    path: &Path,
+    full: bool,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<(Preview, Option<i64>)> {
     const MAX_PREVIEW_MESSAGES: usize = 500;
     const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 
     let mut warning = None;
-    let Some(conv) = load_records(path, false, &mut warning)? else {
-        return Ok(Preview {
-            warning,
-            session_id: None,
-            messages: Vec::new(),
-            truncated: false,
-        });
+    let Some(conv) = records::load_records_checked(path, false, &mut warning, check)? else {
+        return Ok((
+            Preview {
+                warning,
+                session_id: None,
+                messages: Vec::new(),
+                truncated: false,
+            },
+            None,
+        ));
     };
+    let active = conv.last_updated.or_else(|| mtime_ms(path));
+    let visible = conv.messages.iter().any(is_visible_user_or_gemini_msg);
 
     let mut out: std::collections::VecDeque<PreviewMessage> = std::collections::VecDeque::new();
     let mut total_bytes = 0usize;
     let mut truncated = false;
 
     for m in conv.messages {
+        check()?;
         if m.role != "user" && m.role != "gemini" {
             continue;
         }
@@ -190,12 +239,15 @@ pub fn dialog(path: &Path, full: bool) -> Result<Preview> {
         }
     }
 
-    Ok(Preview {
-        messages: out.into(),
-        warning,
-        session_id: Some(conv.session_id),
-        truncated,
-    })
+    Ok((
+        Preview {
+            messages: out.into(),
+            warning,
+            session_id: visible.then_some(conv.session_id),
+            truncated,
+        },
+        active,
+    ))
 }
 
 /// Rename a Gemini session natively:
@@ -215,9 +267,12 @@ pub fn rename_file(path: &Path, title: &str) -> Result<()> {
         obj.insert("summary".into(), Value::String(title.to_owned()));
         obj.insert("lastUpdated".into(), Value::String(now_iso));
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > storage::MAX_HISTORY {
+            return Err("改名后会话将超过 64 MiB 读取上限，未修改文件".into());
+        }
         return checked_write(path, &bytes, Some(&original));
     }
-    storage::append(
+    storage::append_limited(
         path,
         &json!({
             "$set": {
@@ -225,5 +280,6 @@ pub fn rename_file(path: &Path, title: &str) -> Result<()> {
                 "lastUpdated": now_iso,
             }
         }),
+        storage::MAX_HISTORY,
     )
 }

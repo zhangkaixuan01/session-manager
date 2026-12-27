@@ -12,6 +12,7 @@ export interface PendingNotice {
   incarnation: number
   seq: number
   kind: NotifyKind
+  blockSeq?: number
 }
 export interface DesktopNotice {
   paneId: string
@@ -29,7 +30,9 @@ const ENGINE_LABEL: Record<string, string> = {
 export function attentionOf(p: TerminalPaneModel): NotifyKind | null {
   if (p.attention === 'error') return 'error'
   if (p.attention === 'needs-input') return 'needs-input'
-  if (p.attention === 'done' || p.unreadDone) return 'done'
+  // Unknown and confirmed results share one delivery slot. A late confirmation
+  // may update the label but must never send a second completion alert.
+  if (p.attention === 'done' || p.attention === 'unverified' || p.unreadDone) return 'done'
   return null
 }
 
@@ -45,8 +48,7 @@ function paneLabel(p: TerminalPaneModel): string {
 /**
  * 纯函数状态机：按用户交互轮次（`turnSeq`）收敛窗格状态与注意力提醒。
  * - `turnSeq === 0`（冷启动恢复或尚未提交过任何指令）绝不误报「已完成」；
- * - 同一 `turnSeq` 最多结算一次「已完成」与一次「待确认」（即便在前台看完后切走、CLI 60s 空闲响铃、
- *   后台 auto-compact 转圈或 TUI 失焦重绘，也不会再次冒出重复提醒）；
+ * - 同一轮可以多次等待审批，每个独立阻塞及最终结果只通知一次；
  * - 当前轮次已处于「待确认」且尚未恢复 `working` 时，后续空闲响铃不会将其降级覆盖为「已完成」。
  */
 export function reducePaneStatus(
@@ -71,22 +73,25 @@ export function reducePaneStatus(
   const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
 
   const seq = turnSeq ?? target.turnSeq ?? 0
-  if (seq < (target.turnSeq ?? 0)) return target
+  // Restart creates a new incarnation. No late callback may revive an exited one.
+  if (target.status === 'exited' || seq < (target.turnSeq ?? 0)) return target
   let outcome = seq === target.turnSeq ? target.turnOutcome : undefined
   let settledDone = target.settledDoneTurnSeq ?? 0
   let settledNeedsInput = target.settledNeedsInputTurnSeq ?? 0
   let nextAttention: PaneAttentionKind = target.attention ?? null
+  let blockSeq = seq === target.turnSeq ? (target.blockSeq ?? 0) : 0
+  let quietBlock = !!target.quietBlock
 
   // A live Claude request can arrive on either side of the terminal's idle
   // signal. Keep the same turn and ignore redraws until its last request closes.
   const promptPending = signal === 'prompt'
   if (promptPending || signal === 'resume') {
-    if (!seq || target.turnSeq !== seq || target.status === 'exited') return target
+    if (!seq || target.turnSeq !== seq) return target
     if (!promptPending && !target.promptPending) return target
     settledDone = Math.min(settledDone, seq - 1)
     outcome = undefined
     settledNeedsInput = promptPending ? seq : seq - 1
-    nextAttention = promptPending && isPaneBackground ? 'needs-input' : null
+    nextAttention = promptPending ? 'needs-input' : null
   } else if (signal === 'ack') {
     // 用户已在该终端输入：视为已处理当前提醒
     nextAttention = null
@@ -105,32 +110,38 @@ export function reducePaneStatus(
     outcome ??= 'unknown'
   } else if (target.promptPending && seq === target.turnSeq) {
     return target
-  } else if (nextStatus === 'working') {
-    if (needsInputHint && seq > 0 && settledNeedsInput < seq) {
-      settledNeedsInput = seq
-      nextAttention = isPaneBackground ? 'needs-input' : null
-    } else if (!needsInputHint && seq > settledDone) {
-      // 仅当新一轮任务开始运行时清除旧提醒；已完成轮次的后台自整理（如 auto-compact）不抹除未读完成徽章
-      nextAttention = null
-    }
   } else if (needsInputHint) {
-    if (seq > 0 && settledNeedsInput < seq) {
+    if (seq > 0 && settledNeedsInput < seq && outcome !== 'failed' && outcome !== 'cancelled') {
+      // A prompt can be recognized immediately after a provisional idle.
+      settledDone = Math.min(settledDone, seq - 1)
+      outcome = undefined
       settledNeedsInput = seq
-      nextAttention = isPaneBackground ? 'needs-input' : null
+      nextAttention = 'needs-input'
     }
-  } else if (signal === 'done' || becameIdleAfterWork) {
-    const blockedWithoutResume =
-      !becameIdleAfterWork &&
-      (nextAttention === 'needs-input' || (seq > 0 && settledNeedsInput >= seq))
+  } else if (nextStatus === 'working') {
+    if (seq > settledDone) nextAttention = null
+  } else if (signal === 'done' || signal === 'quiet' || becameIdleAfterWork) {
+    const blockedWithoutResume = signal !== 'done' && nextAttention === 'needs-input'
     if (!blockedWithoutResume && seq > 0 && settledDone < seq) {
       settledDone = seq
       // A return to idle is enough to refresh the UI. It does not prove
       // success until the CLI confirms completion or a reply is matched.
       outcome = signal === 'done' ? 'done' : 'unknown'
-      nextAttention = isPaneBackground ? 'done' : null
+      nextAttention = isPaneBackground ? (outcome === 'done' ? 'done' : 'unverified') : null
     } else if (signal === 'done' && outcome === 'unknown' && !blockedWithoutResume) {
       outcome = 'done'
+      if (nextAttention === 'unverified') nextAttention = 'done'
     }
+  }
+
+  if (nextAttention === 'needs-input') {
+    if (target.attention !== 'needs-input' || target.turnSeq !== seq) {
+      blockSeq++
+      quietBlock = !isPaneBackground
+    }
+  } else {
+    quietBlock = false
+    if (seq && settledNeedsInput === seq) settledNeedsInput = seq - 1
   }
 
   const nextUnread = nextAttention !== null
@@ -175,18 +186,19 @@ export function reducePaneStatus(
     agentKind: nextAgent,
     turnSeq: seq,
     turnOutcome: outcome,
+    blockSeq,
+    quietBlock,
     settledDoneTurnSeq: settledDone,
     settledNeedsInputTurnSeq: settledNeedsInput
   }
 }
 
 function noticeDedupeKey(pane: TerminalPaneModel, kind: NotifyKind): string {
-  return `${pane.id}:${pane.incarnation}:${pane.turnSeq ?? 0}:${kind}`
+  return `${pane.id}:${pane.incarnation}:${pane.turnSeq ?? 0}:${kind}:${kind === 'needs-input' ? (pane.blockSeq ?? 0) : 0}`
 }
 
 /**
- * 按 `(paneId, incarnation, turnSeq, kind)` 严格去重提取本轮尚未发过系统通知的提醒：
- * 同一轮次无论经过多久、无论焦点如何切换，同一种提醒绝不重复弹出第二次。
+ * 一次阻塞或最终结果只发一次通知。重新打开同一轮的新问题时，旧通知失效。
  */
 export function collectTurnNotices(
   panes: Record<string, TerminalPaneModel>,
@@ -194,9 +206,14 @@ export function collectTurnNotices(
   initialized: boolean
 ): PendingNotice[] {
   for (const key of notifiedKeys) {
-    const [id, incarnation, seq] = key.split(':')
+    const [id, incarnation, seq, kind, block] = key.split(':')
     const live = panes[id]
-    if (!live || live.incarnation !== Number(incarnation) || live.turnSeq !== Number(seq)) {
+    if (
+      !live ||
+      live.incarnation !== Number(incarnation) ||
+      live.turnSeq !== Number(seq) ||
+      (kind === 'needs-input' && Number(block) !== (live.blockSeq ?? 0))
+    ) {
       notifiedKeys.delete(key)
     }
   }
@@ -215,11 +232,17 @@ export function collectTurnNotices(
   for (const [id, pane] of Object.entries(panes)) {
     const kind = attentionOf(pane)
     const seq = pane.turnSeq ?? 0
-    if (!kind || seq <= 0) continue
+    if (!kind || seq <= 0 || (kind === 'needs-input' && pane.quietBlock)) continue
     const key = noticeDedupeKey(pane, kind)
     if (notifiedKeys.has(key)) continue
     notifiedKeys.add(key)
-    out.push({ paneId: id, incarnation: pane.incarnation, seq, kind })
+    out.push({
+      paneId: id,
+      incarnation: pane.incarnation,
+      seq,
+      kind,
+      ...(kind === 'needs-input' ? { blockSeq: pane.blockSeq } : {})
+    })
   }
   return out
 }
@@ -237,6 +260,7 @@ export function buildDesktopNotice(
       !pane ||
       pane.incarnation !== n.incarnation ||
       pane.turnSeq !== n.seq ||
+      (n.kind === 'needs-input' && (pane.blockSeq !== n.blockSeq || pane.quietBlock)) ||
       attentionOf(pane) !== n.kind
     )
       continue
@@ -246,9 +270,11 @@ export function buildDesktopNotice(
   if (byPane.size === 0) return null
   const entries = [...byPane.entries()]
   const needsInput = entries.filter(([, k]) => k === 'needs-input').map(([id]) => id)
-  const done = entries.filter(([, k]) => k === 'done').map(([id]) => id)
+  const results = entries.filter(([, k]) => k === 'done').map(([id]) => id)
+  const unverified = results.filter((id) => panes[id].turnOutcome === 'unknown')
+  const done = results.filter((id) => panes[id].turnOutcome !== 'unknown')
   const errors = entries.filter(([, k]) => k === 'error').map(([id]) => id)
-  const target = needsInput[0] ?? errors[0] ?? done[0]
+  const target = needsInput[0] ?? errors[0] ?? unverified[0] ?? done[0]
   if (entries.length === 1) {
     const pane = panes[target]
     const engine = ENGINE_LABEL[pane.agentKind] ?? '终端'
@@ -259,7 +285,9 @@ export function buildDesktopNotice(
           ? `⏳ ${paneLabel(pane)} 等你确认`
           : byPane.get(target) === 'error'
             ? `❌ ${paneLabel(pane)} 执行失败`
-            : `✅ ${paneLabel(pane)} 已完成`,
+            : unverified.length
+              ? `${paneLabel(pane)} 已空闲，结果待核对`
+              : `✅ ${paneLabel(pane)} 已完成`,
       body: `${engine} · ${baseName(pane.cwd)}`
     }
   }
@@ -267,6 +295,7 @@ export function buildDesktopNotice(
   const parts: string[] = []
   if (needsInput.length > 0) parts.push(`待确认：${names(needsInput)}`)
   if (errors.length) parts.push(`失败：${names(errors)}`)
+  if (unverified.length) parts.push(`结果待核对：${names(unverified)}`)
   if (done.length > 0) parts.push(`已完成：${names(done)}`)
   return {
     paneId: target,

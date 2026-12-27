@@ -109,16 +109,20 @@ export function PaneMessages({
       {/* 终端进程已退出时的内联复活条：按 Enter 或点一下即可原地重启，不丢分屏布局和命名 */}
       {pane.status === 'exited' && busyCloseChildren === null && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)]/80 px-3 py-1.5 text-xs text-[var(--sm-muted)]">
-          <span className="truncate">终端进程已结束</span>
+          <span className="truncate">
+            {pane.historyDeleted ? '会话已删除，可从系统回收站恢复' : '终端进程已结束'}
+          </span>
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onRestartPane(pane.id)}
-              className="inline-flex items-center gap-1 rounded bg-[var(--sm-fg)] px-2.5 py-0.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>重新启动 (Enter)</span>
-            </button>
+            {!pane.historyDeleted && (
+              <button
+                type="button"
+                onClick={() => onRestartPane(pane.id)}
+                className="inline-flex items-center gap-1 rounded bg-[var(--sm-fg)] px-2.5 py-0.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>重新启动 (Enter)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onCloseConfirmed(pane.id)}

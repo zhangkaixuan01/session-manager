@@ -21,6 +21,10 @@ export interface SessionMeta {
   providerId: ProviderId
   sessionId: string
   title: string | null
+  /** 完整的自定义标题。title 仅用于显示，可能经过截断或折叠空白。 */
+  editableTitle?: string
+  /** 文件修订号，独立于对话的最后活动时间。 */
+  contentRevision?: string
   titleSource: TitleSource
   summary: string | null
   projectDir: string | null
@@ -57,6 +61,7 @@ export interface RenameResult {
 }
 
 export interface DeleteResult {
+  reason?: string
   confirmation?: string
   paths?: string[]
   ok: boolean
@@ -82,6 +87,8 @@ export interface ConvertResult {
 }
 
 export interface AppInfo {
+  trial?: boolean
+  installKind?: UpdateInstallKind
   /** 应用版本（package.json version） */
   version: string
   /** 运行平台：'windows' | 'macos' | 'linux' */
@@ -103,6 +110,7 @@ export type UpdateInstallKind =
 
 /** 检查更新结果（GitHub Releases latest） */
 export interface UpdateCheckResult {
+  trial?: boolean
   currentVersion: string
   latestVersion: string | null
   hasUpdate: boolean
@@ -142,10 +150,10 @@ export interface PreparedUpdateInfo {
 export type PtyLaunchKind = 'shell' | 'claude' | 'claude-worktree' | 'codex' | 'gemini'
 export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
-export type PaneAttentionKind = 'error' | 'needs-input' | 'done' | null
+export type PaneAttentionKind = 'error' | 'needs-input' | 'done' | 'unverified' | null
 /** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入；shell = 已退回外层交互式 Shell 提示符 */
 export type PaneStatusSignal =
-  | 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume' | 'cancelled' | 'recovered'
+  | 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume' | 'cancelled' | 'recovered' | 'quiet'
 
 export interface BoundSessionLiveState {
   paneId: string
@@ -195,7 +203,7 @@ export type AgentEvent =
   | { kind: 'resolve'; id: string }
   | { kind: 'end'; failed: boolean; cancelled?: boolean; body: string }
 
-export type PtyEvent = { type: 'agent'; event: AgentEvent } | { type: 'output'; text: string } | { type: 'exit'; code: number | null }
+export type PtyEvent = { type: 'agent'; event: AgentEvent } | { type: 'output'; text: string } | { type: 'inputError'; message: string } | { type: 'exit'; code: number | null }
 
 export interface PtyInspectResult {
   alive: boolean
@@ -227,7 +235,11 @@ export type SplitLayoutNode =
     }
 
 export interface TerminalPaneModel {
+  /** 选择的启动模式。飞书停用时本次运行会退回原生模式，保留下次联动偏好。 */
+  preferStructured?: boolean
   structured?: boolean
+  /** 保留已退出窗格的输出，但已删除的历史不可再用于自动续接。 */
+  historyDeleted?: boolean
   forkSessionId?: string
   id: string
   cwd: string
@@ -255,18 +267,22 @@ export interface TerminalPaneModel {
   /** 冷启动恢复多窗格时的梯次错峰延迟毫秒数（焦点窗格与手动新建窗格均为 0） */
   bootDelayMs?: number
   status: PaneRuntimeStatus
-  /** 非焦点窗格或窗口处于后台时的注意力提醒：待确认 (needs-input) / 已完成 (done) */
+  /** 待确认持续到实际恢复。后台结果区分已完成、出错和仅观察到空闲。 */
   attention?: PaneAttentionKind
   /** 非焦点窗格完成本轮输出后的未读提示 */
   unreadDone: boolean
-  /** 当前窗格的用户交互轮次序号（每次提交命令或响应待确认时递增；冷启动/重启为 0，确保每轮最多提醒一次） */
+  /** 仅新任务推进轮次，菜单导航和审批属于原任务。 */
   turnSeq?: number
   /** 当前轮次的执行结果，独立于前后台提醒及已读状态。 */
   turnOutcome?: 'done' | 'failed' | 'cancelled' | 'unknown'
   /** 已结算过「已完成」提醒的轮次序号 */
   settledDoneTurnSeq?: number
-  /** 已结算过「待确认」提醒的轮次序号 */
+  /** 当前仍然被阻塞的轮次，恢复后释放。 */
   settledNeedsInputTurnSeq?: number
+  /** 同轮先后出现的不同阻塞，重绘不递增。 */
+  blockSeq?: number
+  /** 前台收到的阻塞保留徽标，不重复通知系统。 */
+  quietBlock?: boolean
   /** 当前轮次有尚未处理的结构化确认请求，期间终端的空闲信号不能结算任务。 */
   promptPending?: boolean
   /** 递增序号，用于原地重启终端实例 */

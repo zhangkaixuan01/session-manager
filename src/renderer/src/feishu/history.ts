@@ -72,6 +72,7 @@ export function recentSessions(
       if (
         !includeOpen ||
         pane.cwd !== cwd ||
+        (pane.boundSourcePath && pane.boundSourcePath !== session.sourcePath) ||
         pane.agentKind !== providerId ||
         requiresBindingReview(pane)
       )

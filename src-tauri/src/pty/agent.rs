@@ -61,13 +61,7 @@ fn command(provider: Provider) -> Result<Command> {
     #[cfg(not(windows))]
     let mut cmd = Command::new(&path);
     // npm shims use /usr/bin/env node. Do not rely on Finder inheriting nvm.
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    if let Ok(path) = std::env::join_paths(
-        path.parent()
-            .map(Path::to_path_buf)
-            .into_iter()
-            .chain(std::env::split_paths(&paths)),
-    ) {
+    if let Some(path) = crate::cli::runtime_path(&path) {
         cmd.env("PATH", path);
     }
     cmd.arg(arg);
@@ -86,8 +80,31 @@ impl Agent {
     fn session(&self) -> Result<std::sync::MutexGuard<'_, Session>> {
         self.state.lock().map_err(|_| "会话不可用".into())
     }
-    pub(super) fn control(&self, link: Option<&str>, action: Control) -> Result<()> {
+    pub(super) fn control(&self, link: Option<&str>, action: Control) -> Result<Receipt> {
         self.session()?.control(link, action)
+    }
+}
+
+fn write_packets(
+    mut input: impl Write,
+    rx: mpsc::Receiver<Value>,
+    state: std::sync::Weak<Mutex<Session>>,
+) {
+    while let Ok(packet) = rx.recv() {
+        if writeln!(input, "{packet}")
+            .and_then(|_| input.flush())
+            .is_err()
+        {
+            // Stop accepting input before reporting failure. Keep the child
+            // visible until its actual exit, and never retry a partial write.
+            drop(rx);
+            if let Some(active) = state.upgrade() {
+                if let Ok(mut session) = active.lock() {
+                    session.writer_failed();
+                }
+            }
+            break;
+        }
     }
 }
 
@@ -150,7 +167,7 @@ impl PtyManager {
             .spawn()
             .map_err(|_| MISSING)?;
         let pid = Some(child.id());
-        let mut input = child.stdin.take().expect("piped");
+        let input = child.stdin.take().expect("piped");
         let output = child.stdout.take().expect("piped");
         let id = args.pane_id;
         let spawned_at_ms = Utc::now().timestamp_millis();
@@ -177,16 +194,8 @@ impl PtyManager {
                 },
             );
         }
-        thread::spawn(move || {
-            while let Ok(packet) = rx.recv() {
-                if writeln!(input, "{packet}")
-                    .and_then(|_| input.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let writer_state = Arc::downgrade(&state);
+        thread::spawn(move || write_packets(input, rx, writer_state));
         let state = Arc::downgrade(&state);
         let entries = self.entries.clone();
         let pane_id = id.clone();
@@ -259,8 +268,13 @@ impl PtyManager {
             Endpoint::Terminal(_) => Err("此窗格不是协议会话".into()),
         })
     }
-    pub(crate) fn local(&self, id: &str, generation: &str, action: Local) -> Result<()> {
+    pub(crate) async fn local(&self, id: &str, generation: &str, action: Local) -> Result<()> {
+        self.prepare_local(id, generation, action)?.wait().await
+    }
+
+    fn prepare_local(&self, id: &str, generation: &str, action: Local) -> Result<Receipt> {
         let entries = self.entries.lock().map_err(|_| "终端状态锁异常")?;
+        self.note_input()?;
         let Some(Endpoint::Agent(a)) = entries
             .get(id)
             .filter(|e| e.generation.to_string() == generation)
@@ -269,16 +283,22 @@ impl PtyManager {
             return Err("窗格已变化".into());
         };
         match action {
-            Local::Send { text } if valid_remote_text(&text) => {
-                a.session()?.submit(&text, None, None)
-            }
+            Local::Send { text } if valid_remote_text(&text) => a
+                .session()?
+                .submit(&text, None, None)
+                .map(|_| Receipt::Ready),
             Local::Control { action } => a.control(None, action),
             _ => Err("请填写 8 KB 以内的普通消息".into()),
         }
     }
 }
 
-pub(super) fn binding(provider: Provider, id: String, roots: &Roots) -> Option<DetectedSession> {
+pub(super) fn binding(
+    provider: Provider,
+    id: String,
+    cwd: &str,
+    roots: &Roots,
+) -> Option<DetectedSession> {
     let paths = match provider {
         Provider::Codex => crate::sessions::recent_codex_files(roots),
         Provider::Gemini => crate::gemini::chat_files(&roots.gemini.join("tmp")),
@@ -290,10 +310,43 @@ pub(super) fn binding(provider: Provider, id: String, roots: &Roots) -> Option<D
             Provider::Codex => name.contains(&id),
             _ => crate::gemini::filename_matches_session_id(&name, &id),
         };
-        matches
-            && roots
+        if !matches
+            || roots
                 .verify(provider, &p.to_string_lossy(), Some(&id))
-                .is_ok()
+                .is_err()
+        {
+            return false;
+        }
+        // A filename can appear before its header is flushed. Keep the
+        // protocol identity but don't enable file actions until the history
+        // and project resolve to this pane.
+        let project = match provider {
+            Provider::Codex => crate::storage::head(p, 40).ok().and_then(|rows| {
+                rows.iter().find_map(|row| {
+                    let meta = &row["payload"];
+                    if row["type"] != "session_meta"
+                        || meta["id"].as_str().or(meta["session_id"].as_str())? != id
+                    {
+                        return None;
+                    }
+                    meta["cwd"].as_str().map(str::to_owned)
+                })
+            }),
+            Provider::Gemini => {
+                crate::gemini::read_header_meta(p)
+                    .ok()
+                    .flatten()
+                    .and_then(|meta| {
+                        crate::gemini::ProjectResolver::load(roots).resolve_for_file(
+                            p,
+                            meta.cwd.as_deref(),
+                            meta.project_hash.as_deref(),
+                        )
+                    })
+            }
+            _ => None,
+        };
+        project.is_some_and(|dir| dir == cwd || same_file::is_same_file(dir, cwd).unwrap_or(false))
     })?;
     Some(DetectedSession {
         provider_id: provider,

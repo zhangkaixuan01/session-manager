@@ -4,71 +4,8 @@ use crate::model::{Provider, Result};
 use crate::sessions;
 use crate::storage::{self, Roots};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
-use uuid::Uuid;
-
-/// Anthropic requires `tool_use.id` to match `^[a-zA-Z0-9_-]+$`.
-fn sanitize_tool_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return format!("call_{}", Uuid::new_v4().simple());
-    }
-    trimmed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// Reconstruct only the active conversation lineage when a Claude session contains abandoned
-/// retry/edit branches (`uuid -> parentUuid` tree, including intermediate `attachment` nodes).
-fn filter_claude_active_branch(records: &[Value]) -> Vec<&Value> {
-    let mut uuid_to_parent: HashMap<&str, Option<&str>> = HashMap::new();
-    let mut tip: Option<&str> = None;
-
-    for v in records {
-        if let Some(u) = v["uuid"].as_str().filter(|s| !s.is_empty()) {
-            let parent = v["parentUuid"].as_str().filter(|s| !s.is_empty());
-            uuid_to_parent.insert(u, parent);
-            let kind = v["type"].as_str().unwrap_or_default();
-            if (kind == "user" || kind == "assistant")
-                && v["isSidechain"] != true
-                && v["isMeta"] != true
-            {
-                tip = Some(u);
-            }
-        }
-    }
-
-    if tip.is_none() || uuid_to_parent.is_empty() {
-        return records.iter().collect();
-    }
-
-    let mut active = HashSet::new();
-    let mut curr = tip;
-    while let Some(u) = curr {
-        if !active.insert(u) {
-            break;
-        }
-        curr = uuid_to_parent.get(u).copied().flatten();
-    }
-
-    records
-        .iter()
-        .filter(|v| {
-            v["uuid"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .is_none_or(|u| active.contains(u))
-        })
-        .collect()
-}
 
 fn string(v: &Value) -> String {
     v.as_str().map(str::to_owned).unwrap_or_else(|| {
@@ -80,16 +17,26 @@ fn string(v: &Value) -> String {
     })
 }
 
-fn output_text(v: &Value) -> String {
-    if v.is_array() {
-        let t = sessions::text(v);
-        if t.is_empty() {
-            v.to_string()
-        } else {
-            t
+fn output_text(v: &Value, unsupported: &mut usize) -> String {
+    let mut block = |part: &Value| {
+        if let Some(text) = part.as_str() {
+            return text.to_owned();
         }
-    } else {
-        string(v)
+        if matches!(
+            part.get("type").and_then(Value::as_str),
+            None | Some("text" | "output_text" | "input_text")
+        ) {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                return text.to_owned();
+            }
+        }
+        *unsupported += 1;
+        "[已略过非文本工具结果]".into()
+    };
+    match v {
+        Value::Array(a) => a.iter().map(block).collect::<Vec<_>>().join("\n"),
+        Value::Object(o) if o.contains_key("type") => block(v),
+        _ => string(v),
     }
 }
 
@@ -135,8 +82,9 @@ fn read_gemini(roots: &Roots, path: &Path, known_dirs: &[String]) -> Result<Sour
             let mut row = Row::new("user", m.timestamp);
             row.text = m.text;
             for out in m.standalone_outputs {
-                let cid = sanitize_tool_id(&out.id);
+                let cid = out.id;
                 if !paired_call_ids.contains(&cid) {
+                    unsupported_media += out.omitted_media;
                     row.outputs.push(Output {
                         id: cid,
                         text: out.text,
@@ -153,7 +101,8 @@ fn read_gemini(roots: &Roots, path: &Path, known_dirs: &[String]) -> Result<Sour
             row.text = m.text;
             let mut out_row = Row::new("user", m.timestamp);
             for tc in m.tool_calls {
-                let cid = sanitize_tool_id(&tc.id);
+                unsupported_media += tc.omitted_media;
+                let cid = tc.id;
                 row.calls.push(Call {
                     id: cid.clone(),
                     name: tc.name,
@@ -209,11 +158,7 @@ pub(super) fn read(
         return read_gemini(roots, path, known_dirs);
     }
     let raw_records = storage::strict_history(path)?;
-    let records: Vec<&Value> = if provider == Provider::Claude {
-        filter_claude_active_branch(&raw_records)
-    } else {
-        raw_records.iter().collect()
-    };
+    let records = sessions::conversion_records(&raw_records, provider)?;
     let mut cwd = None;
     let mut created = None;
     let mut rows: Vec<Row> = vec![];
@@ -255,7 +200,7 @@ pub(super) fn read(
                         "tool_use" if role == "assistant" => {
                             if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
                                 row.calls.push(Call {
-                                    id: sanitize_tool_id(id),
+                                    id: id.to_owned(),
                                     name: name.into(),
                                     args: b.get("input").unwrap_or(&json!({})).to_string(),
                                 });
@@ -264,8 +209,8 @@ pub(super) fn read(
                         "tool_result" if role == "user" => {
                             if let Some(id) = b["tool_use_id"].as_str() {
                                 row.outputs.push(Output {
-                                    id: sanitize_tool_id(id),
-                                    text: output_text(&b["content"]),
+                                    id: id.to_owned(),
+                                    text: output_text(&b["content"], &mut unsupported),
                                     error: b["is_error"] == true,
                                 });
                             }
@@ -273,6 +218,11 @@ pub(super) fn read(
                         _ => unsupported += 1,
                     }
                 }
+            }
+            if row.text.contains("<system-reminder>") {
+                row.text = sessions::REMINDER_RE
+                    .replace_all(&row.text, "")
+                    .into_owned();
             }
             if !row.meaningful() {
                 continue;
@@ -357,11 +307,12 @@ fn codex_item(
                 return;
             }
             let mut row = Row::new(role, ts);
-            let text = sessions::text(&p["content"]);
+            let raw = sessions::text(&p["content"]);
+            let visible = sessions::REMINDER_RE.replace_all(&raw, "");
             row.text = if role == "user" {
-                sessions::candidate(Provider::Codex, &text).unwrap_or_default()
+                sessions::candidate(Provider::Codex, &visible).unwrap_or_default()
             } else {
-                text
+                visible.into_owned()
             };
             if let Some(blocks) = p["content"].as_array() {
                 *unsupported += blocks
@@ -379,7 +330,7 @@ fn codex_item(
                     rows,
                     ts,
                     Call {
-                        id: sanitize_tool_id(id),
+                        id: id.to_owned(),
                         name: p["name"].as_str().unwrap_or("tool").into(),
                         args: string(if kind == "function_call" {
                             &p["arguments"]
@@ -394,8 +345,8 @@ fn codex_item(
             if let Some(id) = p["call_id"].as_str() {
                 let mut row = Row::new("user", ts);
                 row.outputs.push(Output {
-                    id: sanitize_tool_id(id),
-                    text: output_text(&p["output"]),
+                    id: id.to_owned(),
+                    text: output_text(&p["output"], unsupported),
                     error: false,
                 });
                 rows.push(row);
@@ -407,7 +358,7 @@ fn codex_item(
                     rows,
                     ts,
                     Call {
-                        id: sanitize_tool_id(id),
+                        id: id.to_owned(),
                         name: "tool_search".into(),
                         args: string(&p["arguments"]),
                     },
@@ -418,8 +369,8 @@ fn codex_item(
             if let Some(id) = p["call_id"].as_str() {
                 let mut row = Row::new("user", ts);
                 row.outputs.push(Output {
-                    id: sanitize_tool_id(id),
-                    text: output_text(&p["tools"]),
+                    id: id.to_owned(),
+                    text: string(&p["tools"]),
                     error: false,
                 });
                 rows.push(row);
@@ -431,7 +382,7 @@ fn codex_item(
                     rows,
                     ts,
                     Call {
-                        id: sanitize_tool_id(id),
+                        id: id.to_owned(),
                         name: "local_shell".into(),
                         args: string(&p["action"]),
                     },
@@ -442,8 +393,8 @@ fn codex_item(
             if let Some(id) = p["call_id"].as_str().or_else(|| p["id"].as_str()) {
                 let mut row = Row::new("user", ts);
                 row.outputs.push(Output {
-                    id: sanitize_tool_id(id),
-                    text: output_text(&p["output"]),
+                    id: id.to_owned(),
+                    text: output_text(&p["output"], unsupported),
                     error: false,
                 });
                 rows.push(row);
@@ -452,8 +403,9 @@ fn codex_item(
         "web_search_call" => {
             let cid = p["call_id"]
                 .as_str()
-                .map(sanitize_tool_id)
-                .unwrap_or_else(|| format!("web_search_{}", rows.len()));
+                .or_else(|| p["id"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("web_search_{}", uuid::Uuid::new_v4().simple()));
             let action_str = string(&p["action"]);
             push_codex_call(
                 rows,
@@ -465,10 +417,18 @@ fn codex_item(
                 },
             );
             let mut out_row = Row::new("user", ts);
+            let (state, error) = match p["status"].as_str() {
+                _ if !p["error"].is_null() => ("网页搜索失败", true),
+                Some("completed" | "success") => ("网页搜索已完成", false),
+                Some("failed" | "error") => ("网页搜索失败", true),
+                Some("cancelled" | "canceled") => ("网页搜索已取消", true),
+                Some("in_progress" | "searching" | "incomplete") => ("网页搜索未完成", true),
+                _ => ("网页搜索结果未知", true),
+            };
             out_row.outputs.push(Output {
                 id: cid,
-                text: format!("网页搜索已完成：{action_str}"),
-                error: false,
+                text: format!("{state}：{action_str}"),
+                error,
             });
             rows.push(out_row);
         }

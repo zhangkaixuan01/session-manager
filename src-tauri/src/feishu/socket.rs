@@ -59,16 +59,13 @@ async fn connected(bot: &Bot, events: &Channel<Value>, backoff: &mut u64) -> Res
         .map_err(|_| "飞书长连接超时")?
         .map_err(|_| "无法建立飞书长连接")?;
     *backoff = 3;
-    let code = {
-        let mut gate = bot.gate.lock().map_err(|_| "配对状态异常")?;
-        if gate.owner.is_none() && gate.issued.elapsed().as_secs() >= 600 {
-            *gate = super::Gate::new()
-        }
-        gate.code.clone()
-    };
-    events
-        .send(json!({"kind":"online","text":code}))
-        .map_err(|_| "窗口已关闭")?;
+    let online = bot
+        .gate
+        .lock()
+        .map_err(|_| "配对状态异常")?
+        .pairing()
+        .unwrap_or_else(|| json!({"kind":"online"}));
+    events.send(online).map_err(|_| "窗口已关闭")?;
     let mut heartbeat = interval(period);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pending_ping = false;

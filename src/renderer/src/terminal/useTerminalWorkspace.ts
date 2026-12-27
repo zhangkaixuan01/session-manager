@@ -71,23 +71,24 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const effectiveDefaultDirRef = useRef(effectiveDefaultDir)
   effectiveDefaultDirRef.current = effectiveDefaultDir
 
-  const rememberDir = useCallback((dir: string | null | undefined) => {
-    const clean = cleanDirectory(dir ?? '')
-    if (!clean) return
-    setSelectedDir(clean)
-    setRecentDirs((prev) => {
-      const next = [clean, ...prev.filter((d) => d.toLowerCase() !== clean.toLowerCase())].slice(
-        0,
-        8
-      )
-      try {
-        localStorage.setItem(STORAGE_RECENT_DIRS_KEY, JSON.stringify(next))
-      } catch {
-        // ignore quota errors
-      }
-      return next
-    })
-  }, [])
+  const rememberDir = useCallback(
+    (dir: string | null | undefined) => {
+      const clean = cleanDirectory(dir ?? '')
+      if (!clean) return
+      setSelectedDir(clean)
+      setRecentDirs((prev) => {
+        const rest = prev.filter((d) => (isMac ? d !== clean : d.toLowerCase() !== clean.toLowerCase()))
+        const next = [clean, ...rest].slice(0, 8)
+        try {
+          localStorage.setItem(STORAGE_RECENT_DIRS_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+        return next
+      })
+    },
+    [isMac]
+  )
 
   const triggerFlash = useCallback((paneId: string) => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
@@ -153,6 +154,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     createPane,
     openSessionInTerminal,
     reopenClosedPane,
+    forgetDeletedSession,
     removePaneState,
     updatePaneMeta,
     restartPane
@@ -231,6 +233,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     const leaves = collectLeafIds(layout)
     const needsInputIds: string[] = []
     const doneIds: string[] = []
+    const unverifiedIds: string[] = []
     const errorIds: string[] = []
     for (const id of leaves) {
       const p = panes[id]
@@ -239,6 +242,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
         needsInputIds.push(id)
       } else if (p.attention === 'error') {
         errorIds.push(id)
+      } else if (p.attention === 'unverified') {
+        unverifiedIds.push(id)
       } else if (p.attention === 'done' || p.unreadDone) {
         doneIds.push(id)
       }
@@ -246,8 +251,9 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     return {
       needsInputIds,
       doneIds,
+      unverifiedIds,
       errorIds,
-      orderedIds: [...needsInputIds, ...errorIds, ...doneIds]
+      orderedIds: [...needsInputIds, ...errorIds, ...unverifiedIds, ...doneIds]
     }
   }, [layout, panes])
   const attentionOrderedIdsRef = useRef<string[]>([])
@@ -256,7 +262,9 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
   const jumpToNextAttentionPane = useCallback(() => {
     const queue = attentionOrderedIdsRef.current
     if (queue.length === 0) return
-    const nextId = queue.find((id) => id !== activePaneIdRef.current) ?? queue[0]
+    const active = activePaneIdRef.current
+    const index = active ? queue.indexOf(active) : -1
+    const nextId = queue[(index + 1) % queue.length]
     if (nextId) {
       focusPane(nextId, true)
     }
@@ -342,6 +350,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     restartPane,
     openSessionInTerminal,
     reopenClosedPane,
+    forgetDeletedSession,
     removePaneState,
     updatePaneMeta,
     reportPaneStatus,

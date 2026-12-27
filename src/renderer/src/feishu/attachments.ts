@@ -50,7 +50,7 @@ export class Attachments {
           })
         ]
       ),
-      subtitle: '请在 10 分钟内操作',
+      imageExpiresAt: req.imageExpiresAt,
       compose: {
         after: true,
         placeholder: source

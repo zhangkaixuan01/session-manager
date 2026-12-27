@@ -56,6 +56,7 @@ export type Turn = {
   prompted?: boolean
   warned?: boolean
   blockedAt?: number
+  blockSeq?: number
   settled?: number
 }
 
@@ -76,6 +77,7 @@ export function samePane(a: Address, b: Pane | undefined): b is Pane {
 export async function matchedReply(turn: Turn, pane: Pane) {
   if (
     !pane.boundSourcePath ||
+    !pane.boundSessionId ||
     !pane.boundProviderId ||
     pane.boundProviderId !== turn.pane.agentKind
   )
@@ -83,6 +85,7 @@ export async function matchedReply(turn: Turn, pane: Pane) {
   try {
     const { messages, warning } = await api.previewSession({
       providerId: pane.boundProviderId,
+      sessionId: pane.boundSessionId,
       sourcePath: pane.boundSourcePath
     })
     if (warning) return null
@@ -357,13 +360,14 @@ export class Replies {
   }
   private async sendPrompt(t: Tracked, card: Card, attempt: DeliveryAttempt) {
     let delivered = false
+    const blockSeq = this.getPane(t.pane.id)?.blockSeq || 1
     const valid = () =>
       this.online && !attempt.expired && this.current(t) && (card.valid?.() ?? true)
     try {
       if (valid()) delivered = await this.post(card, attempt.uuid, t.pane, valid, t.id)
     } finally {
       attempt.finish(delivered)
-      t.delivery.inputSent(delivered)
+      t.delivery.inputSent(delivered, blockSeq)
     }
   }
   private async checkTurn(t: Tracked) {
@@ -387,6 +391,11 @@ export class Replies {
     // A new CLI may bind its own history file only after the first message.
     // Once that happens do not follow a subsequent rebind.
     if (!t.pane.boundSessionId && pane.boundSessionId) t.pane = pane
+    if (pane.blockSeq && pane.blockSeq !== t.blockSeq) {
+      t.blockSeq = pane.blockSeq
+      t.warning = undefined
+      t.blockedAt = undefined
+    }
     if (t.inbox.pending.length) {
       t.settled = undefined
       if (!t.warned) this.feedback.set(t.receipt, 'attention')
@@ -428,6 +437,7 @@ export class Replies {
             !t.inbox.pending.length &&
             !t.inbox.cancelRequested &&
             !!live &&
+            live.blockSeq === pane.blockSeq &&
             needsAttention(live)
           )
         }

@@ -77,6 +77,10 @@ fn sanitize_semver(raw: &str) -> Result<String> {
 }
 
 pub fn detect_install_kind() -> UpdateInstallKind {
+    // A fixed-identity trial must never self-replace with an ad-hoc release.
+    if cfg!(feature = "trial-keychain") {
+        return UpdateInstallKind::BrowserOnly;
+    }
     #[cfg(target_os = "macos")]
     {
         if env::consts::ARCH == "aarch64" {
