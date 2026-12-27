@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前正式版 **v1.2.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v1.2.2**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-1.2.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/session-manager-1.2.1-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-1.2.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/session-manager-portable-1.2.1.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_1.2.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/Session.Manager_1.2.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-1.2.2-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.2/session-manager-1.2.2-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-1.2.2.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.2/session-manager-portable-1.2.2.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_1.2.2_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.2/Session.Manager_1.2.2_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.2/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -53,7 +53,7 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 **可选功能 · [飞书联动与配置](docs/feishu.md)**　从「新建」旁的下拉菜单连接企业自建机器人，在单聊里发送 `新建 Claude`、`新建 Codex` 或 `新建 Gemini`。已有会话时发 `##` 看列表，`#2` 切换，`#` 核对当前目标。也可发 `仅发 #2 帮我检查改动`，下一条普通消息仍发给原会话。
 
-普通任务默认直发，用表情和文字反馈。发 `进度` 查看执行状态和待补发的结果，`待我处理` 找回问题卡，`#2 esc` 请求中断，`待办` 查看、分派和验收本机待办。按需开通[图片权限](docs/feishu.md#发送图片)后，可以把单张截图连同问题交给指定会话。未启用飞书时照常使用桌面功能。
+手机上可用[底部菜单](docs/feishu.md#可选底部菜单)或直接发同名文字。「会话」切换目标，「待处理」回答问题、查看进度或补发结果，「待办」添加、分派和验收本机待办。普通任务默认直发，用表情和文字反馈。发 `#2 esc` 请求中断。按需开通[图片权限](docs/feishu.md#发送图片)后，可以把单张截图连同问题交给指定会话。未启用飞书时照常使用桌面功能。
 
 1. **浏览与预览**：左侧会话栏按本机可见引擎自动展示 **全部 / Claude / Codex / Gemini** 过滤标签，并支持切换「按项目目录分组 / 最近活跃时间流」。单击会话可展开对话预览（支持 `↑` / `↓` 键连续切换预览）。
 2. **恢复与分屏开启**：**双击会话行**（或点击行上的 `▶`）即可在内置终端中恢复该会话；也可以直接**按住会话行拖拽**到右侧终端舞台的上/下/左/右边缘自选方位分屏打开。

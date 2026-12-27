@@ -1,4 +1,5 @@
 import { layout, type Outbound } from './layout'
+import type { RichPost } from './richReply'
 
 // WebKit may not expose randomUUID on custom-protocol origins.
 export function randomKey() {
@@ -10,9 +11,13 @@ export function randomKey() {
 type Action = () => Card | Promise<Card>
 export type Control = { label: string; action: Action; primary?: boolean; reusable?: boolean }
 export type Row =
-  string | Control[] | { title: string; detail: string; control?: Control; highlighted?: boolean }
+  | string
+  | Control[]
+  | { title: string; detail: string; control?: Control; highlighted?: boolean }
 export interface Card {
   title: string
+  subtitle?: string
+  post?: RichPost
   rows: Row[]
   color: string
   neutral?: boolean
@@ -46,12 +51,14 @@ export const navigation = (label: string, action: Action, primary = false): Cont
 export const card = (title: string, ...rows: Row[]): Card => {
   const color = /失败|未发送|已退出|报错/.test(title.slice(0, 6))
     ? 'red'
-    : /^(操作提示|需要|等待|请|确认|暂时|未收到|跟踪已结束)/.test(title)
+    : /^(操作提示|需要|等待|请|确认|暂时|未收到|跟踪已结束|待你回答|待我处理|待处理 · [1-9])/.test(
+          title
+        )
       ? 'orange'
-      : /^(已|本轮已|会话已)/.test(title)
-        ? 'green'
-        : /待办|已完成/.test(title)
-          ? 'turquoise'
+      : /^(今日|昨日|待办|转为今日)/.test(title)
+        ? 'turquoise'
+        : /^(已|本轮已|会话已)/.test(title)
+          ? 'green'
           : 'blue'
   return { title, rows, color }
 }
@@ -73,7 +80,7 @@ type Binding = {
   preserve?: boolean
   valid?: () => boolean
 }
-const expired = '卡片已操作或过期。发「会话」「待我处理」或「待办」获取最新列表。'
+const expired = '卡片已操作或过期。点「会话」「待处理」或「待办」获取最新列表。'
 
 function active(entry?: Binding): entry is Binding {
   return !!entry && Date.now() < entry.until && (!entry.valid || entry.valid())
@@ -85,7 +92,7 @@ export class Controls {
   private actions = new Map<string, Binding>()
   private last?: () => Card
   choices() {
-    return this.last?.() ?? card('文字操作', '先发送「会话」「待办」或「更多」打开功能。')
+    return this.last?.() ?? card('文字操作', '先打开「会话」「待处理」或「待办」。')
   }
   preserve(key: string) {
     return this.actions.get(key)?.preserve

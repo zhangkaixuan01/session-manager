@@ -180,7 +180,8 @@ export class PromptInbox {
             cancel
           ]
         ),
-        sensitive: true
+        sensitive: true,
+        neutral: true
       })
     }
     const count = prompt.questions.length
@@ -196,7 +197,7 @@ export class PromptInbox {
       return answer({ kind: 'answers', values: r.answers }, '已回答')
     }
     const options: Row[] = q.options.map((opt, i) => ({
-      title: opt.label,
+      title: (q.multiSelect && r.marked.has(i) ? '✓ ' : '') + opt.label,
       detail: opt.description === opt.label ? '' : opt.description || '',
       control: button(q.multiSelect ? (r.marked.has(i) ? '取消选择' : '选中') : '选择', () => {
         valid()
@@ -229,12 +230,13 @@ export class PromptInbox {
         '需要回答 · ' + source,
         destination,
         (count > 1 ? `${index + 1}/${count} · ` : '') +
-          (q.multiSelect ? '多选 · ' : '') +
+          (q.multiSelect ? '多选 · 已选 ' + r.marked.size + ' 项\n' : '') +
           q.question,
         notice,
         ...options,
         [...confirm, cancel]
       ),
+      neutral: true,
       compose:
         q.custom === false
           ? undefined

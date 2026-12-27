@@ -105,11 +105,15 @@ test('term-feishu-todos', async (p) => {
   )
   const old = controls(list)[0].value.sm
   await click('处理')
-  await click('标记完成')
+  const completed = await click('标记完成')
+  assert.ok(controls(completed).some((b) => b.text.content === '撤销'))
   assert.equal(await p.evaluate(() => state.todos[0].completed), true)
   assert.match(JSON.stringify(await send('button', old)), /已变更|过期/)
-  await send('text', '待办')
-  await click('处理')
+  const today = await send('text', '待办')
+  assert.doesNotMatch(JSON.stringify(today), /周一检查导入日志/)
+  const finished = await click('已完成')
+  assert.match(JSON.stringify(finished), /周一检查导入日志/)
+  await click('查看')
   await click('恢复到今天')
   assert.equal(await p.evaluate(() => state.todos[0].completed), false)
   await click('处理')
@@ -226,8 +230,8 @@ test('term-feishu-task-reply', async (p) => {
     controls(result).map((b) => b.text.content),
     ['标记完成']
   )
-  assert.match(JSON.stringify(await send('text', '待办')), /有结果，待验收/)
-  const detail = await click('处理')
+  assert.match(JSON.stringify(await send('text', '待办')), /待验收/)
+  const detail = await click('验收')
   assert.match(JSON.stringify(detail), /字段已核对/)
   assert.match(await send('button', controls(result)[0].value.sm), /已完成/)
   assert.equal(await p.evaluate(() => state.delivery.update), null, '保留原始任务结果')
@@ -266,14 +270,23 @@ test('term-feishu-reusable-navigation', async (p) => {
   assert.match(sessions.header.title.content, /我的会话/)
   assert.deepEqual(
     controls(sessions).map((b) => b.text.content),
-    ['接续', '新建会话', '刷新']
+    ['接续', '新建会话', '最近会话', '刷新']
   )
-  assert.equal(sessions.body.vertical_spacing, 'small')
+  assert.equal(sessions.body.vertical_spacing, 'medium')
+  assert.equal(sessions.config.width_mode, 'compact')
+  assert.equal(sessions.config.enable_forward, false)
   assert.match((await press(sessions, '刷新')).header.title.content, /我的会话/)
   assert.match((await press(sessions, '新建会话')).header.title.content, /选择引擎/)
   assert.match((await press(sessions, '刷新')).header.title.content, /我的会话/)
-  assert.match(await send('menu', 'sm_todos'), /还没有待办/)
-  assert.match(await send('text', '每日代办'), /还没有待办/)
+  assert.match(await press(sessions, '最近会话'), /没有可恢复/)
+  const todos = await send('menu', 'sm_todos')
+  assert.match(JSON.stringify(todos), /还没有待办/)
+  assert.ok(todos.body.elements.some((e) => e.tag === 'input'))
+  assert.match(JSON.stringify(await send('text', '每日代办')), /还没有待办/)
+  const progress = await send('menu', 'sm_progress')
+  assert.equal(progress.header.title.content, '暂无待处理事项')
+  assert.match(JSON.stringify(progress), /还没有飞书任务/)
+  assert.equal((await press(progress, '刷新进度')).header.title.content, '暂无待处理事项')
   assert.match(await send('menu', 'sm_wait'), /没有需要本机确认/)
   assert.match(await send('menu', 'sm_recent'), /没有可恢复/)
   assert.match(await send('text', '帮助'), /切换 2/)
@@ -489,7 +502,11 @@ test('term-feishu-compose', async (p) => {
   const sessions = await click('刷新')
   assert.match(JSON.stringify(sessions), /已刷新/)
   assert.match(JSON.stringify(sessions), /当前会话/)
-  assert.doesNotMatch(JSON.stringify(sessions), /发消息|更多|每日待办|最近会话|placeholder/)
+  assert.deepEqual(
+    controls(sessions).slice(-4).map((b) => b.text.content),
+    ['新建会话', '最近会话', '刷新', '解除选中']
+  )
+  assert.doesNotMatch(JSON.stringify(sessions), /发消息|更多|每日待办|placeholder/)
   assert.match(await send('text', '/exit'), /普通任务/)
   await send('text', '待办 第一项')
   await send('text', '每日代办')
@@ -606,10 +623,7 @@ test('term-feishu-select-chat', async (p) => {
   await open()
   assert.match(await send('menu', 'sm_unlink'), /已解除选中/)
   await send('menu', 'sm_sessions')
-  assert.equal(
-    await click('选择'),
-    '🔄 已切换会话\n🟢 #1 数据核对 · Claude\n后续消息将发送至此会话。'
-  )
+  assert.equal(await click('选择'), '已切换会话\n🟢 #1 数据核对 · Claude')
   await p.waitForFunction(() => !!state.refreshedList)
   const edit = await p.evaluate(() => state.refreshedList)
   assert.equal(edit.update, 'ticket-ref')
@@ -638,7 +652,8 @@ test('term-feishu-current-shortcuts', async (p) => {
     list.body.elements[0].columns[0].elements[0].text.content,
     '🟢 当前会话 · #2 报表 · Claude'
   )
-  assert.equal(list.body.elements[1].tag, 'hr')
+  assert.equal(list.body.elements[0].background_style, 'green-50')
+  assert.equal(list.body.elements.filter((row) => row.background_style).length, 1)
   assert.equal(controls(list).filter((b) => b.text.content === '切换').length, 1)
   assert.match(await click('切换'), /已切换会话\n🟢 #1 登录/)
   await p.waitForFunction(() => state.refreshedList)
@@ -651,7 +666,7 @@ test('term-feishu-current-shortcuts', async (p) => {
   assert.match(await send('text', '#'), /🟢 #2 报表/)
   assert.equal(await p.evaluate(() => state.sent.length), 0)
   const switched = await send('text', '#1 检查登录')
-  assert.match(switched, /已切换会话\n🟢 #1 登录.*\n本条已发送/)
+  assert.equal(switched, '已切换会话\n🟢 #1 登录 · Claude\n本条已发送')
   assert.doesNotMatch(switched, /请等空闲后再发送/)
   assert.match(await send('text', '#'), /🟢 #1 登录/)
   assert.match(await send('text', '#2'), /🟢 #2 报表/)
@@ -693,6 +708,7 @@ test('term-feishu-current-pages', async (p) => {
     )
     assert.equal(rows[0], '🟢 当前会话 · #1 数据核对 · Claude')
     assert.equal(rows.filter((s) => s.includes('当前会话')).length, 1)
+    assert.equal(list.body.elements[0].background_style, 'green-50')
     for (const row of rows) if (row.startsWith('⚪')) numbers.push(row.match(/#\d+/)[0])
   }
   assert.deepEqual(numbers, ['#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9'])
@@ -1472,6 +1488,86 @@ async function protocolPane(p, provider) {
   assert.match(await send('text', '#'), new RegExp('验收 · ' + provider + ' · 空闲'))
   return { send, click }
 }
+
+test('term-feishu-progress-reply', async (p) => {
+  const { send, click } = await protocolPane(p, 'Codex')
+  await p.evaluate(() => {
+    // Observe the outbound IPC without changing the shared fixture or its delivery behavior.
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+      if (cmd === 'feishu_send' && !args.card) {
+        const { card, post, fallback } = args
+        state.lastReply = { card, post, fallback }
+      }
+      return invoke(cmd, args)
+    }
+    state.bot('text', '核对示例')
+  })
+  await p.waitForFunction(() => state.sent.length === 1 && state.reactions.at(-1)?.status === 'working')
+  const running = await send('menu', 'sm_progress')
+  assert.equal(running.header.title.content, '任务进度')
+  assert.equal(running.header.subtitle.content, '进行中 1')
+  assert.match(JSON.stringify(running), /T\d+ · #1 · 运行中/)
+  assert.match(JSON.stringify(await click('查看')), /核对示例/)
+  const stop = await click('停止跟踪')
+  assert.match(stop.header.title.content, /确认停止跟踪 · T\d+/)
+  await click('继续跟踪')
+  await click('返回列表')
+  assert.equal(await p.evaluate(() => state.controls.length), 0)
+
+  const body = '核对 **x** 与 <at user_id="all">\n第二行'
+  await p.evaluate((body) => state.finish(body), body)
+  await p.waitForFunction((body) => state.messages.at(-1)?.includes?.(body), body)
+  const payload = await p.evaluate(() => state.lastReply)
+  assert.equal(payload.card, null)
+  assert.equal(payload.fallback, await p.evaluate(() => state.messages.at(-1)))
+  const [source, ...lines] = payload.fallback.split('\n')
+  assert.match(source, /验收 · Codex$/)
+  assert.equal(lines.join('\n'), body)
+  const paragraphs = payload.post.zh_cn.content
+  assert.ok(paragraphs.flat().every((span) => span.tag === 'text'))
+  assert.deepEqual(paragraphs[0], [{ tag: 'text', text: source, style: ['bold'] }])
+  assert.deepEqual(paragraphs[1], [
+    { tag: 'text', text: '核对 ' },
+    { tag: 'text', text: 'x', style: ['bold'] },
+    { tag: 'text', text: ' 与 <at user_id="all">' }
+  ])
+  assert.deepEqual(paragraphs[2], [{ tag: 'text', text: '第二行' }])
+  const recent = await send('text', '待处理')
+  assert.equal(recent.header.subtitle.content, '最近结果 1')
+  const result = await click('结果')
+  assert.match(JSON.stringify(result), /核对 x 与 <at/)
+  assert.doesNotMatch(JSON.stringify(result), /\*\*x\*\*|"tag":"(?:at|markdown|lark_md)"/)
+  await click('返回列表')
+  assert.equal(await p.evaluate(() => state.sent.length), 1)
+})
+
+test('term-feishu-progress-prompt', async (p) => {
+  const { send, click } = await protocolPane(p, 'Gemini')
+  await p.evaluate(() => state.bot('text', '测试授权'))
+  await p.waitForFunction(() => state.sent.length === 1)
+  await p.evaluate(() =>
+    state.ask('p', { kind: 'permission', cwd: '/demo', tool: 'Edit', details: 'example' })
+  )
+  await p.waitForFunction(() => state.messages.at(-1)?.header?.title.content.includes('需要确认'))
+  const original = await p.evaluate(() => state.messages.at(-1))
+  const progress = await send('menu', 'sm_progress')
+  assert.equal(progress.header.title.content, '待处理 · 1')
+  assert.deepEqual(controls(progress).map((b) => b.text.content), ['回答', '刷新进度'])
+  const prompt = await click('回答')
+  assert.match(prompt.header.title.content, /需要确认/)
+  assert.equal(prompt.config.width_mode, 'default')
+  assert.match(JSON.stringify(prompt), /example/)
+  assert.match(await send('button', controls(original)[0].value.sm), /过期/)
+  assert.equal(await p.evaluate(() => state.controls.length), 0)
+  const deny = controls(prompt).find((b) => b.text.content === '拒绝')
+  await send('button', deny.value.sm)
+  assert.deepEqual(await p.evaluate(() => state.controls.map((c) => c.action.decision)), [
+    { kind: 'deny' }
+  ])
+  assert.equal(await p.evaluate(() => state.sent.length), 1)
+})
+
 for (const provider of ['Codex', 'Gemini']) {
   test('term-feishu-protocol-' + provider, async (p) => {
     const { send, click } = await protocolPane(p, provider)

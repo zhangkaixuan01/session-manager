@@ -241,8 +241,8 @@ export function FeishuDialog({
                 card.action.trigger。
               </p>
               <p>
-                4. 如需底部菜单，添加事件 application.bot.menu_v6，菜单选择推送事件， 分别配置会话
-                sm_sessions、待我处理 sm_wait、待办 sm_todos。
+                4. 如需底部菜单，添加事件 application.bot.menu_v6。建议使用悬浮菜单，三个一级入口
+                均选推送事件，分别配置会话 sm_sessions、待处理 sm_progress、待办 sm_todos。
               </p>
               <p>5. 发布应用版本，在机器人私聊发送配对指令。完成后可在这里发送自检卡。</p>
             </div>

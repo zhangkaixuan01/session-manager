@@ -1,11 +1,36 @@
 import type { ProviderId, SessionMeta, TerminalPaneModel as Pane } from '@shared/types'
-import { baseName, formatCompactTime, providerShortLabel } from '../utils'
+import { formatCompactTime, providerShortLabel } from '../utils'
 import { ownerOf } from '../terminal/paneIdentity'
-import { button, card, message, navigation, pages, refreshed, short, type Card } from './cards'
+import {
+  button,
+  card,
+  message,
+  navigation,
+  pages,
+  refreshed,
+  short,
+  type Card,
+  type Row
+} from './cards'
 import type { Request, WorkspaceData } from './bot'
 import { samePane } from './replies'
 import { projectLabel, recentSessions, sharedSessionTitle, type HistoryItem } from './history'
-import { promptsShared, requiresBindingReview } from './paneInfo'
+import { paneInfo, promptsShared } from './paneInfo'
+import { canSharePane } from './targets'
+
+function step(title: string, subtitle: string, ...rows: Row[]) {
+  return { ...card(title, ...rows), subtitle: subtitle || undefined }
+}
+
+function pending(request: Request) {
+  return '待发送 · ' + short((request.label ?? request.text).replace(/\s+/g, ' '), 90)
+}
+
+// Keep both the distinguishing parent and the project name visible on a phone.
+export function projectText(label: string) {
+  const chars = Array.from(label)
+  return chars.length <= 26 ? label : chars.slice(0, 11).join('') + '…' + chars.slice(-13).join('')
+}
 
 export type Launch = {
   cwd: string
@@ -27,8 +52,13 @@ export class Launcher {
     private started: (id: string, launch: Launch) => Card,
     private validate: (req: Request) => void,
     private confirmSend: (req: Request) => boolean,
-    private opened?: (p: Pane, req?: Request) => Card | Promise<Card>,
-    private describe?: (p: Pane) => { number: string; state: string; canFork: boolean }
+    private opened?: (
+      p: Pane,
+      req: Request | undefined,
+      refresh: () => Card
+    ) => Card | Promise<Card>,
+    private describe?: (p: Pane) => { number: string; state: string; canFork: boolean },
+    private isOpening?: (request: Request) => boolean
   ) {}
 
   private get engines() {
@@ -36,12 +66,12 @@ export class Launcher {
     return (['claude', 'codex', 'gemini'] as const).filter((id) => installed[id])
   }
   private projectName(dir: string) {
-    return (this.pinned.has(dir) ? '★ ' : '') + short(projectLabel(dir, this.projects), 80)
+    return (this.pinned.has(dir) ? '★ ' : '') + projectText(projectLabel(dir, this.projects))
   }
   private favorites(back: () => Card, page = 0): Card {
-    return card(
-      '常用项目',
-      '本次连接内，置顶项目在「新建会话」和「最近会话」中优先显示。',
+    return step(
+      this.pinned.size ? '常用项目 · 已置顶 ' + this.pinned.size : '常用项目',
+      '本次连接内，置顶项目排在前面。',
       ...pages(
         this.projects,
         page,
@@ -71,11 +101,11 @@ export class Launcher {
     if (!this.projects.length)
       throw Error('当前没有授权目录。请在电脑的「飞书联动 → 管理 → 修改授权」中选择项目。')
     if (this.projects.length === 1) return this.choose(this.projects[0], title, request, engine)
-    return card(
+    const context = [engine && providerShortLabel(engine), title].filter(Boolean).join(' · ')
+    return step(
       '新建会话 · 选择项目',
-      request
-        ? '待发送 · ' + short(request.label || request.text, 100)
-        : title || '仅显示你在电脑上授权的目录。',
+      short(context, 36),
+      request ? pending(request) : '',
       ...pages(
         this.projects
           .slice()
@@ -86,7 +116,7 @@ export class Launcher {
           {
             title: this.projectName(dir),
             detail: '',
-            control: navigation('选择', () => this.choose(dir, title, request, engine))
+            control: navigation('选择', () => this.choose(dir, title, request, engine, page))
           }
         ],
         (n) => this.create(title, request, n, engine)
@@ -97,15 +127,22 @@ export class Launcher {
       ]
     )
   }
-  private choose(cwd: string, title: string, request?: Request, engine?: ProviderId): Card {
+  private choose(
+    cwd: string,
+    title: string,
+    request?: Request,
+    engine?: ProviderId,
+    page = 0
+  ): Card {
+    if (request) this.validate(request)
     const engines = this.engines
     if (!engines.length) return message('未检测到可用的 CLI，请检查本机安装和登录状态。')
     if (engine) return this.confirm({ cwd, provider: engine, title, request })
     if (engines.length === 1) return this.confirm({ cwd, provider: engines[0], title, request })
-    return card(
+    return step(
       '新建会话 · 选择引擎',
-      this.projectName(cwd),
-      request ? '待发送 · ' + short(request.label || request.text, 160) : title,
+      [this.projectName(cwd), title && short(title, 20)].filter(Boolean).join(' · '),
+      request ? pending(request) : '',
       engines.map((provider) =>
         navigation(providerShortLabel(provider), () =>
           this.confirm({ cwd, provider, title, request })
@@ -113,7 +150,7 @@ export class Launcher {
       ),
       [
         navigation('返回', () =>
-          this.projects.length > 1 ? this.create(title, request) : this.back(request)
+          this.projects.length > 1 ? this.create(title, request, page) : this.back(request)
         )
       ]
     )
@@ -137,11 +174,15 @@ export class Launcher {
     if (!items.length && !request && !query)
       return message('授权目录里没有可恢复的会话。发「新建」开启会话。')
     const refresh = (n = page) => this.history(request, n, query)
-    const browse = card(
+    const browse = step(
       '最近会话 · ' + items.length,
-      request ? '待发送 · ' + short(request.label || request.text, 140) : '',
-      query ? '筛选 · ' + short(query, 60) : '',
-      items.length ? '' : query ? '没有匹配的会话，请换个关键词。' : '授权目录里没有可恢复的会话。',
+      query ? '筛选 · ' + short(query, 32) : '',
+      request ? pending(request) : '',
+      items.length
+        ? ''
+        : query
+          ? '没有匹配的会话，换个关键词试试。'
+          : '授权项目里没有可恢复的会话。',
       ...pages(items, page, 4, (item) => [this.historyRow(item, request, refresh)], refresh),
       [
         ...(query ? [navigation('清除筛选', () => this.history(request))] : []),
@@ -149,26 +190,30 @@ export class Launcher {
           ? [navigation('常用项目', () => this.favorites(() => refresh(0)))]
           : []),
         navigation('新建会话', () => this.create('', request)),
-        ...(request ? [navigation('返回选择', () => this.back(request))] : [])
+        navigation(request ? '返回选择' : '返回会话', () => this.back(request))
       ]
     )
     browse.compose = {
-      placeholder: '搜项目、引擎或标题，多个词用空格分隔',
+      placeholder: '搜项目、引擎或标题，用空格组合',
       run: (value) => this.history(request, 0, value)
     }
     return browse
   }
   private historyRow(item: HistoryItem, request: Request | undefined, refresh: () => Card) {
-    const { session, cwd, project, pane } = item
+    const { cwd, project, pane } = item
+    const session = { ...item.session }
     const provider = session.providerId
     const info = pane && this.describe?.(pane)
-    const title = (info ? info.number + ' ' : '') + short(item.title, 58)
+    const selected = !!pane && info?.state !== '仅查看' && !!paneInfo(pane)?.selected
+    const name = short(item.title, 22)
+    const title = (selected ? '🟢 ' : '') + (info ? info.number + ' ' : '') + name
+    const pinned = this.pinned.has(cwd)
     const detail = [
-      (this.pinned.has(cwd) ? '★ ' : '') + short(project, 60),
-      providerShortLabel(provider),
-      pane ? (pane.structured ? '已打开 · 联动' : '已打开 · 原生') : '',
-      pane && (!promptsShared() || (!pane.structured && provider !== 'claude')) ? '确认需本机' : '',
+      selected ? '当前会话' : '',
       info?.state,
+      pinned || project !== name ? (pinned ? '★ ' : '') + projectText(project) : '',
+      providerShortLabel(provider) + (pane ? (pane.structured ? ' 联动' : ' 原生') : ''),
+      pane && (!promptsShared() || (!pane.structured && provider !== 'claude')) ? '本机确认' : '',
       formatCompactTime(session.lastActiveAt ?? session.createdAt)
     ]
       .filter(Boolean)
@@ -182,6 +227,7 @@ export class Launcher {
         )
       }
     }
+    if (selected && !request) return { title, detail, highlighted: true }
     const snapshot = { ...pane }
     const readonly = info?.state === '仅查看'
     const check = request && info && !readonly && info.state !== '空闲'
@@ -201,11 +247,13 @@ export class Launcher {
     return {
       title,
       detail,
+      highlighted: selected,
       control: control(label, () => {
-        const now = this.data().workspace.panes[snapshot.id]
+        const { workspace, allSessions } = this.data()
+        const now = workspace.panes[snapshot.id]
         if (
           !samePane(snapshot, now) ||
-          requiresBindingReview(now) ||
+          !canSharePane(now, this.projects, allSessions) ||
           now.status === 'exited' ||
           now.boundProviderId !== provider ||
           now.boundSessionId !== snapshot.boundSessionId ||
@@ -228,12 +276,14 @@ export class Launcher {
           )
           return next
         }
-        return this.opened!(snapshot, request)
+        return this.opened!(snapshot, request, refresh)
       })
     }
   }
   confirm(launch: Launch): Card {
-    const { cwd, provider, title, request, session, fork } = launch
+    const { cwd, provider, title, request, session } = launch
+    // A later turn must not update the identity used by this confirmation.
+    const fork = launch.fork && { ...launch.fork }
     if (request) this.validate(request)
     const direct = !!request && !this.confirmSend(request)
     const action = session ? '恢复' : fork ? '接续' : '新建'
@@ -241,32 +291,36 @@ export class Launcher {
     const mode = provider === 'claude' ? '原生终端' : '飞书联动窗格'
     if (!this.engines.includes(provider))
       throw Error('电脑上未检测到 ' + providerShortLabel(provider) + '，请换一个引擎。')
-    return card(
+    // Final confirmation must identify the project even when the picker
+    // shortened a long directory name in the middle.
+    const project = projectLabel(cwd, this.projects)
+    const name = sharedSessionTitle(title)
+    return step(
       action +
         (request?.todo || request?.once ? '会话' : '并选中') +
         ' · ' +
         providerShortLabel(provider),
+      promptsShared()
+        ? '首次登录、信任目录等请在电脑上确认。'
+        : '提问卡已关闭，确认请在电脑上处理。',
       {
-        title: short(sharedSessionTitle(title) || baseName(cwd), 80),
-        detail: [this.projectName(cwd), mode, version || '版本未核验'].join(' · ')
+        title: name ? short(name, 48) : project,
+        detail: [name && short(name, 48) !== project ? project : '', mode, version || '版本未核验']
+          .filter(Boolean)
+          .join(' · ')
       },
       fork
-        ? '将从原会话的历史创建独立 ' +
-            providerShortLabel(provider) +
-            ' 分支。原窗格保持运行，未提交的输入不会复制。'
+        ? '新开独立 ' + providerShortLabel(provider) + ' 分支。原窗格和草稿保留，草稿不复制。'
         : '',
-      promptsShared()
-        ? '支持的确认可在飞书处理。首次登录、信任目录和其他确认请在电脑上完成。'
-        : '飞书提问卡已关闭，登录、信任目录和确认请在电脑上完成。',
       request
         ? '待发送 · ' +
             (request.label || request.text) +
-            (direct ? '\n会话就绪后直接执行。' : '\n就绪后再确认发送。')
+            (direct ? '\n就绪后直接执行。' : '\n就绪后再确认发送。')
         : '',
       [
         button(
           '确认' + action + (direct ? '并发送' : ''),
-          () => this.open({ ...launch, sendWhenReady: direct }),
+          () => this.open({ ...launch, fork, sendWhenReady: direct }),
           true
         ),
         button(request ? '返回选择' : '取消', () =>
@@ -278,7 +332,10 @@ export class Launcher {
   private open(launch: Launch): Card {
     const { cwd, provider, title, session, fork, request } = launch
     const { workspace, allSessions } = this.data()
-    if (request) this.validate(request)
+    if (request) {
+      this.validate(request)
+      if (this.isOpening?.(request)) throw Error('这条任务已有会话正在启动，请稍候。')
+    }
     if (!this.projects.includes(cwd) || !this.engines.includes(provider))
       throw Error('项目或引擎不可用。')
     if (
@@ -299,7 +356,7 @@ export class Launcher {
       const now = workspace.panes[fork.id]
       if (
         !samePane(fork, now) ||
-        requiresBindingReview(now) ||
+        !canSharePane(now, this.projects, allSessions) ||
         now.status !== 'idle' ||
         now.cwd !== cwd ||
         now.boundProviderId !== provider ||

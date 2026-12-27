@@ -266,6 +266,25 @@ test('term-feishu-routing-picker-turn-changed', async (p) => {
   assert.match((await send('#')).text, /未选中/)
 })
 
+test('term-feishu-routing-same-request-launches-once', async (p) => {
+  const { send, sent } = await connect(p)
+  const list = await send('同一任务只启动一次')
+  const confirm = async () => {
+    const engines = await send(action(list, '新建会话'))
+    return action(await send(action(engines, 'Codex')), '确认新建并发送')
+  }
+  const first = await confirm()
+  const second = await confirm()
+  await send(first)
+  await p.waitForFunction(() => state.lastLaunch?.structured)
+  const id = await p.evaluate(() => state.lastLaunch.paneId)
+  assert.match((await send(second)).text, /已有会话正在启动/)
+  assert.deepEqual(await sent(), [])
+  assert.equal(await ready(p), id)
+  await p.waitForFunction(() => state.sent.length === 1)
+  assert.deepEqual(await sent(), [[id, '同一任务只启动一次']])
+})
+
 for (const [scenario, reconnect, elapsed] of [
   ['reconnect', true, 3000],
   ['expired', false, 240000],

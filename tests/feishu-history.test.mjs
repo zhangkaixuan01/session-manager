@@ -9,23 +9,134 @@ const server = await createServer({
   optimizeDeps: { noDiscovery: true, include: [] }
 })
 const [
+  { Bot },
   { Launcher },
   { projectLabel, sharedSessionTitle },
   { Controls },
   { publishPaneInfo, forgetPaneInfo },
-  { Targets }
+  { Targets },
+  { SessionPicker },
+  { registerTarget, shareProjects }
 ] = await Promise.all([
+  server.ssrLoadModule('/src/renderer/src/feishu/bot.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/launch.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/history.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/cards.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/paneInfo.ts'),
-  server.ssrLoadModule('/src/renderer/src/feishu/targets.ts')
+  server.ssrLoadModule('/src/renderer/src/feishu/targets.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/sessionPicker.ts'),
+  server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts')
 ]).finally(() => server.close())
 
 const a = '/private/team-a/site'
 const b = '/private/team-b/site'
 const c = '/private/home'
 const projects = [a, b, c]
+
+// Feed an already completed CLI turn through the bot's real delivery and
+// result views, without opening a terminal, using credentials or sending IPC.
+async function completedTurn(t, result, skipFirst = false, todo = undefined) {
+  const { data, state } = fixture()
+  const pane = state.panes.P
+  pane.turnSeq = pane.settledDoneTurnSeq = 1
+  const sent = []
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const bot = new Bot(
+    'test',
+    { projects, preview: true, shareTodos: true },
+    data,
+    () => null,
+    () => true,
+    async (payload) => {
+      sent.push(payload)
+      return { status: skipFirst && sent.length === 1 ? 'skipped' : 'sent' }
+    },
+    () => false,
+    async () => {}
+  )
+  t.after(() => {
+    bot.dispose()
+    forgetPaneInfo(pane)
+  })
+  const settled = t.mock.method(bot.todos, 'settled')
+  bot.connectionChanged(true)
+  bot.replies.track({
+    pane,
+    todo,
+    seq: pane.turnSeq,
+    text: '核对',
+    sent: now,
+    delivery: { close() {} },
+    inbox: { restrict() {}, pending: [], result, close() {} },
+    identity: () => ({ source: '#1', destination: '' })
+  })
+  await bot.replies.check()
+  now += 1500
+  await bot.replies.check()
+  assert.equal(sent.length, 1)
+  return {
+    first: sent[0],
+    todoExcerpt: settled.mock.calls.at(-1)?.arguments[2],
+    async command(text) {
+      const before = sent.length
+      await bot.handle({ kind: 'text', text })
+      assert.ok(sent.length > before)
+      return sent.at(-1)
+    }
+  }
+}
+
+test('initial delivery and retries keep a partial code fence literal', async (t) => {
+  const body =
+    '说明'.repeat(600) + '\n```sh\n' + '# example\n'.repeat(140) + '# echo DO_NOT_RUN\n```'
+  const { first, command, todoExcerpt } = await completedTurn(t, { body, failed: false }, true, {
+    id: 'test-todo'
+  })
+  assert.match(todoExcerpt, /中间省略[\s\S]*# echo DO_NOT_RUN/)
+  for (const payload of [first, await command('补发 T1')]) {
+    assert.equal(payload.post, undefined)
+    assert.match(payload.fallback, /中间省略[\s\S]*# echo DO_NOT_RUN/)
+  }
+})
+
+test('only intact answers are formatted on initial delivery and result cards', async (t) => {
+  for (const truncated of [true, false]) {
+    await t.test(truncated ? 'truncated' : 'complete', async (t) => {
+      const body = '**完成**'
+      const { first, command, todoExcerpt } = await completedTurn(
+        t,
+        { body, failed: false, truncated },
+        false,
+        { id: 'test-todo' }
+      )
+      assert.equal(todoExcerpt, truncated ? body : '完成')
+      assert.equal(!!first.post, !truncated)
+      assert.equal((await command('结果 T1')).fallback.includes(body), truncated)
+    })
+  }
+})
+
+test('result cards retain the terminal failure when delivery is pending', async (t) => {
+  const { command } = await completedTurn(t, { body: '', failed: true }, true)
+  assert.match((await command('结果 T1')).fallback, /结果待补发 · 终端报错/)
+  await command('补发 T1')
+  const delivered = (await command('结果 T1')).fallback
+  assert.match(delivered, /终端报错/)
+  assert.doesNotMatch(delivered, /待补发/)
+})
+
+test('a one-character final page does not hide the conclusion in result and draft excerpts', async (t) => {
+  const ending = '最终结论为构建失败，不能发布。'
+  const body = '🍎'.repeat(1801 - ending.length) + ending
+  const { command } = await completedTurn(t, { body, failed: false })
+  for (const text of ['结果 T1', '交接 T1', '转待办 T1']) {
+    const { fallback } = await command(text)
+    assert.ok(fallback.includes(ending), text)
+    assert.doesNotMatch(fallback, /\uFFFD|发「继续读/)
+  }
+})
+
 const rows = (card) => card.rows.filter((row) => row.control)
 function press(card, label) {
   const controls = card.rows.flatMap((row) => (Array.isArray(row) ? row : row.control || []))
@@ -88,7 +199,10 @@ function fixture() {
       if (req.used) throw Error('已处理')
     },
     (req) => !!req.confirm,
-    (pane, req) => state.routes.push({ pane, req }),
+    (pane, req, refresh) => {
+      state.routes.push({ pane, req })
+      return { refreshSource: refresh }
+    },
     () => ({ number: '#3', state: state.current, canFork: true })
   )
   return { state, launcher, data }
@@ -116,7 +230,7 @@ test('history shows minimal shared path suffixes, paginates and filters on visib
     rows(result).map((r) => r.title),
     ['#3 进行中', '另外一条']
   )
-  assert.match(rows(result)[0].detail, /team-a\/site.*Codex.*已打开.*联动.*空闲.*3m/)
+  assert.match(rows(result)[0].detail, /空闲.*team-a\/site.*Codex 联动.*3m/)
   assert.equal(rows(result.compose.run('Claude Code team-b 文档'))[0].title, '文档修复')
   assert.equal(rows(result.compose.run('Gemini CLI'))[0].title, '临时记录')
   assert.equal(rows(result.compose.run('private')).length, 0)
@@ -132,6 +246,60 @@ test('project pins affect both pickers and reset with the connection', () => {
   assert.equal(rows(fixture().launcher.history())[0].title, '文档修复')
   press(pins, '取消置顶')
   assert.equal(rows(launcher.history())[0].title, '文档修复')
+})
+
+test('history shows the current destination once and keeps sends and read-only forks actionable', (t) => {
+  const { launcher, state } = fixture()
+  const pane = state.panes.P
+  publishPaneInfo(pane, { selected: true })
+  t.after(() => forgetPaneInfo(pane))
+  const browse = (req) => launcher.history(req, 0, '进行中')
+  const focus = browse().rows.find((r) => r.highlighted)
+  assert.equal(focus.title, '🟢 #3 进行中')
+  assert.match(focus.detail, /当前会话.*空闲.*team-a\/site/)
+  assert.equal(focus.control, undefined)
+  assert.equal(rows(browse({ text: '任务' }))[0].control.label, '发送到此')
+  state.current = '仅查看'
+  assert.equal(rows(browse())[0].control.label, '接续')
+})
+
+test('switching from search refreshes that search with the new current session highlighted', (t) => {
+  const { launcher, state } = fixture()
+  const browse = launcher.history(undefined, 0, '进行中')
+  const selected = press(browse, '切换')
+  publishPaneInfo(state.panes.P, { selected: true })
+  t.after(() => forgetPaneInfo(state.panes.P))
+  const updated = selected.refreshSource()
+  assert.equal(updated.subtitle, browse.subtitle)
+  assert.match(updated.subtitle, /进行中/)
+  assert.equal(updated.rows.filter((row) => row.highlighted).length, 1)
+  assert.equal(updated.rows.find((row) => row.highlighted).control, undefined)
+})
+
+test('new session retains its page, engine, project and title through mobile navigation', () => {
+  const { data, state } = fixture()
+  const long = 'company-' + 'a'.repeat(30) + '-mobile'
+  const many = [...projects, '/other', '/somewhere/' + long]
+  const launcher = new Launcher(
+    many,
+    data,
+    () => ({}),
+    () => ({}),
+    () => {},
+    () => false
+  )
+  const page = press(launcher.create('活动页'), '下一页')
+  const engines = press(page, '选择')
+  assert.match(engines.subtitle, /company-.*….*-mobile · 活动页/)
+  assert.equal(rows(press(engines, '返回'))[0].title, rows(page)[0].title)
+  const confirm = press(engines, 'Claude')
+  assert.equal(confirm.title, '新建并选中 · Claude')
+  assert.ok(JSON.stringify(confirm).includes(long))
+  assert.equal(state.launches.length, 0)
+  press(confirm, '确认新建')
+  assert.equal(state.launches[0].cwd, many[4])
+  assert.equal(state.launches[0].customTitle, '活动页')
+  assert.equal(state.launches[0].launchKind, 'claude')
 })
 
 test('open sessions switch in place and stale state changes never turn checks into submissions', () => {
@@ -219,6 +387,34 @@ test('restore confirmation preserves the exact destination and image label', () 
   assert.match(JSON.stringify(claude), /原生终端.*版本未核验/)
 })
 
+test('fork rechecks the session project after discovery updates a pending confirmation', () => {
+  const { state, launcher, data } = fixture()
+  const fork = () => launcher.confirm({ cwd: a, provider: 'codex', title: '接续', fork: state.panes.P })
+  const stale = fork()
+  const session = data().allSessions.find((s) => s.sessionId === 's3')
+  session.projectDir = '/other'
+  assert.throws(() => press(stale, '确认接续'), /原会话状态已变化/)
+  assert.deepEqual(state.launches, [])
+  session.projectDir = a
+  press(fork(), '确认接续')
+  assert.equal(state.launches[0].forkSessionId, 'S3')
+})
+
+test('confirmation checks the fork and restore identities seen when the card was drawn', () => {
+  const { state, launcher, data } = fixture()
+  const pane = state.panes.P
+  pane.turnSeq = 1
+  const fork = launcher.confirm({ cwd: a, provider: 'codex', title: '接续', fork: pane })
+  pane.turnSeq++
+  assert.throws(() => press(fork, '确认接续'), /原会话状态已变化/)
+  const history = launcher.history(undefined, 0, '另外一条')
+  const session = data().allSessions.find((s) => s.sessionId === 's8')
+  session.sessionId = 'different'
+  const restore = press(history, '恢复')
+  assert.throws(() => press(restore, '确认恢复'), /会话状态已变化/)
+  assert.deepEqual(state.launches, [])
+})
+
 test('native image path stays out of labels, filters, restore previews and pane titles after reconnect', () => {
   const { launcher, state, data } = fixture()
   const targets = new Targets({ projects }, data)
@@ -256,4 +452,154 @@ test('native image path stays out of labels, filters, restore previews and pane 
   press(confirm, '确认恢复')
   assert.equal(state.launches[0].customTitle, question)
   assert.equal(sessions[0].title, old)
+})
+
+function home(t, count = 6) {
+  const { data, launcher } = fixture()
+  const config = { projects, shareTodos: true }
+  const panes = {}
+  const targets = new Targets(config, () => ({ allSessions: [], workspace: { panes } }))
+  const statuses = ['空闲', '运行中', '待你回答', '空闲', '空闲', '仅查看']
+  const calls = []
+  const dispose = []
+  shareProjects(new Set(projects))
+  for (let i = 0; i < count; i++) {
+    const pane = {
+      ...data().workspace.panes.P,
+      id: 'slot-' + i,
+      cwd: projects[i % 3],
+      boundSessionId: 'id-' + i,
+      launchKind: 'codex',
+      turnSeq: 1,
+      customTitle: i ? '任务' + i : '很长的会话名称'.repeat(8)
+    }
+    panes[pane.id] = pane
+    if (statuses[i] !== '仅查看') {
+      dispose.push(
+        registerTarget({ pane, activity: { phase: 'running', agent: {} } }, 'test-' + i, true)
+      )
+    }
+  }
+  t.after(() => {
+    targets.select(undefined)
+    dispose.forEach((close) => close())
+    shareProjects(new Set())
+  })
+  const status = (p) => statuses[Number(p.id.slice(5))]
+  const picker = new SessionPicker(
+    config,
+    targets,
+    { awaiting: (p) => status(p) === '待你回答' },
+    { questions: (p) => ({ title: '问题 ' + p.id }) },
+    launcher,
+    {
+      validate: (req) => {
+        if (req.used) throw Error('已处理')
+      },
+      state: status,
+      needsPreview: (req) => req.confirm,
+      canFork: () => true,
+      cancel: () => ({ label: '取消' }),
+      saveOption: () => [],
+      unlink: () => {
+        targets.select(undefined)
+        return { title: '已解除选中' }
+      },
+      route: (p, req, options) => calls.push({ p, req, options })
+    }
+  )
+  return { targets, picker, panes: Object.values(panes), calls, config }
+}
+
+test('session home keeps the current target and shortcuts in focus on every page', (t) => {
+  const { picker, targets, panes } = home(t)
+  targets.select(panes[3])
+  const first = picker.list()
+  assert.equal(first.title, '我的会话 · 6')
+  assert.match(first.subtitle, /3 个空闲.*1 个待处理/)
+  const second = press(first, '下一页')
+  for (const page of [first, second]) {
+    const focus = page.rows.filter((row) => row.highlighted)
+    assert.equal(focus.length, 1)
+    assert.equal(focus[0].title, '🟢 当前会话 · #1 任务3 · Codex')
+    assert.match(focus[0].detail, /空闲.*team-a\/site.*飞书可确认/)
+    assert.ok(!focus[0].control)
+    assert.match(press(page, '最近会话').title, /最近会话/)
+    assert.match(press(page, '新建会话').title, /选择项目/)
+    assert.match(JSON.stringify(press(page, '刷新')), /已刷新/)
+    assert.deepEqual(
+      page.rows.find((r) => Array.isArray(r) && r[0]?.label === '新建会话').map((b) => b.label),
+      ['新建会话', '最近会话', '刷新', '解除选中']
+    )
+  }
+  assert.deepEqual(
+    [...rows(first), ...rows(second)].map((r) => r.title.match(/#\d+/)[0]),
+    ['#2', '#3', '#4', '#5', '#6']
+  )
+  assert.match(rows(first)[0].title, /… · Codex$/)
+  assert.match(rows(first)[1].title, /^🔵 #3/)
+  assert.match(rows(first)[2].title, /^🟠 #4/)
+  assert.match(rows(second)[1].detail, /仅查看.*新开分支/)
+  assert.equal(rows(second)[1].control.label, '接续')
+  assert.equal(picker.list(undefined, 0, true).title, '问题 slot-2')
+  targets.select(panes[2])
+  assert.equal(press(picker.list(), '回答').title, '问题 slot-2')
+})
+
+test('unlink only clears the exact session represented by a current home card', (t) => {
+  const { picker, targets, panes } = home(t)
+  assert.doesNotMatch(JSON.stringify(picker.list()), /解除选中/)
+  targets.select(panes[0])
+  assert.doesNotMatch(JSON.stringify(picker.list({ text: '任务' })), /解除选中/)
+  const first = picker.list()
+  targets.select(panes[1])
+  assert.match(JSON.stringify(press(first, '解除选中')), /未解除.*重新核对/)
+  assert.equal(targets.current, panes[1])
+  targets.select(panes[0])
+  assert.match(JSON.stringify(press(first, '解除选中')), /未解除/)
+  const beforeTurn = picker.list()
+  panes[0].turnSeq++
+  assert.match(JSON.stringify(press(beforeTurn, '解除选中')), /未解除/)
+  const beforeBinding = picker.list()
+  panes[0].boundSessionId = 'other-session'
+  assert.match(JSON.stringify(press(beforeBinding, '解除选中')), /未解除/)
+  assert.equal(targets.current, panes[0])
+  assert.equal(press(picker.list(), '解除选中').title, '已解除选中')
+  assert.equal(targets.current, undefined)
+})
+
+test('session home preserves request identity, capture time and explicit preview at selection', (t) => {
+  const { picker, targets, panes, calls } = home(t)
+  targets.select(panes[3])
+  const req = { text: '拿这张图检查结果', label: '🖼 图片 · 检查结果', once: true }
+  const selection = picker.list(req)
+  assert.match(selection.subtitle, /当前会话保持不变/)
+  const current = selection.rows.find((r) => r.highlighted)
+  assert.equal(current.control.label, '发送到此')
+  assert.match(JSON.stringify(press(selection, '最近会话')), /🖼 图片 · 检查结果/)
+  panes[3].turnSeq++
+  current.control.action()
+  assert.equal(calls[0].p.turnSeq, 1)
+  assert.equal(calls[0].req, req)
+  assert.equal(calls[0].options.previewOnly, false)
+  press(picker.list({ ...req, confirm: true }), '预览发送')
+  assert.equal(calls[1].options.previewOnly, true)
+  press(selection, '检查状态')
+  assert.equal(calls[2].options.previewOnly, true)
+  req.used = true
+  assert.throws(() => press(selection, '最近会话'), /已处理/)
+})
+
+test('session home offers creation and history only for authorized projects', (t) => {
+  const { picker, config } = home(t, 0)
+  const empty = picker.list()
+  assert.match(empty.subtitle, /新建或恢复/)
+  assert.equal(empty.title, '我的会话')
+  assert.match(press(empty, '新建会话').title, /选择项目/)
+  assert.match(press(empty, '最近会话').title, /最近会话/)
+  config.projects = []
+  config.shareTodos = false
+  const blocked = picker.list()
+  assert.match(JSON.stringify(blocked), /修改授权/)
+  assert.doesNotMatch(JSON.stringify(blocked), /仅开放待办|最近会话|新建会话/)
 })

@@ -35,10 +35,10 @@ export class Attachments {
     }
     return {
       ...card(
-        '已收到 1 张图片',
-        source ? '仅发给 ' + source : '未指定目标，请先选择会话。',
+        '图片 · 待发送',
+        source ? '仅发给 ' + source : '先选择接收图片的会话。',
         short(caption, 220),
-        '图片会交给所选 AI 处理。请先检查敏感信息，15 分钟内有效。',
+        '图片将交给 AI，请先检查敏感信息。',
         [
           ...(source
             ? [button(caption ? '发送图片' : '分析图片', () => submit(caption), true)]
@@ -50,8 +50,14 @@ export class Attachments {
           })
         ]
       ),
+      subtitle: '请在 10 分钟内操作',
       compose: {
-        placeholder: caption ? '重写图片说明，回车发送' : '输入图片问题，按回车发送',
+        after: true,
+        placeholder: source
+          ? caption
+            ? '改写说明，回车发送'
+            : '输入问题，回车发送'
+          : '输入问题，回车选会话',
         run: (text) => submit(text)
       }
     }

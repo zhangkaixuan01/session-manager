@@ -16,6 +16,7 @@ const { PromptInbox } = await load('feishu/prompts')
 const { splitReply } = await load('feishu/replyHistory')
 const { reducePaneStatus } = await load('terminal/desktopNotice')
 const { paneInfo } = await load('feishu/paneInfo')
+const { TaskCards } = await load('feishu/taskCards')
 
 function setup(t, { preview = true, allowPrompts = true, send = () => true } = {}) {
   let now = 10_000
@@ -481,4 +482,173 @@ test('incomplete or stale native transcripts are never used as a verified reply'
   assert.equal(posts[0].card.complete, false)
   assert.match(posts[0].card.title, /结果未知/)
   assert.doesNotMatch(JSON.stringify(posts), /private-stale/)
+})
+
+const entries = (card) => card.rows.filter((row) => row && row.title)
+function tap(card, label) {
+  const controls = card.rows.flatMap((row) => (Array.isArray(row) ? row : (row.control ?? [])))
+  const control = controls.find((c) => c.label === label)
+  assert.ok(control, label + ' missing on ' + card.title)
+  return control.action()
+}
+function mobile(t, options) {
+  const env = setup(t, options)
+  const hidden = new Set()
+  const { panes, replies } = env
+  const targets = {
+    get panes() {
+      return [...panes.values()]
+    },
+    number: (p) => '#' + p.id,
+    label: (p) => '#' + p.id + ' 登录 · Codex',
+    resolve: (p) => panes.get(p.id),
+    canShare: (p) => !hidden.has(p.id)
+  }
+  const saved = []
+  const tasks = new TaskCards(
+    replies,
+    targets,
+    { add: (value) => saved.push(value) },
+    true,
+    () => '',
+    () => ({ title: '待我处理', rows: [] })
+  )
+  return { ...env, tasks, hidden, saved }
+}
+
+test('mobile inbox discovers independent desktop confirmations even before a remote task exists', (t) => {
+  const { tasks, panes, hidden } = mobile(t)
+  assert.match(tasks.list().rows.join(''), /本次连接还没有飞书任务/)
+  for (const id of ['visible', 'hidden']) {
+    panes.set(id, { id, cwd: '/demo', agentKind: 'codex', attention: 'needs-input' })
+  }
+  hidden.add('hidden')
+  const home = tasks.list()
+  assert.match(home.title, /待处理 · 1/)
+  assert.match(entries(home)[0].detail, /#visible/)
+  assert.doesNotMatch(JSON.stringify(home), /#hidden/)
+  assert.equal(tap(home, '查看').title, '待我处理')
+  hidden.add('visible')
+  assert.equal(home.valid(), false)
+})
+
+test('mobile inbox puts confirmation and failures first, without displaying commands or granting access', async (t) => {
+  const { tasks, track, tick, calls } = mobile(t)
+  track('done').finish({ body: 'done result', failed: false })
+  track('error').finish({ failed: true, body: 'private diagnostic' })
+  await tick()
+  await tick(1500)
+  track('work')
+  const { inbox } = track('confirm')
+  inbox.channel.onmessage({
+    id: 'grant',
+    prompt: { kind: 'permission', cwd: '/demo', tool: 'Edit', details: 'check exact command' }
+  })
+  const home = tasks.list()
+  assert.match(home.title, /待处理 · 2/)
+  assert.match(home.subtitle, /进行中 1.*最近结果 1/)
+  assert.deepEqual(
+    entries(home).map((row) => row.title.split(' · ')[1]),
+    ['#confirm', '#error', '#work', '#done']
+  )
+  assert.doesNotMatch(JSON.stringify(home), /check exact command|private diagnostic|done result/)
+  const permission = tap(home, '回答')
+  assert.ok(permission.sensitive && permission.valid())
+  assert.match(JSON.stringify(permission), /check exact command/)
+  assert.ok(calls.every((call) => call.args.action.kind === 'finish'))
+  inbox.channel.onmessage({ id: 'grant' })
+  assert.equal(permission.valid(), false)
+})
+
+test('mobile result paging stays on task and returns to its original list page', async (t) => {
+  const { tasks, track, tick, hidden } = mobile(t)
+  const long = track('5')
+  long.finish({ body: '开头' + '🍎'.repeat(5000) + '末尾', failed: false })
+  await tick()
+  await tick(1500)
+  for (const n of ['1', '2', '3', '4']) track(n)
+  const second = tap(tasks.list(), '下一页')
+  const result = tap(second, '结果')
+  assert.match(result.title, /T1.*5/)
+  assert.match(result.rows[0], /开头[\s\S]*省略[\s\S]*末尾/)
+  assert.ok(Array.from(result.rows[0]).length < 400)
+  const first = tap(result, '继续读')
+  assert.match(first.subtitle, /正文 1\//)
+  const next = tap(first, '下一页')
+  assert.match(next.subtitle, /正文 2\//)
+  assert.equal(tap(next, '上一页').rows[0], first.rows[0])
+  assert.deepEqual(
+    entries(tap(next, '返回列表')).map((r) => r.title),
+    entries(second).map((r) => r.title)
+  )
+  const last = tap(result, '末页')
+  assert.match(last.rows[0], /末尾$/)
+  assert.equal(tap(last, '回到节选').rows[0], result.rows[0])
+  const draft = tap(result, '交接草稿')
+  assert.match(draft.rows[0], /开头[\s\S]*末尾/)
+  assert.doesNotMatch(draft.rows[0], /发「继续读/)
+  hidden.add('5')
+  assert.ok(!result.valid() && !next.valid() && !draft.valid())
+  assert.throws(() => tap(next, '下一页'), /分享范围/)
+  assert.throws(() => draft.compose.run('more'), /分享范围/)
+  assert.throws(() => tap(draft, '生成文字'), /分享范围/)
+})
+
+test('stopping follow-up from the phone needs confirmation, and never sends Esc', (t) => {
+  const { tasks, track, replies, calls } = mobile(t)
+  const { inbox } = track()
+  const detail = tap(tasks.list(), '查看')
+  const confirm = tap(detail, '停止跟踪')
+  assert.equal(confirm.neutral, true)
+  assert.match(confirm.rows.join(''), /继续运行/)
+  assert.ok(replies.has('a'))
+  tap(confirm, '继续跟踪')
+  assert.ok(replies.has('a'))
+  const old = tasks.action('T1', '停止跟踪')
+  inbox.channel.onmessage({
+    id: 'ask',
+    prompt: { kind: 'permission', cwd: '/demo', tool: 'Read', details: 'x' }
+  })
+  assert.equal(old.valid(), false)
+  assert.throws(() => tap(old, '确认停止跟踪'), /状态已变化/)
+  inbox.channel.onmessage({ id: 'ask' })
+  const done = tap(tasks.action('T1', '停止跟踪'), '确认停止跟踪')
+  assert.match(done.title, /已停止跟踪/)
+  assert.equal(replies.has('a'), false)
+  assert.deepEqual(
+    calls.map((c) => c.args.action.kind),
+    ['finish']
+  )
+})
+
+test('the phone does not offer transfer drafts for a status-only result', async (t) => {
+  const { tasks, track, tick } = mobile(t, { preview: false })
+  track().finish({ body: 'private answer', failed: false })
+  await tick()
+  await tick(1500)
+  const result = tasks.action('T1', '结果')
+  assert.doesNotMatch(JSON.stringify(result), /private answer|交接草稿|转待办/)
+  assert.throws(() => tasks.action('T1', '交接'), /回答正文/)
+  assert.throws(() => tasks.action('T1', '转待办'), /回答正文/)
+})
+
+test('the phone distinguishes a failed send from a failed task and reuses the delivery id', async (t) => {
+  const { tasks, track, tick, posts, calls } = mobile(t, { send: (_, n) => n > 1 })
+  track().finish({ body: 'all good', failed: false })
+  await tick()
+  await tick(1500)
+  const home = tasks.list()
+  assert.match(entries(home)[0].title, /结果待补发/)
+  const detail = tap(home, '查看')
+  assert.match(detail.rows.join(''), /不会重新执行/)
+  const result = tap(detail, '查看结果')
+  assert.match(result.rows[0], /all good/)
+  assert.equal(posts.length, 1)
+  await tap(result, '补发结果')
+  assert.equal(posts.length, 2)
+  assert.equal(posts[0].uuid, posts[1].uuid)
+  assert.deepEqual(
+    calls.map((c) => c.args.action.kind),
+    ['finish']
+  )
 })

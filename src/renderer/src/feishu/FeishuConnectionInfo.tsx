@@ -46,7 +46,7 @@ export function FeishuConnectionInfo({
       {paired && (
         <p className="rounded-lg bg-emerald-500/10 p-2.5 leading-5">
           {settings?.projects.length
-            ? '私聊发「#」查看当前会话，「##」列出会话，「#2」切到 2 号。发「esc」中断任务。'
+            ? '私聊发「会话」选目标，「#」查看当前会话，「esc」请求中断。发「待处理」看进度，「待我处理」只看提问和确认。'
             : '未开放会话。可通过「修改授权」选择项目。'}
           {settings?.shareTodos && ' 发「待办」查看今日清单。'}关闭窗口后仍保持连接。
         </p>
@@ -143,7 +143,12 @@ function Diagnostics({ status, selfCheck }: Pick<FeishuState, 'status' | 'selfCh
               <p>{checks?.hint ?? '自检仅发到已配对的私聊，无需启动终端。'}</p>
             )}
             {checks?.hint && checks.waitingForButton && (
-              <p>如未收到点击，请检查 card.action.trigger。底部菜单可选，点击一次即可验证。</p>
+              <p>如未收到点击，请检查 card.action.trigger。</p>
+            )}
+            {checks?.hint && (
+              <p>
+                已配置底部菜单时，分别点「会话」「待处理」「待办」，核对会话列表、任务进度和今日清单。
+              </p>
             )}
           </div>
         </>

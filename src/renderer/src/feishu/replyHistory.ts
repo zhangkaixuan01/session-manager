@@ -1,9 +1,11 @@
 import type { TerminalPaneModel as Pane, TodoItem } from '@shared/types'
-import { button, card, message, navigation, type Card, type Control } from './cards'
+import { button, card, message, type Card } from './cards'
 import { DeliveryAttempt } from './deliveryAttempt'
+import { readableReply } from './richReply'
 import type { Feedback, Turn } from './replies'
 
-const PAGE = 1800
+const SHORT_REPLY = 1800
+const PAGE = 900
 const KEEP_MS = 60 * 60_000
 const MAX_RESULTS = 50
 const MAX_BYTES = 64 * 1024
@@ -16,6 +18,9 @@ export type TaskInfo = {
   title: string
   status: string
   sent: number
+  ended?: number
+  pageCount?: number
+  canExport?: boolean
   todo?: TodoItem
   phase: Outcome | 'working' | 'prompt' | 'local' | 'pending'
   canRead: boolean
@@ -35,7 +40,13 @@ export type Notice = Pick<
   Turn,
   'identity' | 'id' | 'todo' | 'pane' | 'receipt' | 'text' | 'seq' | 'sent'
 >
-export type Notify = (turn: Notice, status: string, body: string, complete: boolean) => Card
+export type Notify = (
+  turn: Notice,
+  status: string,
+  body: string,
+  succeeded: boolean,
+  wholeAnswer?: boolean
+) => Card
 
 type Record = {
   info: Notice & { id: string }
@@ -44,7 +55,19 @@ type Record = {
   status: string
   excerpt: string
   pages: string[]
+  truncated: boolean
   attempt: DeliveryAttempt
+}
+
+function deliveryStatus(status: string, attempt: DeliveryAttempt) {
+  if (attempt.delivered) return status
+  return (attempt.sending ? '正在发送结果' : '结果待补发') + ' · ' + status
+}
+
+// A partial answer may start inside a code fence. Keep it literal on every
+// delivery path, including retries and on-demand result cards.
+export function wholeAnswer(r: Pick<Record, 'outcome' | 'status' | 'pages' | 'truncated'>) {
+  return r.outcome === 'done' && r.status === '已回复' && !r.pages.length && !r.truncated
 }
 
 // Keep the first and last parts, on UTF-8 boundaries. The native protocol
@@ -68,7 +91,7 @@ export function splitReply(body: string, id: string, truncated = false) {
   const text = bounded(body)
   const chars = Array.from(text)
   const pages: string[] = []
-  if (chars.length <= PAGE) return { excerpt: chars.join(''), pages }
+  if (chars.length <= SHORT_REPLY) return { excerpt: chars.join(''), pages, truncated }
   // Prefer a paragraph or line boundary, but also split a single long line.
   const boundary = (from: number, limit: number) => {
     for (let i = limit; i > (from + limit) / 2; i--) if (chars[i - 1] === '\n') return i
@@ -89,7 +112,20 @@ export function splitReply(body: string, id: string, truncated = false) {
   const limit = truncated || text !== body ? '正文超出分享上限，仅保留首尾。' : ''
   const excerpt =
     first + '\n…（中间省略）…\n' + tail + '\n\n' + limit + '发「继续读 ' + id + '」分页查看。'
-  return { excerpt, pages }
+  return { excerpt, pages, truncated: truncated || text !== body }
+}
+
+// The automatic reply can include reading instructions. A phone preview or
+// transferable draft should contain only the answer and explicit omissions.
+function excerpt(r: Record, length: number) {
+  // The last page can be a single character. Slice across page boundaries.
+  const text = r.pages.length ? r.pages.join('') : r.excerpt
+  const chars = Array.from(text)
+  if (chars.length <= length * 2) return text
+  const first = chars.slice(0, length).join('').trimEnd()
+  const last = chars.slice(-length).join('').trimStart()
+  const label = r.truncated ? '超出分享上限，仅保留首尾' : '中间省略'
+  return first + '\n…（' + label + '）…\n' + last
 }
 
 // Session-only, bounded, never written to WebView storage. This layer has no
@@ -127,17 +163,18 @@ export class ReplyHistory {
   }
   list(): TaskInfo[] {
     this.prune()
-    return [...this.records.values()].map(({ info, status, outcome, attempt }) => {
+    return [...this.records.values()].map(({ info, status, outcome, attempt, pages, ended }) => {
       const { id, pane, text, sent, todo } = info
       return {
         id,
         pane,
         title: text,
         sent,
+        ended,
+        pageCount: pages.length,
+        canExport: outcome === 'done' && status === '已回复',
         todo,
-        status: attempt.delivered
-          ? status
-          : (attempt.sending ? '正在发送结果' : '结果待补发') + ' · ' + status,
+        status: deliveryStatus(status, attempt),
         phase: attempt.delivered ? outcome : 'pending',
         canRead: true,
         canRetry: !attempt.delivered && !attempt.sending,
@@ -178,7 +215,7 @@ export class ReplyHistory {
     let sent = false
     try {
       const status = retry ? '补发 ' + info.id + ' · ' + r.status : r.status
-      const reply = this.notify(info, status, r.excerpt, r.outcome === 'done')
+      const reply = this.notify(info, status, r.excerpt, r.outcome === 'done', wholeAnswer(r))
       sent = await this.post(reply, attempt.uuid, info.pane, valid, info.id)
       return sent
     } finally {
@@ -209,27 +246,29 @@ export class ReplyHistory {
     return r
   }
   excerpt(id: string) {
-    return this.lookup(id).excerpt
+    return excerpt(this.lookup(id), 300)
   }
   result(id: string, page = 0): Card {
     const r = this.lookup(id)
     const { source, destination } = r.info.identity()
-    const actions: Control[] = []
     if (!Number.isInteger(page) || page < 0 || page > r.pages.length)
       throw Error('没有这一页，请重新查看任务结果。')
-    if (!r.attempt.delivered && !r.attempt.sending)
-      actions.push(button('仅补发结果', () => this.retry(id)))
-    if (page > 1) actions.push(navigation('上一页', () => this.result(id, page - 1)))
-    if (page < r.pages.length)
-      actions.push(navigation(page ? '下一页' : '继续读', () => this.result(id, page + 1)))
-    const title = [r.info.id, r.status, source, page ? page + '/' + r.pages.length : '']
-      .filter(Boolean)
-      .join(' · ')
-    const body = page ? r.pages[page - 1] : r.excerpt
-    return {
-      ...card(title, body, destination, actions),
+    const title = r.info.id + ' · ' + source
+    const stage = deliveryStatus(r.status, r.attempt)
+    const section = page ? '正文 ' + page + '/' + r.pages.length : r.pages.length ? '节选' : ''
+    const body = page
+      ? r.pages[page - 1]
+      : r.pages.length
+        ? excerpt(r, 160)
+        : wholeAnswer(r)
+          ? readableReply(r.excerpt)
+          : r.excerpt
+    const view = {
+      ...card(title, body, destination),
+      subtitle: [stage, section].filter(Boolean).join(' · '),
       valid: () => this.current(r)
     }
+    return view
   }
   async retry(id: string, confirmed?: DeliveryAttempt): Promise<Card> {
     const r = this.lookup(id)
@@ -238,15 +277,19 @@ export class ReplyHistory {
     if (r.attempt.expired) {
       const prior = r.attempt
       if (confirmed !== prior)
-        return card(
-          '确认仅补发结果 · ' + r.info.id,
-          r.info.identity().source,
-          '距离首次投递较久，可能会收到重复回复。不会重新执行任务。',
-          [
-            button('确认补发', () => this.retry(id, prior)),
-            button('取消', () => message('已取消补发。'))
-          ]
-        )
+        return {
+          ...card(
+            '确认仅补发结果 · ' + r.info.id,
+            r.info.identity().source,
+            '距离首次投递较久，可能会收到重复回复。不会重新执行任务。',
+            [
+              button('确认补发', () => this.retry(id, prior)),
+              button('取消', () => message('已取消补发。'))
+            ]
+          ),
+          neutral: true,
+          valid: () => this.current(r) && r.attempt === prior && !prior.delivered
+        }
       r.attempt = new DeliveryAttempt()
     }
     try {

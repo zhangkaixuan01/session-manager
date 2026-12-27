@@ -10,12 +10,14 @@ const server = await createServer({
   server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }
 })
-const [{ TodoCards }, { Controls, card, button, message }, model, { sameTodo }] =
+const [{ TodoCards }, { Controls, card, button, message }, model, { sameTodo }, { Bot }, terminal] =
   await Promise.all([
     server.ssrLoadModule('/src/renderer/src/feishu/todoCards.ts'),
     server.ssrLoadModule('/src/renderer/src/feishu/cards.ts'),
     server.ssrLoadModule('/src/renderer/src/components/todos/todoModel.ts'),
-    server.ssrLoadModule('/src/renderer/src/feishu/todos.ts')
+    server.ssrLoadModule('/src/renderer/src/feishu/todos.ts'),
+    server.ssrLoadModule('/src/renderer/src/feishu/bot.ts'),
+    server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts')
   ]).finally(() => server.close())
 
 function buttons(view) {
@@ -51,7 +53,7 @@ function fixture(n = 4) {
   const render = (item) => controls.render(item)
   const click = async (view, label, index = 0) =>
     render(await controls.click(key(view, label, index)))
-  return { read, todos, controls, render, click }
+  return { read, todos, controls, render, click, store }
 }
 
 test('todo list separates item actions and retains page after edit, completion and cancel', async () => {
@@ -60,8 +62,8 @@ test('todo list separates item actions and retains page after edit, completion a
   assert.equal(buttons(list).filter((b) => b.text.content === '处理').length, 4)
   assert.doesNotMatch(list.fallback, /标记完成|发给会话|修改/)
   const choices = render(controls.choices()).fallback
-  assert.match(choices, /1\. 处理 · ○ 任务 5/)
-  assert.match(choices, /2\. 处理 · ○ 任务 6/)
+  assert.match(choices, /1\. 处理 · 任务 5/)
+  assert.match(choices, /2\. 处理 · 任务 6/)
   const edit = await click(await click(list, '处理'), '修改')
   assert.match(edit.fallback, /任务 5/)
   const another = await click(list, '处理', 1)
@@ -80,6 +82,60 @@ test('todo list separates item actions and retains page after edit, completion a
   await assert.rejects(controls.click(field(edit2), '不能保存'), /过期/)
   await assert.rejects(todos.update('修改 ' + code + ' 不能保存'), /有效编号/)
   assert.equal(read()[4].text, '只改 5')
+})
+
+test('empty list accepts the first item inline, hides finished items and offers scoped undo', async () => {
+  const { todos, read, render, click, controls } = fixture(0)
+  const empty = render(todos.list())
+  assert.match(empty.fallback, /还没有待办/)
+  const added = render(await controls.click(field(empty), '整理报表'))
+  assert.match(added.fallback, /整理报表/)
+  await assert.rejects(controls.click(field(empty), '重复添加'), /过期/)
+  const completed = await click(await click(added, '处理'), '标记完成')
+  assert.match(completed.fallback, /全部完成/)
+  assert.doesNotMatch(completed.fallback, /处理 · 整理报表/)
+  assert.ok(field(completed))
+  const fresh = render(todos.list())
+  assert.doesNotMatch(fresh.fallback, /整理报表/)
+  const finished = await click(fresh, '已完成')
+  assert.match(finished.fallback, /整理报表/)
+  const detail = await click(finished, '查看')
+  assert.doesNotMatch(detail.fallback, /发给会话|验收/)
+  const restored = await click(detail, '恢复到今天')
+  assert.match(restored.fallback, /处理 · 整理报表/)
+  await assert.rejects(click(completed, '撤销'), /变更|过期/)
+  const completedAgain = await click(await click(restored, '处理'), '标记完成')
+  await click(completedAgain, '撤销')
+  assert.equal(read().length, 1)
+  assert.equal(read()[0].completed, false)
+  await assert.rejects(click(completedAgain, '撤销'), /过期/)
+})
+
+test('mobile lists keep compact titles, full text in details and section-specific pagination', async () => {
+  const { todos, read, render, click, controls } = fixture(11)
+  const text = '确认明细\n' + '长'.repeat(80) + '任务末尾'
+  read()[0].text = text
+  const list = render(todos.list())
+  assert.doesNotMatch(list.fallback, /任务末尾/)
+  const detail = await click(list, '处理')
+  assert.match(detail.fallback, /任务末尾/)
+  assert.equal((await click(detail, '发给会话')).fallback, '分派 ' + text)
+  for (let i = 0; i < 5; i++) {
+    const first = await click(render(todos.list()), '处理')
+    await click(first, '标记完成')
+  }
+  const pending = await click(render(todos.list()), '下一页')
+  assert.match(pending.fallback, /任务 10/)
+  const finished = await click(await click(pending, '已完成'), '下一页')
+  assert.match(finished.fallback, /任务 5/)
+  assert.doesNotMatch(finished.fallback, /任务 10/)
+  const edit = await click(await click(finished, '查看'), '修改')
+  const saved = render(await controls.click(field(edit), '完成项已改名'))
+  assert.match(saved.fallback, /今日已完成[\s\S]+完成项已改名/)
+  assert.match(saved.fallback, /第 2 \/ 2 页/)
+  const back = await click(saved, '今天')
+  assert.match(back.fallback, /任务 10/)
+  assert.doesNotMatch(back.fallback, /完成项已改名/)
 })
 
 test('yesterday is read-only and an extra argument needs explicit confirmation', async () => {
@@ -105,6 +161,164 @@ test('yesterday is read-only and an extra argument needs explicit confirmation',
   assert.equal(read()[1].text, '复盘')
 })
 
+test('local midnight closes prior edit codes, details, undo and stale inline additions', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 9, 23, 59) })
+  const { todos, controls, read, render, click } = fixture(2)
+  read()[0].text = '跨日测试' + '长'.repeat(40)
+  const list = render(todos.list())
+  const undo = await click(await click(list, '处理'), '标记完成')
+  const completed = await click(render(todos.list()), '已完成')
+  const detail = await click(completed, '查看')
+  const edit = await click(await click(completed, '查看'), '修改')
+  const code = edit.fallback.match(/修改 (\w+) 新的内容/)[1]
+  const add = render(todos.yesterdayExtra('昨日清单'))
+  const inline = render(todos.list())
+  const pending = await click(render(todos.list()), '处理')
+  const before = structuredClone(read())
+  t.mock.timers.tick(61_000)
+  await assert.rejects(todos.update('修改 ' + code + ' 旧编辑码'), /日期已变化/)
+  await assert.rejects(controls.click(field(edit), '旧输入框'), /过期/)
+  await assert.rejects(click(detail, '恢复到今天'), /过期/)
+  await assert.rejects(click(completed, '查看'), /日期已变化/)
+  await assert.rejects(click(undo, '撤销'), /日期已变化|过期/)
+  await assert.rejects(click(pending, '发给会话'), /过期/)
+  await assert.rejects(controls.click(field(inline), '过期添加'), /日期已变化/)
+  await assert.rejects(click(add, '添加到今天'), /日期已变化|过期/)
+  const yesterday = await click(render(todos.list(true)), '查看')
+  assert.match(yesterday.fallback, /跨日测试/)
+  assert.deepEqual(
+    buttons(yesterday).map((b) => b.text.content),
+    ['返回清单']
+  )
+  assert.deepEqual(read(), before)
+})
+
+test('a carried task requires a fresh completion card after midnight', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 9, 23, 59) })
+  const { todos, read, render, click } = fixture(1)
+  const original = read()[0]
+  todos.dispatched(original, '#1 A', () => true, 'T1')
+  todos.settled(original, '已回复', '完成了', true, 'T1')
+  const reply = render(card('结果', [todos.completion(original, 'T1')]))
+  t.mock.timers.tick(61_000)
+  await assert.rejects(click(reply, '标记完成'), /变更|过期/)
+  assert.equal(original.completed, false)
+  read()[0] = { ...original, activeDate: model.getLocalDateKey() }
+  const current = await click(render(todos.list()), '验收')
+  await click(current, '标记完成')
+  assert.equal(read()[0].completed, true)
+})
+
+test('expired assignment revisions never revive a picker from before dispatch', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 12) })
+  const { store, controls, render, click } = fixture(1)
+  const versions = []
+  const todos = new TodoCards(
+    () => store,
+    (todo, version) => {
+      versions.push(version)
+      return card('分派', [
+        button('提交', () => {
+          todos.check(todo, version)
+          return message('可以提交')
+        })
+      ])
+    }
+  )
+  const original = store.read()[0]
+  const open = async (label, action) => click(await click(render(todos.list()), label), action)
+  await open('处理', '发给会话')
+  todos.dispatched(original, '#1 A', () => true, 'T1')
+  todos.settled(original, '已回复', '完成了', true, 'T1')
+  t.mock.timers.tick(3_590_000)
+  const view = await open('验收', '重新分派')
+  t.mock.timers.tick(11_000)
+  await assert.rejects(controls.click(key(view, '提交')), /变更|过期/)
+  const fresh = await open('处理', '发给会话')
+  assert.throws(() => todos.check(original, versions[0]), /变更/)
+  assert.equal((await click(fresh, '提交')).fallback, '可以提交')
+})
+
+test('one accepted dispatch invalidates sibling pickers even after the answer arrives', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 12) })
+  const { store } = fixture(1)
+  const inputs = []
+  const messages = []
+  const panes = {}
+  const settings = { projects: ['/demo'], shareTodos: true, preview: true }
+  terminal.shareProjects(new Set(settings.projects))
+  t.after(() => terminal.shareProjects(new Set()))
+  for (const id of ['A', 'B']) {
+    const pane = {
+      id,
+      cwd: '/demo',
+      agentKind: 'codex',
+      launchKind: 'codex',
+      structured: true,
+      status: 'idle',
+      customTitle: id,
+      turnSeq: 0,
+      incarnation: 1
+    }
+    panes[id] = pane
+    const agent = { snapshot: () => ({ phase: 'idle' }), begin: () => ++pane.turnSeq }
+    const events = { pane, activity: { phase: 'running', agent }, latestRef: { current: { pane } } }
+    t.after(terminal.registerTarget(events, 'fixture-' + id))
+  }
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      transformCallback: () => 1,
+      invoke: async (cmd, payload) => {
+        if (cmd !== 'feishu_input') return
+        inputs.push(payload.paneId)
+        const pane = panes[payload.paneId]
+        pane.settledDoneTurnSeq = pane.turnSeq
+        payload.onPrompt.onmessage({ result: { failed: false, body: '完成了' } })
+        return 'turn-' + pane.id
+      }
+    }
+  }
+  t.after(() => {
+    delete globalThis.window
+  })
+  const bot = new Bot(
+    'fixture',
+    settings,
+    () => ({ workspace: { panes }, allSessions: [] }),
+    () => store,
+    () => true,
+    async (view) => {
+      messages.push(view)
+    },
+    () => false,
+    async () => {}
+  )
+  bot.connectionChanged(true)
+  const send = async (kind, text) => {
+    const before = messages.length
+    await bot.handle({ kind, text })
+    return messages[before]
+  }
+  const click = (view, label, index) => send('button', key(view, label, index))
+  const list = await send('text', '待办')
+  const choose = async () => click(await click(list, '处理'), '发给会话')
+  const first = await choose()
+  const second = await choose()
+  await click(first, '发送到此', 0)
+  assert.deepEqual(inputs, ['A'])
+  await bot.check()
+  t.mock.timers.tick(2_000)
+  await bot.check()
+  const ready = await send('text', '待办')
+  assert.match(ready.fallback, /待验收/)
+  assert.match((await click(second, '发送到此', 1)).fallback, /已分派|过期/)
+  assert.deepEqual(inputs, ['A'])
+  const reassign = await click(await click(ready, '验收'), '重新分派')
+  await click(reassign, '发送到此', 1)
+  assert.deepEqual(inputs, ['A', 'B'])
+  bot.dispose()
+})
+
 test('todo assignment follows the item, requires manual completion and rejects previous results', async () => {
   const { todos, read, render, click } = fixture(1)
   const original = read()[0]
@@ -112,29 +326,32 @@ test('todo assignment follows the item, requires manual completion and rejects p
   todos.dispatched(original, '#3 测试 · Claude', () => true, 'T1')
   const busy = render(todos.list())
   assert.match(busy.fallback, /#3 · 处理中/)
-  assert.doesNotMatch((await click(busy, '处理')).fallback, /发给会话|标记完成/)
+  const progress = await click(busy, '进度')
+  assert.doesNotMatch(progress.fallback, /发给会话|标记完成/)
   await assert.rejects(click(old, '标记完成'), /过期/)
   todos.settled(original, '已回复', '', true, 'T1')
   todos.settled(original, '已回复', '第一轮结果', true, 'T1')
   assert.ok(todos.canComplete(original, 'T1'))
   const first = render(card('结果', [todos.completion(original, 'T1')]))
   const ready = render(todos.list())
-  assert.match(ready.fallback, /有结果，待验收/)
-  assert.match((await click(ready, '处理')).fallback, /第一轮结果/)
+  assert.match(ready.fallback, /待验收/)
+  assert.match((await click(ready, '验收')).fallback, /第一轮结果/)
+  assert.match((await click(progress, '刷新进度')).fallback, /第一轮结果/)
   assert.equal(read()[0].completed, false)
   todos.dispatched(original, '#4 新窗口 · Codex', () => true, 'T2')
   todos.settled(original, '已回复', '第一轮结果重发', true, 'T1')
   assert.equal(todos.canComplete(original, 'T1'), false)
   await assert.rejects(click(first, '标记完成'), /重新分派/)
   todos.settled(original, '终端报错', '第二轮失败', false, 'T2')
-  const failed = await click(render(todos.list()), '处理')
+  const failed = await click(render(todos.list()), '查看')
   assert.match(failed.fallback, /第二轮失败/)
+  assert.match(failed.fallback, /重新分派/)
   assert.doesNotMatch(failed.fallback, /标记完成|第一轮结果/)
   todos.dispatched(original, '#3 测试 · Claude', () => true, 'T3')
   todos.settled(original, '已回复', '第三轮结果', true, 'T3')
   const retried = render(card('结果补发', [todos.completion(original, 'T1')]))
   await assert.rejects(click(retried, '标记完成'), /重新分派/)
-  await click(await click(render(todos.list()), '处理'), '标记完成')
+  await click(await click(render(todos.list()), '验收'), '标记完成')
   assert.equal(read()[0].completed, true)
   assert.doesNotMatch(JSON.stringify(read()), /结果|Claude/)
 })
@@ -145,12 +362,34 @@ test('revoked session access closes the result and its previous action shortcuts
   let canShare = true
   todos.dispatched(todo, '#8 Demo · Gemini', () => canShare, 'T1')
   todos.settled(todo, '已回复', '联动节选', true, 'T1')
-  const result = await click(render(todos.list()), '处理')
+  const result = await click(render(todos.list()), '验收')
   assert.match(result.fallback, /联动节选/)
   canShare = false
   assert.doesNotMatch(render(controls.choices()).fallback, /联动节选/)
   await assert.rejects(click(result, '标记完成'), /过期/)
   assert.doesNotMatch((await click(render(todos.list()), '处理')).fallback, /联动节选|#8/)
+  assert.equal(read()[0].completed, false)
+})
+
+test('long results expand in place and lose their actions after the assignment expires', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { todos, read, render, click, controls } = fixture(1)
+  const todo = read()[0]
+  todos.dispatched(todo, '#3 评审 · Claude', () => true, 'T1')
+  todos.settled(todo, '已回复', '一\n二\n三\n结论在最后一行', true, 'T1')
+  const compact = await click(render(todos.list()), '验收')
+  assert.match(compact.fallback, /一\n二\n三…/)
+  assert.doesNotMatch(compact.fallback, /结论在最后一行/)
+  const expanded = await click(compact, '展开结果')
+  assert.match(expanded.fallback, /结论在最后一行/)
+  await assert.rejects(click(compact, '标记完成'), /过期/)
+  const collapsed = await click(expanded, '收起结果')
+  assert.doesNotMatch(collapsed.fallback, /结论在最后一行/)
+  now += 3600001
+  assert.doesNotMatch(render(controls.choices()).fallback, /结论在最后一行|标记完成/)
+  await assert.rejects(click(collapsed, '标记完成'), /过期/)
+  assert.equal(todos.canComplete(todo, 'T1'), false)
   assert.equal(read()[0].completed, false)
 })
 

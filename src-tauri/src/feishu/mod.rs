@@ -1,6 +1,7 @@
 mod credentials;
 pub mod image;
 mod inbound;
+mod post;
 mod protocol;
 pub mod reactions;
 mod socket;
@@ -277,10 +278,12 @@ impl Bridge {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Keep the existing Tauri named arguments compatible.
 pub async fn feishu_send(
     state: State<'_, Bridge>,
     link: String,
     card: Option<Value>,
+    post: Option<Value>,
     update: Option<String>,
     fallback: String,
     update_only: Option<bool>,
@@ -288,12 +291,13 @@ pub async fn feishu_send(
 ) -> Result<Value> {
     let bot = state.active(&link)?;
     let recipient = bot.owner()?;
+    let (card, mut rich) = post::select(card.as_ref(), post.as_ref());
     let content = serde_json::to_string(&card).map_err(|_| "卡片格式错误")?;
     let edit = update.and_then(|id| bot.gate.lock().ok()?.take_update(&id));
     let mut token = bot.access_token().await?;
     // Plain replies can also originate from a button. Consume its token,
     // but never try to edit the source card into a text message.
-    if let (Some(ticket), Some(card)) = (edit, &card) {
+    if let (Some(ticket), Some(card)) = (edit, card) {
         state.active(&link)?;
         let result = response(
             bot.http
@@ -326,10 +330,7 @@ pub async fn feishu_send(
         let (kind, body) = if interactive {
             ("interactive", content.clone())
         } else {
-            (
-                "text",
-                json!({"text":fallback.chars().take(5000).collect::<String>()}).to_string(),
-            )
+            post::body(rich.as_deref(), &fallback)
         };
         let message =
             json!({"receive_id":recipient,"msg_type":kind,"content":body,"uuid":uuid.to_string()});
@@ -353,6 +354,9 @@ pub async fn feishu_send(
             }
             Err(e) if interactive && e.starts_with("飞书接口错误 23") => {
                 interactive = false;
+            }
+            Err(e) if rich.is_some() && post::rejected(&e) => {
+                rich = None;
             }
             Err(e) if attempt == 0 && (e.contains("网络请求失败") || e.contains("99991400")) =>
             {

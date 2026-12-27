@@ -24,6 +24,7 @@ import { publishPaneInfo } from './paneInfo'
 import { capabilities, NotEnqueuedError } from './terminal'
 import { TodoCards } from './todoCards'
 import { NoticeDelivery } from './noticeDelivery'
+import { richReply } from './richReply'
 import type { PendingNotice } from '../terminal/desktopNotice'
 
 export type BotEvent = {
@@ -58,6 +59,7 @@ export interface Request {
   used?: boolean
   text: string
   todo?: TodoItem
+  todoVersion?: symbol
 }
 
 export class Bot {
@@ -145,18 +147,20 @@ export class Bot {
       (id, launch) => this.started(id, launch),
       (req) => this.validate(req),
       (req) => this.needsPreview(req),
-      (p, req) => this.route(p, req),
-      (p) => ({ number: this.targets.number(p), state: this.state(p), canFork: this.canFork(p) })
+      (p, req, refresh) => this.route(p, req, { refresh }),
+      (p) => ({ number: this.targets.number(p), state: this.state(p), canFork: this.canFork(p) }),
+      (req) => Array.from(this.opening.values()).some(({ launch }) => launch.request === req)
     )
     this.todos = new TodoCards(
       () => (config.shareTodos ? port() : null),
-      (t) => this.picker.list({ text: t.text, todo: t, confirm: this.confirmSend() })
+      (t, todoVersion) =>
+        this.picker.list({ text: t.text, todo: t, todoVersion, confirm: this.confirmSend() })
     )
     this.replies = new Replies(
       (id) => this.panes.find((p) => p.id === id),
       config.preview,
       this.feedback,
-      (turn, status, text, complete) => {
+      (turn, status, text, succeeded, wholeAnswer) => {
         const { source, destination } = turn.identity()
         const todo = turn.todo
         if (status === '需要本机确认') {
@@ -164,7 +168,7 @@ export class Bot {
             navigation('待我处理', () => this.picker.list(undefined, 0, true))
           ])
         }
-        if (todo && complete && this.todos.canComplete(todo, turn.id)) {
+        if (todo && succeeded && this.todos.canComplete(todo, turn.id)) {
           return {
             ...card(status + ' · ' + source, text, destination, [
               this.todos.completion(todo, turn.id)
@@ -173,7 +177,10 @@ export class Bot {
             valid: () => this.todos.canComplete(todo, turn.id)
           }
         }
-        return message(status === '已回复' ? source : status + ' · ' + source, text, destination)
+        const heading = status === '已回复' ? source : status + ' · ' + source
+        const reply = message(heading, text, destination)
+        if (wholeAnswer && config.preview) reply.post = richReply(heading, text, destination)
+        return reply
       },
       async (info, uuid, pane, valid, taskId) => {
         if (!this.live() || !this.online || !valid()) return false
@@ -188,8 +195,13 @@ export class Bot {
         if (info.todo) this.todos.settled(info.todo, status, text, complete, info.id)
       }
     )
-    this.tasks = new TaskCards(this.replies, this.targets, this.todos, config.shareTodos, () =>
-      this.recovery.summary()
+    this.tasks = new TaskCards(
+      this.replies,
+      this.targets,
+      this.todos,
+      config.shareTodos,
+      () => this.recovery.summary(),
+      () => this.picker.list(undefined, 0, true)
     )
     this.picker = new SessionPicker(config, this.targets, this.replies, this.tasks, this.launcher, {
       validate: (req) => this.validate(req),
@@ -198,6 +210,7 @@ export class Bot {
       canFork: (p) => this.canFork(p),
       route: (p, req, options) => this.route(p, req, options),
       cancel: (req) => this.cancel(req),
+      unlink: () => this.unlink(),
       saveOption: (req) => this.saveOption(req)
     })
   }
@@ -264,17 +277,18 @@ export class Bot {
   }
   private help() {
     return message(
-      '发「#」查看当前会话，「##」列出全部会话。🟢 表示当前选中。',
-      '发「#2」或「切换 2」切换会话，发「#2 任务内容」' +
-        (this.confirmSend() ? '预览。' : '直接执行。'),
-      '发「esc」或「停止」中断当前任务，发「#2 esc」指定会话。',
-      '发「新建 Claude」「新建 Codex」「新建 Gemini」指定引擎，可在后面加会话名。',
-      '发「仅发 #2 内容」或引用原回复追问一次，普通消息仍发给当前会话。',
-      '发「进度」查看执行和送达状态，「待我处理」回答问题。「结果 T1」「补发 T1」只查看或重发结果。',
-      '发「最近会话 关键词」搜索，发「解除选中」取消选择。发送一张图片可附问题。',
-      '发「正文 任务内容」保留命令字作为普通文字。',
-      this.config.shareTodos ? '发「待办」看清单，「待办 内容」添加事项。' : '',
-      '按钮无响应时发「操作」查看文字选项。'
+      '🟢 会话 · 选中后直接发文字或单张图片',
+      '# 查当前，## 看全部，#2 或「切换 2」切换',
+      '#2 内容 · 切换并' + (this.confirmSend() ? '预览' : '直发'),
+      '仅发 #2 内容 · 只发一次，也可引用回答追问',
+      '新建 Codex · 也支持 Claude 和 Gemini',
+      '最近会话 关键词 · 搜索历史',
+      '\n待处理 · 回答问题、看进度和结果',
+      'esc 中断当前任务，#2 esc 指定会话',
+      '结果 T1 查看，补发 T1 仅重发结果',
+      this.config.shareTodos ? '\n待办 内容 · 添加到今天' : '',
+      '正文 内容 · 原样发送含指令的文字',
+      '按钮无响应时发「操作」查看文字选项'
     )
   }
   // Some installations have a single "More" button instead of a submenu.
@@ -286,7 +300,7 @@ export class Bot {
         navigation('最近会话', () => this.launcher.history()),
         navigation('待我处理', () => this.picker.list(undefined, 0, true))
       ],
-      this.current ? [button('解除选中', () => this.unlink())] : []
+      this.current ? this.picker.unlink(this.current) : []
     )
   }
   private unlink() {
@@ -320,7 +334,7 @@ export class Bot {
       return message(
         '已配对，仅限本人私聊。',
         this.config.projects.length
-          ? '发「##」选择会话，「#」查看当前会话，或直接发任务。发「帮助」查看用法。'
+          ? '点「会话」选择或新建，直接发消息。\n「待处理」看进度和确认。发「帮助」看快捷指令。'
           : '发「待办」查看清单，发「待办 内容」添加事项。'
       )
     if (kind === 'unsupported')
@@ -435,11 +449,7 @@ export class Bot {
         const result = await this.route(p, cmd.text ? request(cmd.text, cmd.once) : undefined)
         if (cmd.text && changed && !cmd.once && result.updateOnly && samePane(p, this.current)) {
           this.receipts.edited(result, false)
-          return message(
-            '🔄 已切换会话',
-            '🟢 ' + this.targets.label(p),
-            '本条已发送，后续消息也会发到这里。'
-          )
+          return message('已切换会话', '🟢 ' + this.targets.label(p), '本条已发送')
         }
         return result
       }
@@ -481,7 +491,11 @@ export class Bot {
     return message(
       heading,
       '🟢 ' + this.targets.label(p),
-      state === '空闲' ? '后续消息将发送至此会话。' : state + '，请等空闲后再发送。'
+      state === '空闲'
+        ? ''
+        : state === '待你回答'
+          ? '点「待处理」回答后继续。'
+          : state + '，请等空闲后再发送。'
     )
   }
   private needsPreview(req: Request) {
@@ -489,7 +503,7 @@ export class Bot {
   }
   private validate(req: Request) {
     if (req.used) throw Error('这条任务已处理或取消，请重新发送。')
-    if (req.todo) this.todos.check(req.todo)
+    if (req.todo) this.todos.check(req.todo, req.todoVersion)
     if (!validPrompt(req.text)) {
       this.feedback.set(req.receipt, 'failed')
       throw Error('只支持 8 KB 以内的普通任务文字，不能包含终端命令前缀或控制字符。')
@@ -506,7 +520,7 @@ export class Bot {
   private route(
     snapshot: Pane,
     request?: Request,
-    options: { previewOnly?: boolean; page?: number } = {}
+    options: { previewOnly?: boolean; page?: number; refresh?: () => Card } = {}
   ): Card | Promise<Card> {
     const p = this.targets.resolve(snapshot)
     if (request) {
@@ -532,9 +546,10 @@ export class Bot {
     if (!request) {
       if (this.targets.late(this.eventTime)) throw Error('选择请求早于上次切换，未更改目标。')
       this.targets.select(p, this.eventTime)
-      const result = this.selectedMessage(p, '🔄 已切换会话')
-      if (options.page !== undefined)
-        result.refreshSource = () => this.picker.list(undefined, options.page)
+      const result = this.selectedMessage(p, '已切换会话')
+      result.refreshSource =
+        options.refresh ??
+        (options.page !== undefined ? () => this.picker.list(undefined, options.page) : undefined)
       return result
     }
     if (state === '空闲')
@@ -550,22 +565,23 @@ export class Bot {
     }
     const { source, destination } = this.targets.identity(p)
     return card(
-      '等待会话就绪',
-      source + ' · ' + state,
+      '未发送 · ' + state,
+      source,
       destination,
-      short(request.label ?? request.text, 220),
+      short(request.label ?? request.text, 120),
       opening?.launch.request === request
-        ? '已保留任务，启动后会发来预览。'
-        : '未发送。就绪后重试，或改发其他会话。',
-      [
-        button('仅重试到 ' + this.targets.number(p), () => this.retry(p, request), true),
-        button('重选会话', () => this.picker.list(request)),
-        this.cancel(request)
-      ],
+        ? '启动后会发来预览。'
+        : state === '待你回答'
+          ? '点「待处理」回答后重试。'
+          : state === '待本机确认'
+            ? '请先在电脑上处理确认。'
+            : '可改发其他会话，或等空闲后重试。',
+      [button('仅重试到 ' + this.targets.number(p), () => this.retry(p, request))],
       [
         ...(!opening ? [button('保留到空闲', () => this.hold(p, request))] : []),
-        ...this.saveOption(request)
-      ]
+        button('重选会话', () => this.picker.list(request))
+      ],
+      [...this.saveOption(request), this.cancel(request)]
     )
   }
   private retry(snapshot: Pane, req: Request) {

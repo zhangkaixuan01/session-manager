@@ -3,9 +3,11 @@ import { api } from '../api'
 import { type Card, message, short } from './cards'
 import { DeliveryAttempt } from './deliveryAttempt'
 import { publishPaneInfo } from './paneInfo'
+import { readableReply } from './richReply'
 import {
   ReplyHistory,
   splitReply,
+  wholeAnswer,
   type Notice,
   type Notify,
   type Outcome,
@@ -327,7 +329,13 @@ export class Replies {
   ) {
     if (this.turns.get(t.pane.id) !== t) return
     const result = splitReply(this.cleanBody(body), t.id, truncated)
-    this.end(t.pane.id, status, outcome === 'done', result.excerpt)
+    // A long reply's excerpt can itself be short. Keep code markers intact
+    // when the todo receives only part of the original answer.
+    const excerpt =
+      t.todo && wholeAnswer({ outcome, status, ...result })
+        ? readableReply(result.excerpt)
+        : result.excerpt
+    this.end(t.pane.id, status, outcome === 'done', excerpt)
     const { identity, id, todo, pane, receipt, seq, sent } = t
     let delivered = false
     try {

@@ -10,7 +10,16 @@ import {
 
 export interface TodoPort {
   read(): TodoItem[]
-  change(action: 'add' | 'edit' | 'toggle', text: string, original?: TodoItem): Promise<void>
+  change(
+    action: 'add' | 'edit' | 'toggle',
+    text: string,
+    original?: TodoItem,
+    expectedDay?: string
+  ): Promise<void>
+}
+
+export function requireToday(day: string, today = getLocalDateKey()) {
+  if (day !== today) throw Error('日期已变化，昨日待办只读。请刷新今日清单。')
 }
 
 export function sameTodo(a: TodoItem, b: TodoItem) {
@@ -42,7 +51,7 @@ export function useRemoteTodos(
     const read = () => rolloverUnfinishedTodos(model.itemsRef.current, getLocalDateKey()).items
     port.current = {
       read,
-      async change(action, text, original) {
+      async change(action, text, original, expectedDay) {
         if (
           original &&
           (model.editingId === original.id || !read().some((t) => sameTodo(t, original)))
@@ -51,6 +60,10 @@ export function useRemoteTodos(
         }
         const day = getLocalDateKey(),
           now = Date.now()
+        // Completed items do not roll over, so an exact row match alone
+        // cannot authorize an old edit or undo after local midnight.
+        if (original) requireToday(original.activeDate, day)
+        if (expectedDay) requireToday(expectedDay, day)
         flushSync(() =>
           model.setItems((prev) => {
             const items = rolloverUnfinishedTodos(prev, day).items

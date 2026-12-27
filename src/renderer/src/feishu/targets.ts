@@ -7,6 +7,17 @@ import { paneInfo, publishPaneInfo, requiresBindingReview, selectFeishuPane } fr
 import { projectLabel, sharedSessionTitle } from './history'
 import { capabilities } from './terminal'
 
+// Session discovery may finish after a picker or a launch confirmation was sent.
+export function canSharePane(p: Pane, projects: string[], sessions: WorkspaceData['allSessions']) {
+  if (!projects.includes(p.cwd) || requiresBindingReview(p)) return false
+  if (!p.boundSessionId) return true
+  const bound = p.boundSessionId.toLowerCase()
+  const matches = sessions.filter(
+    (s) => s.providerId === p.boundProviderId && s.sessionId.toLowerCase() === bound
+  )
+  return !matches.length || matches.some((s) => s.projectDir === p.cwd)
+}
+
 export class Targets {
   private numbers = new Map<string, number>()
   private selected?: Address
@@ -47,13 +58,7 @@ export class Targets {
     return pane
   }
   canShare(p: Pane) {
-    if (!this.config.projects.includes(p.cwd) || requiresBindingReview(p)) return false
-    if (!p.boundSessionId) return true
-    const bound = p.boundSessionId.toLowerCase()
-    const matches = this.data().allSessions.filter(
-      (s) => s.providerId === p.boundProviderId && s.sessionId.toLowerCase() === bound
-    )
-    return !matches.length || matches.some((s) => s.projectDir === p.cwd)
+    return canSharePane(p, this.config.projects, this.data().allSessions)
   }
   remember(id: string, pane: Pane, task: string) {
     this.origins.set(id, {
