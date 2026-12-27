@@ -36,6 +36,16 @@ Choose a file from the [latest release](https://github.com/zhangkaixuan01/sessio
 
 Pair your own enterprise app's bot with your account. Keep your computer awake, online and running Session Manager. In a private chat, send `##` to list sessions, `#2` to select session 2 or `#` to check the current target. Send `#2 esc` to request an interruption.
 
+**Run an API test from your phone.** Tap **会话** (Sessions) and select Codex. Check that the session has a green dot and shows **空闲** (Idle), then send the task in chat. If Codex asks for permission, check the directory and command before deciding. The reply arrives in the same chat. Tap **待处理** (Progress) to find it again.
+
+<p align="center">
+  <a href="docs/images/feishu-sessions.png"><img src="docs/images/feishu-sessions.png" width="266" alt="Step 1. Select Codex session 2. The active session moves to the top and turns green." /></a>
+  <a href="docs/images/feishu-approval.png"><img src="docs/images/feishu-approval.png" width="266" alt="Step 2. Ask for an empty-query test. Review the request to run pnpm test:api and choose whether to allow it once, deny it or cancel the turn." /></a>
+  <a href="docs/images/feishu-progress.png"><img src="docs/images/feishu-progress.png" width="266" alt="Step 3. Read the test results in chat and check progress. Session 1 is still running and session 2 has replied." /></a>
+</p>
+
+<p align="center"><sub>Mobile mockups in Chinese with fictional data. This linked Codex session has replies and one-time approvals enabled. Tap an image to enlarge it.</sub></p>
+
 The bot routes work to the local CLI. Depending on the CLI and launch mode you can send screenshots, receive replies and answer approval requests. Standard Codex and Gemini terminals require local confirmation. See the [Feishu setup guide in Chinese](docs/feishu.md#首次配置).
 
 ## Data and privacy

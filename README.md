@@ -69,6 +69,16 @@
 
 电脑留在工位，手机上也能接着处理任务。用企业自建机器人和本人账号配对，电脑保持唤醒、联网并运行 Session Manager 即可。机器人负责转发，任务由电脑上的 CLI 执行。无需公网 IP，也不用给机器人单独配模型。
 
+**试试在手机上让 Codex 跑一次接口回归。** 点「会话」选中 `#2 接口回归`，核对 🟢 标记和「空闲」状态后发任务。如果收到授权卡，先核对目录和命令，再决定是否允许。结果会回到私聊，也可以点「待处理」回看。
+
+<p align="center">
+  <a href="docs/images/feishu-sessions.png"><img src="docs/images/feishu-sessions.png" width="266" alt="第一步，点底部的会话。选中 2 号 Codex 会话后，它会排到列表顶部并高亮。" /></a>
+  <a href="docs/images/feishu-approval.png"><img src="docs/images/feishu-approval.png" width="266" alt="第二步，发送「补一个空查询测试，跑一遍接口回归」。Codex 请求运行 pnpm test:api 时，可允许一次、拒绝或取消本轮。" /></a>
+  <a href="docs/images/feishu-progress.png"><img src="docs/images/feishu-progress.png" width="266" alt="第三步，私聊收到测试结果。点待处理可以看到 1 号会话仍在运行，2 号会话已经回复。" /></a>
+</p>
+
+<p align="center"><sub>手机操作示意 · 使用虚构项目和对话，点图可放大。示例中的 Codex 联动会话已开启回复正文和单次授权。</sub></p>
+
 | 在机器人私聊里发送 | 会发生什么 |
 | --- | --- |
 | `##` 或 `会话` | 列出授权范围内的会话，🟢 标出当前目标 |
