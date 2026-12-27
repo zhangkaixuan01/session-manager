@@ -8,6 +8,7 @@ export interface InstalledProviders {
 
 export interface ProviderAvailability {
   installed: InstalledProviders
+  versions?: Partial<Record<ProviderId, string>>
   visible: InstalledProviders
   /** 首次冷启动尚未收到后端 app_info 探测结果时为 true，避免首帧闪现未安装提示 */
   detecting?: boolean
@@ -89,6 +90,7 @@ export interface AppInfo {
   homeDir?: string | null
   /** 本机已探测到的 CLI 可执行文件状态 */
   installedProviders?: InstalledProviders
+  installedVersions?: Partial<Record<ProviderId, string>>
   /** Windows 系统 Build 号（用于 xterm ConPTY 重绘对齐） */
   windowsBuildNumber?: number | null
 }
@@ -142,7 +144,8 @@ export type PaneAgentKind = 'shell' | 'claude' | 'codex' | 'gemini'
 export type PaneRuntimeStatus = 'idle' | 'working' | 'exited'
 export type PaneAttentionKind = 'error' | 'needs-input' | 'done' | null
 /** 状态上报附带的明确信号：done = CLI 报告本轮结束；ack = 用户已在该终端输入；shell = 已退回外层交互式 Shell 提示符 */
-export type PaneStatusSignal = 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume'
+export type PaneStatusSignal =
+  | 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume' | 'cancelled' | 'recovered'
 
 export interface BoundSessionLiveState {
   paneId: string
@@ -165,6 +168,7 @@ export interface PtySpawnArgs {
 
 export interface PtySpawnResult {
   remoteGeneration?: string | null
+  remotePrompts?: boolean
   paneId: string
   shellLabel: string
   effectiveCwd: string
@@ -189,7 +193,7 @@ export type AgentEvent =
   | { kind: 'error'; message: string }
   | { kind: 'prompt'; prompt: AgentPrompt; id: string }
   | { kind: 'resolve'; id: string }
-  | { kind: 'end'; failed: boolean; body: string }
+  | { kind: 'end'; failed: boolean; cancelled?: boolean; body: string }
 
 export type PtyEvent = { type: 'agent'; event: AgentEvent } | { type: 'output'; text: string } | { type: 'exit'; code: number | null }
 
@@ -257,6 +261,8 @@ export interface TerminalPaneModel {
   unreadDone: boolean
   /** 当前窗格的用户交互轮次序号（每次提交命令或响应待确认时递增；冷启动/重启为 0，确保每轮最多提醒一次） */
   turnSeq?: number
+  /** 当前轮次的执行结果，独立于前后台提醒及已读状态。 */
+  turnOutcome?: 'done' | 'failed' | 'cancelled' | 'unknown'
   /** 已结算过「已完成」提醒的轮次序号 */
   settledDoneTurnSeq?: number
   /** 已结算过「待确认」提醒的轮次序号 */

@@ -1,4 +1,5 @@
 import { ownerOf, findSlot, restoreSlot, type Slot } from '../paneIdentity'
+import { forgetPaneInfo } from '../../feishu/paneInfo'
 import { useCallback, useRef } from 'react'
 import type {
   ProviderId,
@@ -232,6 +233,7 @@ export function usePaneLifecycle({
     const closing = panesRef.current[paneId]
     const anchorPaneId = pickReplacementFocus(layoutRef.current, paneId)
     if (closing) {
+      forgetPaneInfo(closing)
       closedPanesRef.current = [
         {
           slot: findSlot(layoutRef.current, paneId),
@@ -326,6 +328,7 @@ export function usePaneLifecycle({
         focusPane(owner.id, true)
         return
       }
+      forgetPaneInfo(current)
       setPanes((prev) => {
         const target = prev[paneId]
         if (
@@ -346,6 +349,8 @@ export function usePaneLifecycle({
             turnSeq: 0,
             settledDoneTurnSeq: 0,
             settledNeedsInputTurnSeq: 0,
+            turnOutcome: undefined,
+            promptPending: false,
             shellLabel: undefined,
             detectionPaused: false,
             incarnation: target.incarnation + 1

@@ -8,6 +8,7 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
+import { projectShared } from '../feishu/paneInfo'
 import { baseName, providerToLaunchKind, sessionKey, providerShortLabel } from '../utils'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import type { PushToast } from '../components/Toast'
@@ -206,13 +207,25 @@ export function useTerminalActions({
   )
 
   const handleCreateTerminalFromDrawer = useCallback(
-    (kind: PtyLaunchKind) =>
+    (kind: PtyLaunchKind, linkedDir?: string) => {
+      if (
+        linkedDir !== undefined &&
+        (selectedDirRef.current !== linkedDir ||
+          !projectShared(linkedDir) ||
+          (kind !== 'codex' && kind !== 'gemini') ||
+          !availability.installed[kind])
+      ) {
+        push('error', '授权、项目或 CLI 已变化，请重新选择。')
+        return
+      }
       createPane({
         cwd: selectedDirRef.current,
         launchKind: kind,
+        structured: linkedDir === undefined ? undefined : true,
         customTitle: null
-      }),
-    [createPane]
+      })
+    },
+    [availability, createPane, push]
   )
   const handlePickDirAndLaunch = useCallback(
     () => void handlePickDirectory('shell'),
@@ -224,14 +237,16 @@ export function useTerminalActions({
   )
 
   const handleLaunchFromEmpty = useCallback(
-    (kind: PtyLaunchKind, wtName?: string) =>
+    (kind: PtyLaunchKind, wtName?: string, linkedDir?: string) => {
+      if (linkedDir !== undefined) return handleCreateTerminalFromDrawer(kind, linkedDir)
       createPane({
         cwd: selectedDirRef.current,
         launchKind: kind,
         worktreeName: wtName,
         customTitle: null
-      }),
-    [createPane]
+      })
+    },
+    [createPane, handleCreateTerminalFromDrawer]
   )
   const handleFocusStagePane = useCallback((id: string) => focusPane(id), [focusPane])
   const handleJumpToOpenPane = useCallback((id: string) => focusPane(id, true), [focusPane])

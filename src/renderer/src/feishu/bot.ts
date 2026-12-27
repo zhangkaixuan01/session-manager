@@ -1,37 +1,38 @@
 import type {
   ProviderAvailability,
-  ProviderId,
   SessionMeta,
   TerminalPaneModel as Pane,
   TodoItem
 } from '@shared/types'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import { baseName, providerShortLabel } from '../utils'
-import {
-  button,
-  card,
-  Controls,
-  message,
-  navigation,
-  pages,
-  refreshed,
-  short,
-  type Card
-} from './cards'
-import { samePane, Replies, Feedback, type ReactTo, type Address } from './replies'
-import { escapePane, submit, unavailable, validPrompt, needsAttention } from './terminal'
+import { button, card, Controls, message, navigation, short, type Card } from './cards'
+import { samePane, Replies, Feedback, type ReactTo } from './replies'
+import { escapePane, submit, unavailable, validPrompt } from './terminal'
 import type { TodoPort } from './todos'
 import { Launcher, type Launch } from './launch'
-import type { Outbound } from './layout'
+import { Receipts, type Send } from './delivery'
+import { menuCommand, parseCommand } from './commands'
+import { Targets } from './targets'
+import { Recovery } from './recovery'
+import { sharedSessionTitle } from './history'
+import { PendingCards } from './pendingCards'
+import { SessionPicker } from './sessionPicker'
+import { TaskCards } from './taskCards'
+import { Attachments } from './attachments'
+import { publishPaneInfo } from './paneInfo'
+import { capabilities, NotEnqueuedError } from './terminal'
 import { TodoCards } from './todoCards'
 import { NoticeDelivery } from './noticeDelivery'
 import type { PendingNotice } from '../terminal/desktopNotice'
 
 export type BotEvent = {
-  kind: 'online' | 'paired' | 'retry' | 'text' | 'menu' | 'button' | 'unsupported'
+  kind: 'online' | 'paired' | 'retry' | 'text' | 'menu' | 'button' | 'unsupported' | 'image'
   text?: string
   update?: string
   input?: string
+  parentId?: string
+  imageId?: string
   createdAt?: number
   receipt?: string
 }
@@ -45,8 +46,13 @@ export interface Settings {
   projects: string[]
   shareTodos: boolean
   preview: boolean
+  allowPrompts?: boolean
 }
 export interface Request {
+  once?: boolean
+  createdAt?: number
+  imageId?: string
+  label?: string
   receipt?: string
   confirm?: boolean
   used?: boolean
@@ -56,8 +62,32 @@ export interface Request {
 
 export class Bot {
   private controls = new Controls()
-  private numbers = new Map<string, number>()
-  private selected?: Address
+  private recovery = new Recovery()
+  recover(key: string) {
+    this.recovery.attach(key)
+    this.saveProgress()
+  }
+  private saveProgress() {
+    if (this.live()) this.recovery.save(this.replies.list())
+  }
+  private targets: Targets
+  private picker: SessionPicker
+  private tasks: TaskCards
+  private images: Attachments
+  private receipts: Receipts
+  private reminders = new PendingCards(async (info, uuid) => {
+    if (!this.live() || !this.online) return false
+    const result = await this.post(info, undefined, uuid)
+    return result?.status !== 'skipped'
+  })
+  private checking = false
+  private disconnectedAt = 0
+  private reserved = new Set<string>()
+  private held = new Map<Request, { pane: Pane; until: number }>()
+  private eventTime?: number
+  private switching = 0
+  private selectionIntent = 0
+  private dispatchingTodos = new Set<string>()
   private notices = new NoticeDelivery()
   private online = false
   dispose() {
@@ -65,7 +95,15 @@ export class Bot {
   }
   connectionChanged(online: boolean) {
     this.online = online
-    if (!online) this.notices.releaseWaiting()
+    this.replies.connectionChanged(online)
+    if (!online) {
+      this.notices.releaseWaiting()
+      this.disconnectedAt = Date.now()
+      for (const { launch } of this.opening.values()) launch.sendWhenReady = false
+    } else {
+      this.reminders.reconnect()
+      void this.check().catch(() => {})
+    }
   }
   remoteDelivery(notice: PendingNotice) {
     if (this.online) return this.notices.wait(notice)
@@ -74,39 +112,45 @@ export class Bot {
   private feedback: Feedback
   private replies: Replies
   private launcher: Launcher
-  private opening = new Map<string, { launch: Launch; at: number; warned?: boolean }>()
+  private opening = new Map<
+    string,
+    { launch: Launch; at: number; epoch: number; warned?: boolean }
+  >()
   private get panes() {
-    return Object.values(this.data().workspace.panes).filter(
-      (p) =>
-        p.agentKind !== 'shell' && p.status !== 'exited' && this.config.projects.includes(p.cwd)
-    )
+    return this.targets.panes
   }
   private get current() {
-    const selected = this.selected
-    return selected && this.panes.find((p) => samePane(selected, p))
+    return this.targets.current
   }
   constructor(
     private link: string,
     private config: Settings,
-    private data: () => WorkspaceData,
+    data: () => WorkspaceData,
     port: () => TodoPort | null,
     private live: () => boolean,
-    private send: (payload: Outbound, update?: string) => Promise<void>,
+    private send: Send,
     private confirmSend: () => boolean,
     react: ReactTo
   ) {
-    this.feedback = new Feedback(react)
+    this.targets = new Targets(config, data)
+    this.images = new Attachments(link)
+    this.receipts = new Receipts(async (text) => {
+      if (this.live() && this.online) await this.post(message(text))
+    })
+    this.feedback = new Feedback(this.receipts.wrap(react))
     this.launcher = new Launcher(
       config.projects,
       data,
-      (req) => this.list(req),
+      (req) => this.picker.list(req),
       (id, launch) => this.started(id, launch),
       (req) => this.validate(req),
-      (req) => this.needsPreview(req)
+      (req) => this.needsPreview(req),
+      (p, req) => this.route(p, req),
+      (p) => ({ number: this.targets.number(p), state: this.state(p), canFork: this.canFork(p) })
     )
     this.todos = new TodoCards(
       () => (config.shareTodos ? port() : null),
-      (t) => this.list({ text: t.text, todo: t, confirm: this.confirmSend() })
+      (t) => this.picker.list({ text: t.text, todo: t, confirm: this.confirmSend() })
     )
     this.replies = new Replies(
       (id) => this.panes.find((p) => p.id === id),
@@ -117,48 +161,100 @@ export class Bot {
         const todo = turn.todo
         if (status === '需要本机确认') {
           return card(status + ' · ' + source, text, destination, [
-            navigation('待我处理', () => this.list(undefined, 0, true))
+            navigation('待我处理', () => this.picker.list(undefined, 0, true))
           ])
         }
-        if (todo && complete) {
+        if (todo && complete && this.todos.canComplete(todo, turn.id)) {
           return {
             ...card(status + ' · ' + source, text, destination, [
-              button('标记完成', () => this.todos.completeFromReply(todo), true)
+              this.todos.completion(todo, turn.id)
             ]),
-            preserve: true
+            preserve: true,
+            valid: () => this.todos.canComplete(todo, turn.id)
           }
         }
         return message(status === '已回复' ? source : status + ' · ' + source, text, destination)
       },
-      async (message) => {
-        if (!this.live()) return false
-        await this.post(message)
-        return this.live()
+      async (info, uuid, pane, valid, taskId) => {
+        if (!this.live() || !this.online || !valid()) return false
+        const result = await this.post(info, undefined, uuid, valid)
+        if (result?.messageId && this.live()) this.targets.remember(result.messageId, pane, taskId)
+        return this.live() && result?.status !== 'skipped'
+      },
+      (p) => this.targets.canShare(p),
+      config.allowPrompts ?? config.preview,
+      (body) => this.images.clean(body),
+      (info, status, complete, text = '') => {
+        if (info.todo) this.todos.settled(info.todo, status, text, complete, info.id)
       }
+    )
+    this.tasks = new TaskCards(this.replies, this.targets, this.todos, config.shareTodos, () =>
+      this.recovery.summary()
+    )
+    this.picker = new SessionPicker(config, this.targets, this.replies, this.tasks, this.launcher, {
+      validate: (req) => this.validate(req),
+      needsPreview: (req) => this.needsPreview(req),
+      state: (p) => this.state(p),
+      canFork: (p) => this.canFork(p),
+      route: (p, req, options) => this.route(p, req, options),
+      cancel: (req) => this.cancel(req),
+      saveOption: (req) => this.saveOption(req)
+    })
+  }
+  isBusy() {
+    return (
+      this.opening.size > 0 || this.held.size > 0 || this.reminders.active || this.replies.isBusy()
     )
   }
   async check() {
-    // A pane update can arrive while the socket reconnects. Do not consume
-    // results or mark prompts posted until the paired connection resumes.
     if (!this.online || !this.live()) return
-    await this.checkOpening()
-    await this.replies.check()
+    if (this.checking) return this.replies.check()
+    this.checking = true
+    try {
+      await Promise.all([
+        this.checkOpening(),
+        this.checkHeld(),
+        this.reminders.check(),
+        this.replies.check()
+      ])
+    } finally {
+      this.checking = false
+      this.saveProgress()
+    }
   }
-  private post(info: Card, update?: string) {
-    if (info.updateOnly && !update) return Promise.resolve()
-    return this.send(this.controls.render(info), update)
+  private async post(info: Card, update?: string, uuid?: string, valid = info.valid) {
+    let delivered = false
+    try {
+      if ((info.updateOnly && !update) || (valid && !valid()))
+        return { status: 'skipped' as const, messageId: undefined }
+      const result = await this.send(
+        this.controls.render(info),
+        update,
+        uuid ?? info.deliveryUuid,
+        valid
+      )
+      delivered = result?.status !== 'skipped'
+      return result
+    } finally {
+      info.onDelivered?.(delivered)
+      this.receipts.edited(info, !delivered)
+    }
   }
   async handle(event: BotEvent) {
     let result: Card
     let update =
       event.kind === 'button' && this.controls.preserve(event.text ?? '') ? undefined : event.update
     try {
-      result = await this.command(event)
+      this.eventTime = event.createdAt
+      const action = this.command(event)
+      this.eventTime = undefined
+      result = await action
     } catch (e) {
       update = undefined
       result = message(e instanceof Error ? e.message : '操作未能确认，请先检查本机状态。')
     }
     if (!this.live()) return
+    this.saveProgress()
     if (update && result.collapse) result.updateOnly = true
     if (update && result.refreshSource) {
       await this.post(result)
@@ -173,7 +269,10 @@ export class Bot {
         (this.confirmSend() ? '预览。' : '直接执行。'),
       '发「esc」或「停止」中断当前任务，发「#2 esc」指定会话。',
       '发「新建 Claude」「新建 Codex」「新建 Gemini」指定引擎，可在后面加会话名。',
-      '还可以发「最近会话」「待我处理」「解除选中」。',
+      '发「仅发 #2 内容」或引用原回复追问一次，普通消息仍发给当前会话。',
+      '发「进度」查看执行和送达状态，「待我处理」回答问题。「结果 T1」「补发 T1」只查看或重发结果。',
+      '发「最近会话 关键词」搜索，发「解除选中」取消选择。发送一张图片可附问题。',
+      '发「正文 任务内容」保留命令字作为普通文字。',
       this.config.shareTodos ? '发「待办」看清单，「待办 内容」添加事项。' : '',
       '按钮无响应时发「操作」查看文字选项。'
     )
@@ -185,23 +284,37 @@ export class Bot {
       [
         navigation('新建会话', () => this.launcher.create()),
         navigation('最近会话', () => this.launcher.history()),
-        navigation('待我处理', () => this.list(undefined, 0, true))
+        navigation('待我处理', () => this.picker.list(undefined, 0, true))
       ],
       this.current ? [button('解除选中', () => this.unlink())] : []
     )
   }
   private unlink() {
-    this.selected = undefined
+    if (this.targets.late(this.eventTime)) return message('选中会话已变化，未解除。发「#」核对。')
+    this.targets.select(undefined, this.eventTime)
     return message('已解除选中，下次发送时再选择会话。')
   }
   private async interrupt(p: Pane | undefined, createdAt?: number) {
     if (!p) return message('未选中会话。发「会话」查看编号，或发「#2 esc」指定会话。')
+    if (!this.targets.canShare(p)) throw Error('会话关联已变化，请先在本机核对。')
     await escapePane(this.link, p, this.replies.canInterrupt(p), createdAt)
     this.replies.interrupt(p)
-    const { source, destination } = this.identity(p)
+    const { source, destination } = this.targets.identity(p)
     return message((p.structured ? '已请求中断 · ' : '已发送 Esc · ') + source, destination)
   }
-  private async command({ kind, text = '', input, receipt, createdAt }: BotEvent): Promise<Card> {
+  private async command({
+    kind,
+    text = '',
+    input,
+    receipt,
+    createdAt,
+    parentId,
+    imageId
+  }: BotEvent): Promise<Card> {
+    const late =
+      this.targets.late(createdAt) || (createdAt !== undefined && createdAt < this.disconnectedAt)
+    if (late && (kind === 'button' || (kind === 'text' && /^操作\s/.test(text))))
+      return message('操作早于最近切换或断线，未执行。请重新点击，或发「待我处理」核对。')
     if (kind === 'button') return this.controls.click(text, input, receipt)
     if (kind === 'paired')
       return message(
@@ -211,144 +324,151 @@ export class Bot {
           : '发「待办」查看清单，发「待办 内容」添加事项。'
       )
     if (kind === 'unsupported')
-      return message('暂时只接收文字，图片、附件和合并转发不会投递到终端。')
-    if (kind === 'menu') {
-      const menu: Record<string, string> = {
-        sm_sessions: '会话',
-        sm_todos: '待办',
-        sm_more: '更多',
-        sm_new: '新建',
-        sm_recent: '最近会话',
-        sm_wait: '待我处理',
-        sm_unlink: '解除选中',
-        sm_settings: '提醒设置'
-      }
-      text = Object.hasOwn(menu, text) ? menu[text] : '更多'
-    }
-    text = text.replace(/^((?:每日|昨日)?)代办(?=\s|$)/, '$1待办')
-    if (text === '操作') return this.controls.choices()
-    if (/^操作\s+/.test(text)) {
-      if (/^操作\s+[a-f0-9]{6}\s+\d+$/i.test(text)) return this.controls.shortcut(text)
-      return this.controls.choices()
-    }
-    if (text === '#') {
-      const current = this.current
-      return current
-        ? message('当前选中 🟢 ' + this.label(current) + ' · ' + this.state(current))
-        : message('未选中会话，发「##」查看并选择。')
-    }
-    if (text === '##') return this.list()
-    const stop = /^(?:esc|停止)$/i
-    if (stop.test(text)) return this.interrupt(this.current, createdAt)
-    const direct = /^(?:切换\s*#?|选择\s*#?|#)(\d+)(?:\s+([\s\S]+))?$/.exec(text)
-    if (direct) {
-      const pane = this.panes.find(
-        (p) => this.numbers.get(p.id + ':' + p.incarnation) === Number(direct[1])
+      return message(text || '支持文字或单张 PNG、JPEG 图片。附件和合并转发不会投递到终端。')
+    if (kind === 'menu') text = menuCommand(text)
+    const request = (text: string, once = false): Request => ({
+      text,
+      once,
+      receipt,
+      createdAt,
+      confirm: this.confirmSend()
+    })
+    const quote = parentId ? this.targets.quoted(parentId) : undefined
+    if (kind === 'image' && imageId) {
+      const req = { ...request(text, true), imageId }
+      const target = parentId ? quote?.pane : late || this.switching ? undefined : this.current
+      const select = () => this.picker.list(req)
+      return this.images.compose(
+        req,
+        target && this.targets.label(target),
+        () => (target ? this.retry(target, req) : select()),
+        select
       )
-      if (!pane) {
+    }
+    if (parentId) {
+      const req = request(text, true)
+      if (text === '转待办' || text === '交接')
+        return quote
+          ? this.tasks.action(quote.task, text)
+          : message('无法核对引用来源，请从「进度」选择任务。')
+      if (parseCommand(text).kind !== 'task' || /^配对/.test(text))
+        return message('引用只用于追问原会话。操作指令请单独发送。')
+      if (!quote || late) return this.verify(req, '引用来源或发送时间需要核对，请重新选择会话。')
+      return this.route(quote.pane, req)
+    }
+    const cmd = parseCommand(text)
+    switch (cmd.kind) {
+      case 'choices':
+        return this.controls.choices()
+      case 'shortcut':
+        return this.controls.shortcut(cmd.text)
+      case 'current': {
+        const current = this.current
+        return current
+          ? message('当前选中 🟢 ' + this.targets.label(current) + ' · ' + this.state(current))
+          : message('未选中会话，发「##」查看并选择。')
+      }
+      case 'list':
+        return this.picker.list()
+      case 'retired':
+        return message('任务默认回复，定时简报已停用。发「待我处理」查看待确认事项。')
+      case 'help':
+        return this.help()
+      case 'more':
+        return this.more()
+      case 'waiting':
+        return this.picker.list(undefined, 0, true)
+      case 'progress':
+        return this.tasks.list()
+      case 'result':
+        return this.tasks.action(cmd.id, cmd.action)
+      case 'unlink':
+        return late ? message('选中会话已变化，未解除。发「#」核对。') : this.unlink()
+      case 'history':
+        return this.launcher.history(undefined, 0, cmd.text)
+      case 'create':
+        return this.launcher.create(cmd.name, undefined, 0, cmd.provider)
+      case 'todo': {
+        if (!this.config.shareTodos) throw Error('本次连接未授权每日待办。')
+        const value = cmd.text
+        if (['待办', '每日待办', '昨日待办'].includes(value))
+          return this.todos.list(value === '昨日待办')
+        if (value.startsWith('昨日待办')) return this.todos.yesterdayExtra(value.slice(4).trim())
+        if (value.startsWith('修改')) return this.todos.update(value)
+        return this.todos.add(value.replace(/^(?:每日)?待办\s+/, '').trim())
+      }
+      case 'paired':
+        return message('已配对。发「帮助」查看用法。')
+      case 'malformed':
         this.feedback.set(receipt, 'failed')
-        throw Error('没有这个编号，请先发「会话」查看本次连接里的编号。')
+        throw Error('会话编号后请加空格，例如「#2 检查代码」。任务未发送。')
+      case 'stop':
+      case 'direct': {
+        if (cmd.kind === 'stop' && cmd.number === undefined) {
+          if (late || this.switching)
+            return message('会话或轮次已变化，停止指令已过期，请核对后重发。')
+          return this.interrupt(this.current, createdAt)
+        }
+        const p = this.targets.numbered(cmd.number!)
+        if (!p) {
+          this.feedback.set(receipt, 'failed')
+          throw Error('没有这个编号，请先发「会话」查看本次连接里的编号。')
+        }
+        if (cmd.kind === 'stop') return this.interrupt(p, createdAt)
+        if (late)
+          return cmd.text
+            ? this.verify(request(cmd.text, true), '消息迟到，目标可能已经切换，请确认。')
+            : message('切换请求已过期，未改变选中会话。发「#」核对。')
+        const changed = !samePane(p, this.current)
+        const result = await this.route(p, cmd.text ? request(cmd.text, cmd.once) : undefined)
+        if (cmd.text && changed && !cmd.once && result.updateOnly && samePane(p, this.current)) {
+          this.receipts.edited(result, false)
+          return message(
+            '🔄 已切换会话',
+            '🟢 ' + this.targets.label(p),
+            '本条已发送，后续消息也会发到这里。'
+          )
+        }
+        return result
       }
-      if (direct[2] && stop.test(direct[2].trim())) return this.interrupt(pane, createdAt)
-      const changed = !samePane(pane, this.current)
-      const result = await this.route(
-        pane,
-        direct[2] ? { text: direct[2], receipt, confirm: this.confirmSend() } : undefined
-      )
-      // A numbered direct send can change where the next plain message goes.
-      // Announce only a successful switch, never a busy or preview-only route.
-      if (direct[2] && changed && result.updateOnly && samePane(pane, this.current))
-        return message('🔄 已切换会话', '🟢 ' + this.label(pane), '本条已发送，后续消息也会发到这里。')
-      return result
+      case 'ambiguous': {
+        const req = request(text, true)
+        const target = this.current
+        if (late || this.switching || !target)
+          return this.verify(req, '这句话可能是操作指令，已保留原文，请核对目标。')
+        return card('请确认任务原文', text, [
+          button('作为任务发给 ' + this.targets.number(target), () => this.retry(target, req)),
+          button('重选会话', () => this.picker.list(req)),
+          this.cancel(req)
+        ])
+      }
+      case 'task': {
+        const req = request(cmd.text)
+        if (this.switching) return this.verify(req, '会话切换尚未完成，未发送。请核对目标。')
+        if (late) return this.verify(req, '消息早于最近切换或断线，未发送。请核对目标。')
+        return this.current ? this.route(this.current, req) : this.picker.list(req)
+      }
     }
-    if (/^(?:#\s*\d|(?:切换|选择)\s*#?\d)/.test(text)) {
-      this.feedback.set(receipt, 'failed')
-      throw Error('会话编号后请加空格，例如「#2 检查代码」。任务未发送。')
-    }
-    if (['会话', '我的会话', '状态', '切换会话', '选择会话', '会话列表'].includes(text))
-      return this.list()
-    // Retired bot commands must never fall through to the selected terminal.
-    if (['提醒设置', '开启任务提醒', '关闭任务提醒'].includes(text))
-      return message('飞书发起的任务会自动回复。发「待我处理」查看待确认事项。')
-    if (text === '帮助') return this.help()
-    if (text === '更多' || text === '菜单') return this.more()
-    if (text === '待我处理') return this.list(undefined, 0, true)
-    if (text === '解除选中') return this.unlink()
-    if (['最近会话', '历史', '历史会话', '恢复会话'].includes(text)) return this.launcher.history()
-    if (/^新建(?:会话)?(?:\s|$)/.test(text)) {
-      const name = text.replace(/^新建(?:会话)?/, '').trim()
-      const parts = /^(claude|codex|gemini)(?:\s+(.+))?$/i.exec(name)
-      return this.launcher.create(
-        parts ? (parts[2] ?? '') : name,
-        undefined,
-        0,
-        parts?.[1].toLowerCase() as ProviderId | undefined
-      )
-    }
-    if (/^(?:每日待办|待办|修改|昨日待办)(?:\s|$)/.test(text)) {
-      if (!this.config.shareTodos) throw Error('本次连接未授权每日待办。')
-      if (text === '待办' || text === '每日待办' || text === '昨日待办')
-        return this.todos.list(text === '昨日待办')
-      if (text.startsWith('修改')) return this.todos.update(text)
-      return this.todos.add(text.replace(/^(?:每日)?待办\s+/, '').trim())
-    }
-    if (/^配对(?:\s|$)/.test(text)) return message('已配对。发「帮助」查看用法。')
-    const target = this.current
-    const req = { text, receipt, confirm: this.confirmSend() }
-    return target ? this.route(target, req) : this.list(req)
   }
-  private number(p: Pane) {
-    const key = p.id + ':' + p.incarnation
-    if (!this.numbers.has(key)) this.numbers.set(key, this.numbers.size + 1)
-    return '#' + this.numbers.get(key)
-  }
-  private label(p: Pane) {
-    const session =
-      p.boundSessionId &&
-      this.data().allSessions.find(
-        (s) =>
-          s.providerId === p.boundProviderId &&
-          s.sessionId === p.boundSessionId &&
-          s.projectDir === p.cwd
-      )
-    const name = p.customTitle || (session && session.title) || baseName(p.cwd)
-    return (
-      this.number(p) +
-      ' ' +
-      short(name.replace(/\s+/g, ' '), 38) +
-      ' · ' +
-      (p.agentKind === 'shell' ? 'Shell' : providerShortLabel(p.agentKind))
-    )
-  }
-  private identity(origin: Pane) {
-    const current = this.current
-    const active = samePane(origin, current)
-    const source = this.panes.find((p) => samePane(origin, p)) ?? origin
-    return {
-      source: (active ? '🟢 ' : '⚪ ') + this.label(source),
-      destination: active
-        ? ''
-        : current
-          ? '当前选中 🟢 ' + this.label(current)
-          : '未选中会话，发「##」查看并选择。'
-    }
+  private verify(req: Request, notice: string) {
+    req.once = true
+    req.confirm = true
+    this.feedback.set(req.receipt, 'attention')
+    return this.picker.list(req, 0, false, notice)
   }
   private state(p: Pane) {
+    if (this.reserved.has(p.id)) return '正在提交'
+    if (!this.targets.canShare(p)) return '待本机核对关联'
     if (this.replies.awaiting(p)) return '待你回答'
     const reason = unavailable(p)
     if (reason === '仅查看' && this.opening.has(p.id)) return '正在启动'
     return reason || (this.replies.has(p.id) ? '等待结果' : '空闲')
   }
-  private resolve(snapshot: Pane) {
-    const pane = this.panes.find((p) => samePane(snapshot, p))
-    if (!pane) throw Error('窗格已退出、重启或换绑，请刷新会话。')
-    return pane
-  }
   private selectedMessage(p: Pane, heading: string) {
     const state = this.state(p)
     return message(
       heading,
-      '🟢 ' + this.label(p),
+      '🟢 ' + this.targets.label(p),
       state === '空闲' ? '后续消息将发送至此会话。' : state + '，请等空闲后再发送。'
     )
   }
@@ -376,221 +496,179 @@ export class Bot {
     request?: Request,
     options: { previewOnly?: boolean; page?: number } = {}
   ): Card | Promise<Card> {
-    const p = this.resolve(snapshot)
-    if (request) this.validate(request)
+    const p = this.targets.resolve(snapshot)
+    if (request) {
+      this.validate(request)
+      if (snapshot.turnSeq !== p.turnSeq || snapshot.boundSessionId !== p.boundSessionId)
+        return this.verify(request, '会话已进入另一轮或关联已改变，未发送。请重新核对。')
+    }
     const state = this.state(p)
-    if (state === '仅查看') {
+    if (!this.targets.canShare(p)) throw Error('会话关联已改变，需在本机重新核对。任务未发送。')
+    if (state === '仅查看' || (!capabilities(p).writable && !this.opening.has(p.id))) {
       if (p.agentKind === 'shell') throw Error('普通终端不能接收飞书任务。')
       const fork = this.canFork(p)
       return this.launcher.confirm({
         cwd: p.cwd,
         provider: p.agentKind,
-        title: fork ? short(p.customTitle || baseName(p.cwd), 40) + ' · 接续' : '',
+        title: fork
+          ? short(sharedSessionTitle(p.customTitle || baseName(p.cwd)), 40) + ' · 接续'
+          : '',
         fork: fork ? p : undefined,
         request
       })
     }
     if (!request) {
-      this.selected = p
+      if (this.targets.late(this.eventTime)) throw Error('选择请求早于上次切换，未更改目标。')
+      this.targets.select(p, this.eventTime)
       const result = this.selectedMessage(p, '🔄 已切换会话')
       if (options.page !== undefined)
-        result.refreshSource = () => this.list(undefined, options.page)
+        result.refreshSource = () => this.picker.list(undefined, options.page)
       return result
     }
     if (state === '空闲')
       return options.previewOnly || this.needsPreview(request)
         ? this.preview(p, request)
         : this.dispatch(p, request)
+    request.once = true
     this.feedback.set(request.receipt, 'attention')
     const opening = this.opening.get(p.id)
     if (opening && (!opening.launch.request || opening.launch.request.used)) {
       opening.launch.request = request
       opening.launch.sendWhenReady = false
     }
-    const { source, destination } = this.identity(p)
+    const { source, destination } = this.targets.identity(p)
     return card(
       '等待会话就绪',
       source + ' · ' + state,
       destination,
-      short(request.text, 220),
+      short(request.label ?? request.text, 220),
       opening?.launch.request === request
         ? '已保留任务，启动后会发来预览。'
         : '未发送。就绪后重试，或改发其他会话。',
       [
-        button(
-          this.needsPreview(request) ? '再检查' : '重试发送',
-          () => this.route(p, request),
-          true
-        ),
-        button('重选会话', () => this.list(request)),
+        button('仅重试到 ' + this.targets.number(p), () => this.retry(p, request), true),
+        button('重选会话', () => this.picker.list(request)),
         this.cancel(request)
+      ],
+      [
+        ...(!opening ? [button('保留到空闲', () => this.hold(p, request))] : []),
+        ...this.saveOption(request)
       ]
     )
+  }
+  private retry(snapshot: Pane, req: Request) {
+    const p = this.targets.resolve(snapshot)
+    this.validate(req)
+    if (p.turnSeq !== snapshot.turnSeq || snapshot.boundSessionId !== p.boundSessionId)
+      return this.verify(req, '目标已进入另一轮或关联发生变化。未发送，请重新核对。')
+    req.once = true
+    return this.route(p, req)
+  }
+  private hold(p: Pane, req: Request) {
+    this.validate(req)
+    this.targets.resolve(p)
+    if (this.held.size >= 24) throw Error('保留的任务过多，请先处理部分任务。')
+    if (
+      [...this.held].some(
+        ([r, h]) =>
+          h.pane.id === p.id && r.text === req.text && r.imageId === req.imageId && !r.used
+      )
+    )
+      return message('已保留相同任务，不会重复提醒。')
+    this.held.set(req, { pane: p, until: Date.now() + 600_000 })
+    return card(
+      '已保留 · ' + this.targets.label(p),
+      short(req.label ?? req.text, 180),
+      '10 分钟内空闲后只提醒一次，不会自动执行。',
+      [this.cancel(req)]
+    )
+  }
+  private async checkHeld() {
+    for (const [req, h] of this.held) {
+      if (!this.live() || !this.online) return
+      if (req.used || Date.now() >= h.until) {
+        this.held.delete(req)
+        continue
+      }
+      const p = this.panes.find((p) => samePane(h.pane, p))
+      if (!p || !this.targets.canShare(p)) {
+        this.held.delete(req)
+        continue
+      }
+      if (this.state(p) !== '空闲') continue
+      this.held.delete(req)
+      const ready = card(
+        '会话已空闲 · ' + this.targets.label(p),
+        short(req.label ?? req.text, 180),
+        [
+          button('发送到 ' + this.targets.number(p), () => this.retry(p, req)),
+          button('重选会话', () => this.picker.list(req)),
+          this.cancel(req)
+        ]
+      )
+      ready.valid = () => !req.used && this.targets.canShare(p)
+      ready.expiresAt = h.until
+      await this.reminders.add(ready, () => this.panes.some((current) => samePane(p, current)))
+    }
   }
   private cancel(request: Request) {
     return button('取消', () => {
       this.validate(request)
       request.used = true
+      this.held.delete(request)
       return message('已取消，任务未发送。')
     })
   }
   private saveOption(req?: Request) {
-    return this.config.shareTodos && req && !req.todo && req.text.length <= 2000
+    return this.config.shareTodos && req && !req.todo && !req.imageId && req.text.length <= 2000
       ? [
           button('转为待办', async () => {
             this.validate(req)
-            const result = await this.todos.add(req.text)
             req.used = true
-            return result
+            try {
+              return await this.todos.add(req.text)
+            } catch (error) {
+              req.used = false
+              throw error
+            }
           })
         ]
       : []
   }
-  private list(request?: Request, page = 0, waiting = false, notice = ''): Card {
-    if (request) this.validate(request)
-    const panes = this.panes.filter(
-      (p) =>
-        !waiting || this.replies.awaiting(p) || needsAttention(p) || unavailable(p) === '待本机确认'
-    )
-    const ready = panes.filter((p) => this.state(p) === '空闲')
-    const selected = this.current
-    // Keep the selected row outside the page slice. Switching never renumbers
-    // a session, and no other session is skipped when moving between pages.
-    const pinned =
-      !request && !waiting && selected && this.state(selected) !== '仅查看' ? selected : undefined
-    const others = pinned ? panes.filter((p) => p !== pinned) : panes
-    const direct = request && !this.needsPreview(request)
-    if (!this.config.projects.length && !request)
-      return message('当前仅开放待办。请在电脑的「飞书联动」中授权项目目录。')
-    if (waiting && panes.length === 1 && this.replies.awaiting(panes[0]))
-      return this.replies.reopen(panes[0])
-    if (waiting && !panes.length) return message('没有需要本机确认的会话。')
-    const hint = !this.config.projects.length
-      ? '当前仅开放待办。请在电脑的「飞书联动」中授权项目目录。'
-      : !panes.length
-        ? '没有正在运行的 AI 会话。'
-        : !selected && !request && !waiting
-          ? '未选中会话，选择后即可聊天。'
-          : ''
-    return card(
-      request
-        ? direct
-          ? '选择会话并发送'
-          : '选择接收会话'
-        : waiting
-          ? '待我处理'
-          : '我的会话 · ' + panes.length,
-      request ? '待发送 · ' + short(request.text, 170) : '',
-      hint,
-      ...(pinned
-        ? [
-            {
-              title: '🟢 当前会话 · ' + this.label(pinned),
-              detail: short(baseName(pinned.cwd), 36) + ' · ' + this.state(pinned),
-              highlighted: true
-            }
-          ]
-        : []),
-      notice,
-      ...pages(
-        others,
-        page,
-        pinned ? 3 : 4,
-        (p) => {
-          const state = this.state(p)
-          const readonly = state === '仅查看'
-          const current = selected === p && !readonly
-          const detail = [
-            current ? '当前会话' : '',
-            short(baseName(p.cwd), 36),
-            state,
-            readonly && this.canFork(p) ? '接续会新开分支' : ''
-          ]
-            .filter(Boolean)
-            .join(' · ')
-          const marker = current ? '🟢' : state === '运行中' || state === '等待结果' ? '🔵' : '⚪'
-          const title = marker + ' ' + this.label(p)
-          if (waiting && this.replies.awaiting(p))
-            return [
-              { title, detail, control: button('回答', () => this.replies.reopen(this.resolve(p))) }
-            ]
-          if (!request && (current || waiting)) return [{ title, detail }]
-          const label = readonly
-            ? this.canFork(p)
-              ? '接续'
-              : '同项目新建'
-            : !request
-              ? pinned
-                ? '切换'
-                : '选择'
-              : state !== '空闲'
-                ? '检查状态'
-                : direct
-                  ? '发送到此'
-                  : '预览发送'
-          const control = request ? button : navigation
-          return [
-            {
-              title,
-              detail,
-              control: control(
-                label,
-                () => this.route(p, request, { previewOnly: state !== '空闲' || !direct, page }),
-                !pinned && (selected && ready.includes(selected) ? selected : ready[0]) === p
-              )
-            }
-          ]
-        },
-        (n) => this.list(request, n, waiting)
-      ),
-      this.config.projects.length && !waiting
-        ? [
-            navigation(
-              '新建会话',
-              () => this.launcher.create('', request),
-              !pinned && !ready.length
-            ),
-            ...(!panes.length || request
-              ? [navigation('最近会话', () => this.launcher.history(request))]
-              : []),
-            navigation('刷新', () => this.list(request, page, waiting, refreshed()))
-          ]
-        : [],
-      request ? [this.cancel(request), ...this.saveOption(request)] : []
-    )
-  }
   private preview(snapshot: Pane, req: Request): Card {
-    const pane = this.resolve(snapshot)
+    const pane = this.targets.resolve(snapshot)
     this.validate(req)
     if (this.state(pane) !== '空闲') throw Error('终端状态有变化，请重选目标。')
-    const selection = this.selected
-    const { source, destination } = this.identity(pane)
+    const selection = this.targets.epoch
+    const { source, destination } = this.targets.identity(pane)
     return card(
       '确认发给 ' + source,
       destination,
       short(baseName(pane.cwd), 100),
-      req.text,
+      req.label ?? req.text,
       req.todo ? '完成后请手动勾选待办。' : '将提交给本机 AI，可能产生模型费用。',
       [
         button(
           '确认发送',
           () => {
-            if (!req.todo && selection !== this.selected) throw Error('已切换目标，请重新发送。')
+            if (!req.todo && !req.once && selection !== this.targets.epoch)
+              throw Error('已切换目标，请重新发送。')
             return this.dispatch(pane, req)
           },
           true
         ),
-        button('重选会话', () => this.list(req)),
+        button('重选会话', () => this.picker.list(req)),
         this.cancel(req),
         ...this.saveOption(req)
       ]
     )
   }
   private async dispatch(snapshot: Pane, req: Request) {
-    const p = this.resolve(snapshot)
+    const p = this.targets.resolve(snapshot)
     this.validate(req)
     if (req.todo) {
-      if (this.replies.hasTodo(req.todo.id)) throw Error('这条待办已经发给会话，请等待处理结果。')
+      if (this.dispatchingTodos.has(req.todo.id) || this.replies.hasTodo(req.todo.id))
+        throw Error('这条待办已经发给会话，请等待处理结果。')
     }
     if (
       this.state(p) !== '空闲' ||
@@ -599,45 +677,111 @@ export class Bot {
     )
       throw Error('终端状态已变化，未发送。请重新选择空闲会话。')
     req.used = true
+    this.held.delete(req)
     this.opening.delete(p.id)
-    const sent = Date.now()
-    const selection = this.selected
-    const { seq, delivery, inbox } = await submit(
-      this.link,
-      p,
-      req.text,
-      this.live,
-      this.notices
-    ).catch((error) => {
+    this.reserved.add(p.id)
+    if (req.todo) this.dispatchingTodos.add(req.todo.id)
+    const at = this.eventTime ?? req.createdAt
+    const intent =
+      !req.once && !req.todo && !this.targets.late(at) ? ++this.selectionIntent : undefined
+    // Reject delayed switches while IPC is in flight, without selecting a
+    // destination until it has actually accepted the task.
+    if (intent !== undefined) this.targets.noteSelection(at)
+    const selection = this.targets.epoch
+    const switching = !req.once && !req.todo && !samePane(p, this.current)
+    if (switching) this.switching++
+    const live = () => this.live() && this.online && this.targets.canShare(p)
+    try {
+      const structured = capabilities(p).structured
+      const text = structured ? req.text : await this.images.input(req)
+      const now = this.targets.resolve(p)
+      if (!live() || now.turnSeq !== p.turnSeq || p.boundSessionId !== now.boundSessionId)
+        throw Error('目标已变化，未发送。')
+      const sent = Date.now()
+      const { seq, delivery, inbox } = await submit(
+        this.link,
+        p,
+        text,
+        live,
+        this.notices,
+        structured ? req.imageId : undefined
+      )
+      if (!this.live()) {
+        inbox.close()
+        delivery.close()
+        return message('连接已改变，请在本机核对执行情况。')
+      }
+      if (
+        intent === this.selectionIntent &&
+        selection === this.targets.epoch &&
+        !this.targets.late(at)
+      )
+        this.targets.select(p, at)
+      const identity = (origin = p) => this.targets.identity(origin)
+      const id = this.replies.track({
+        id: this.recovery.nextId(),
+        text: req.label ?? req.text,
+        inputText: text,
+        receipt: req.receipt,
+        todo: req.todo,
+        sent,
+        seq,
+        delivery,
+        inbox,
+        pane: p,
+        identity
+      })
+      if (req.todo)
+        this.todos.dispatched(req.todo, this.targets.label(p), () => this.targets.canShare(p), id)
+      this.saveProgress()
+      publishPaneInfo(p, { state: id + ' · 执行中' })
+      const { source, destination } = identity()
+      const ack = {
+        ...card(source, short(req.label ?? req.text, 240), destination),
+        updateOnly: true
+      }
+      this.receipts.attach(ack, req.receipt, this.targets.number(p))
+      this.feedback.set(req.receipt, 'working')
+      return ack
+    } catch (error) {
       this.feedback.set(req.receipt, 'failed')
+      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof NotEnqueuedError || reason.startsWith('[image]')) {
+        req.used = false
+        req.once = true
+        return card('未发送 · ' + this.targets.label(p), reason.replace(/^\[image\]\s*/, ''), [
+          button('仅重试到 ' + this.targets.number(p), () => this.retry(p, req)),
+          button('重选会话', () => this.picker.list(req)),
+          this.cancel(req)
+        ])
+      }
       throw error
-    })
-    this.feedback.set(req.receipt, 'working')
-    if (!req.todo && selection === this.selected) this.selected = p
-    const identity = () => this.identity(p)
-    this.replies.track({ ...req, sent, seq, delivery, inbox, pane: p, identity })
-    // Text goes straight to the CLI. Collapse consumed card controls only
-    // when the callback supplies an edit token, never post a separate receipt.
-    const { source, destination } = identity()
-    return { ...card(source, short(req.text, 240), destination), updateOnly: true }
+    } finally {
+      this.reserved.delete(p.id)
+      if (req.todo) this.dispatchingTodos.delete(req.todo.id)
+      if (switching) this.switching--
+    }
   }
 
   private started(id: string, launch: Launch) {
     const { provider, cwd, session, request } = launch
-    if (!request?.todo)
-      this.selected = {
-        id,
-        incarnation: 1,
-        cwd,
-        agentKind: provider,
-        boundSessionId: session?.sessionId ?? null
-      }
-    this.opening.set(id, { launch, at: Date.now() })
+    if (!request?.todo && !request?.once)
+      this.targets.select(
+        {
+          id,
+          incarnation: 1,
+          cwd,
+          agentKind: provider,
+          boundSessionId: session?.sessionId ?? null
+        },
+        this.eventTime
+      )
+    this.opening.set(id, { launch, at: Date.now(), epoch: this.targets.epoch })
     if (!request)
       return message('正在启动 ' + providerShortLabel(provider) + ' · ' + short(baseName(cwd), 60))
     return card(
       '正在启动 · ' + providerShortLabel(provider),
-      short(cwd, 180),
+      short(baseName(cwd), 60),
       launch.sendWhenReady ? '就绪后直接执行。' : '就绪后会发来确认卡片。',
       [this.cancel(request)]
     )
@@ -660,25 +804,26 @@ export class Bot {
         this.feedback.set(request?.receipt, 'failed')
         await this.post(
           card('启动失败或已退出', '请检查本机的目录、CLI 安装和登录状态。任务未发送。', [
-            button('重新选择', () => this.list(request))
+            button('重新选择', () => this.picker.list(request))
           ])
         )
         continue
       }
+      if (!this.online || !this.live()) return
       const state = this.state(pane)
       if (state !== '空闲') {
         if (elapsed >= 120000) this.opening.delete(id)
         if (!pending.warned && (state === '待本机确认' || elapsed > 15000)) {
           pending.warned = true
           this.feedback.set(request?.receipt, 'attention')
-          const { source, destination } = this.identity(pane)
+          const { source, destination } = this.targets.identity(pane)
           await this.post(
             card(
               '等待本机就绪',
               source + ' · ' + state,
               destination,
               '请检查登录、信任目录或输入提示。任务未发送。',
-              request ? [navigation('检查状态', () => this.list(request))] : []
+              request ? [navigation('检查状态', () => this.picker.list(request))] : []
             )
           )
         }
@@ -689,19 +834,26 @@ export class Bot {
         try {
           const direct =
             launch.sendWhenReady &&
+            elapsed < 120000 &&
+            pending.epoch === this.targets.epoch &&
             !pending.warned &&
             !this.needsPreview(request) &&
-            (request.todo || (this.selected && samePane(this.selected, pane)))
-          if (direct) await this.dispatch(pane, request)
-          else await this.post(this.preview(pane, request))
+            (request.todo || request.once || samePane(pane, this.current))
+          if (direct) await this.post(await this.dispatch(pane, request))
+          else {
+            request.once = true
+            const preview = this.preview(pane, request)
+            preview.rows.unshift('尚未执行。确认后仅发送本次任务。')
+            await this.reminders.add(preview, () => !request.used && this.targets.canShare(pane))
+          }
         } catch (err) {
           await this.post(
             message(err instanceof Error ? err.message : '无法确认任务，请重新选择。')
           )
         }
       } else {
-        const selected = this.selected && samePane(this.selected, pane)
-        const { source, destination } = this.identity(pane)
+        const selected = samePane(pane, this.current)
+        const { source, destination } = this.targets.identity(pane)
         await this.post(
           selected
             ? this.selectedMessage(pane, '会话已就绪 · 已选中')

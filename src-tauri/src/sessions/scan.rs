@@ -1,5 +1,5 @@
 use super::cache::{stamp_nanos, Cache};
-use super::{basename, candidate, mtime, text, UUID_RE};
+use super::{basename, candidate, has_image_path, mtime, session_excerpt, text, UUID_RE};
 use super::{live, live_codex, live_gemini};
 use crate::db;
 use crate::model::{Provider, Result, Session};
@@ -103,7 +103,14 @@ pub(crate) fn scan_checked(
         let cached = cache
             .entries
             .get(&path)
-            .filter(|e| e.0 == key.0 && e.1 == key.1);
+            .filter(|e| e.0 == key.0 && e.1 == key.1)
+            // Older caches can have a clipped prompt instead of the caption.
+            .filter(|e| {
+                e.2.as_ref().is_none_or(|s| {
+                    !s.title.as_deref().is_some_and(has_image_path)
+                        && !s.summary.as_deref().is_some_and(has_image_path)
+                })
+            });
         let meta = if let Some(e) = cached {
             let mut cached_sess = e.2.clone();
             if let (Some(ref mut s), Some(ref mut resolver)) =
@@ -158,7 +165,7 @@ pub(crate) fn scan_checked(
                     .map(|v| &v.0)
                     .or_else(|| titles.get(&session.session_id))
                 {
-                    session.title = Some(storage::truncate(title, 160));
+                    session.title = Some(session_excerpt(title, 160));
                     session.title_source = "custom".into();
                 }
             }
@@ -352,9 +359,9 @@ pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Sessio
     Ok(Some(Session {
         provider_id: provider,
         session_id: id.clone(),
-        title: title.map(|s| storage::truncate(&s, 160)),
+        title: title.map(|s| session_excerpt(&s, 160)),
         title_source: source.into(),
-        summary: summary.map(|s| storage::truncate(&s, 240)),
+        summary: summary.map(|s| session_excerpt(&s, 240)),
         project_dir: cwd,
         created_at: created,
         last_active_at: last.or_else(|| mtime(path)),
@@ -371,4 +378,91 @@ fn nonempty(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_image_paths_stay_in_the_transcript_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            claude: dir.path().join("claude"),
+            codex: dir.path().join("codex"),
+            gemini: dir.path().join("gemini"),
+            sqlite_home: None,
+        };
+        let mut resolver = crate::gemini::ProjectResolver::load(&roots);
+        let path = dir.path().join("session-test.jsonl");
+        let file = format!("/tmp/{}/sm-feishu-abc123.jpg", "a/".repeat(140));
+        let directive =
+            format!("请查看本机图片「{file}」。如果无法读取，请说明原因，不要猜测图片内容。");
+        let caption = "这张图哪里需要修改？";
+        for prompt in [
+            format!("{directive}\n{caption}"),
+            format!("{caption}\n{directive}"),
+        ] {
+            for provider in [Provider::Claude, Provider::Codex, Provider::Gemini] {
+                let row = match provider {
+                    Provider::Claude => json!({
+                        "type":"user","sessionId":"test","message":{"content":prompt}
+                    }),
+                    Provider::Codex => json!({
+                        "type":"response_item","payload":{
+                            "type":"message","role":"user","content":[{"type":"input_text","text":prompt}]
+                        }
+                    }),
+                    Provider::Gemini => json!({
+                        "sessionId":"test","messages":[{"id":"m","type":"user","content":[{"text":prompt}]}]
+                    }),
+                };
+                let mut raw = String::new();
+                if provider == Provider::Codex {
+                    raw.push_str("{\"type\":\"session_meta\",\"payload\":{\"id\":\"test\"}}\n");
+                }
+                raw.push_str(&row.to_string());
+                raw.push('\n');
+                fs::write(&path, &raw).unwrap();
+                let session = if provider == Provider::Gemini {
+                    crate::gemini::scan_file(&path, &mut resolver)
+                } else {
+                    scan_file(&path, provider)
+                }
+                .unwrap()
+                .unwrap();
+                assert_eq!(session.title.as_deref(), Some(caption));
+                assert_eq!(session.summary.as_deref(), Some(caption));
+                assert_eq!(
+                    candidate(provider, &prompt).as_deref(),
+                    Some(prompt.as_str())
+                );
+                let preview = crate::sessions::preview(&path, provider).unwrap();
+                assert_eq!(preview.messages[0].text, prompt);
+                assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_titles_and_assistant_path_echoes_are_safe_to_display() {
+        let clipped = "请查看本机图片「/tmp/private/subdir…";
+        assert!(has_image_path(clipped));
+        assert_eq!(session_excerpt(clipped, 160), "图片任务");
+        assert_eq!(
+            session_excerpt(r"请解释 请查看本机图片「C:\temp\partial…", 160),
+            "请解释"
+        );
+        assert_eq!(
+            session_excerpt("文件在 /tmp/sm-feishu-abcdefghijklmnopqrstuvwx.png旁", 240),
+            "图片任务"
+        );
+        assert!(!has_image_path("检查 /sm-feishu-test 仓库"));
+        assert_eq!(session_excerpt("一般文字\n换行", 240), "一般文字 换行");
+        assert_eq!(
+            session_excerpt("请查看本机图片「说明文档」", 160),
+            "请查看本机图片「说明文档」"
+        );
+    }
 }

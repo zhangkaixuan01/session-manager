@@ -71,6 +71,8 @@ export function reducePaneStatus(
   const becameIdleAfterWork = target.status === 'working' && nextStatus === 'idle'
 
   const seq = turnSeq ?? target.turnSeq ?? 0
+  if (seq < (target.turnSeq ?? 0)) return target
+  let outcome = seq === target.turnSeq ? target.turnOutcome : undefined
   let settledDone = target.settledDoneTurnSeq ?? 0
   let settledNeedsInput = target.settledNeedsInputTurnSeq ?? 0
   let nextAttention: PaneAttentionKind = target.attention ?? null
@@ -82,21 +84,25 @@ export function reducePaneStatus(
     if (!seq || target.turnSeq !== seq || target.status === 'exited') return target
     if (!promptPending && !target.promptPending) return target
     settledDone = Math.min(settledDone, seq - 1)
+    outcome = undefined
     settledNeedsInput = promptPending ? seq : seq - 1
     nextAttention = promptPending && isPaneBackground ? 'needs-input' : null
   } else if (signal === 'ack') {
     // 用户已在该终端输入：视为已处理当前提醒
     nextAttention = null
-  } else if (signal === 'shell') {
+  } else if (signal === 'shell' || signal === 'recovered' || signal === 'cancelled') {
     nextAttention = null
     settledDone = seq
+    outcome = signal === 'cancelled' ? 'cancelled' : 'unknown'
   } else if (signal === 'error') {
-    if (seq > 0 && settledDone < seq) {
+    if (seq > 0 && outcome !== 'failed' && outcome !== 'cancelled') {
       settledDone = seq
+      outcome = 'failed'
       nextAttention = isPaneBackground ? 'error' : null
     }
   } else if (nextStatus === 'exited') {
     nextAttention = null
+    outcome ??= 'unknown'
   } else if (target.promptPending && seq === target.turnSeq) {
     return target
   } else if (nextStatus === 'working') {
@@ -118,7 +124,12 @@ export function reducePaneStatus(
       (nextAttention === 'needs-input' || (seq > 0 && settledNeedsInput >= seq))
     if (!blockedWithoutResume && seq > 0 && settledDone < seq) {
       settledDone = seq
+      // A return to idle is enough to refresh the UI. It does not prove
+      // success until the CLI confirms completion or a reply is matched.
+      outcome = signal === 'done' ? 'done' : 'unknown'
       nextAttention = isPaneBackground ? 'done' : null
+    } else if (signal === 'done' && outcome === 'unknown' && !blockedWithoutResume) {
+      outcome = 'done'
     }
   }
 
@@ -137,6 +148,7 @@ export function reducePaneStatus(
     target.unreadDone === nextUnread &&
     (target.attention ?? null) === nextAttention &&
     target.agentKind === nextAgent &&
+    target.turnOutcome === outcome &&
     (target.turnSeq ?? 0) === seq &&
     (target.settledDoneTurnSeq ?? 0) === settledDone &&
     (target.settledNeedsInputTurnSeq ?? 0) === settledNeedsInput
@@ -162,6 +174,7 @@ export function reducePaneStatus(
     unreadDone: nextUnread,
     agentKind: nextAgent,
     turnSeq: seq,
+    turnOutcome: outcome,
     settledDoneTurnSeq: settledDone,
     settledNeedsInputTurnSeq: settledNeedsInput
   }

@@ -4,22 +4,51 @@ import type { TerminalPaneModel as Pane } from '@shared/types'
 import { detectNeedsInputPrompt } from '../terminal/agentStatus'
 import type { NoticeDelivery } from './noticeDelivery'
 import type { TerminalEvents } from '../terminal/pane/terminalActivity'
+import {
+  paneInfo,
+  projectShared,
+  promptsShared,
+  publishPaneInfo,
+  requiresBindingReview,
+  setPaneProjects,
+  type InterruptedInput
+} from './paneInfo'
 
 interface Target extends TerminalEvents {
   generation: string
-  interruptedAt?: number
+  remotePrompts: boolean
+  pending?: boolean
   lastEscape?: number
 }
 const targets = new Map<string, Target>()
-let sharedProjects: ReadonlySet<string> = new Set()
-export function shareProjects(projects: ReadonlySet<string>) {
-  sharedProjects = projects
+export function shareProjects(projects: ReadonlySet<string>, allowPrompts = true) {
+  setPaneProjects(projects, allowPrompts)
 }
 export function agentOnly(pane: Pane) {
-  return sharedProjects.has(pane.cwd) && ['codex', 'claude', 'gemini'].includes(pane.launchKind)
+  return projectShared(pane.cwd) && ['codex', 'claude', 'gemini'].includes(pane.launchKind)
 }
-export function registerTarget(events: TerminalEvents, generation: string) {
-  const target = { ...events, generation }
+export function capabilities(p: Pane) {
+  const target = targets.get(p.id)
+  const writable =
+    !!target &&
+    target.pane.incarnation === p.incarnation &&
+    !target.activity.disposed &&
+    !target.activity.atShellPrompt &&
+    target.activity.phase === 'running' &&
+    p.status !== 'exited' &&
+    p.launchKind === p.agentKind &&
+    agentOnly(p) &&
+    !requiresBindingReview(p)
+  const structured = !!target?.activity.agent && target.pane.incarnation === p.incarnation
+  const remotePrompts = writable && promptsShared() && target.remotePrompts
+  return { writable, structured, remotePrompts }
+}
+export function registerTarget(
+  events: TerminalEvents,
+  generation: string,
+  remotePrompts = !!events.activity.agent || events.pane.agentKind === 'claude'
+) {
+  const target = { ...events, generation, remotePrompts }
   targets.set(events.pane.id, target)
   return () => {
     if (targets.get(events.pane.id) === target) targets.delete(events.pane.id)
@@ -44,15 +73,24 @@ function screen(target: Target) {
   return lines.join('\n')
 }
 
+function localPrompt(tail: string) {
+  return (
+    detectNeedsInputPrompt(tail) ||
+    /(?:^|\n)\s*[›❯>]\s*\d+[.)]\s|trust (?:the |this )?(?:folder|directory|workspace|files)|esc to cancel|confirm you trust|是否信任/i.test(
+      tail
+    )
+  )
+}
+
 export function unavailable(p: Pane): string | null {
   if (p.agentKind === 'shell' || p.status === 'exited') return '已退出'
   if (needsAttention(p)) return '待本机确认'
   if (p.status === 'working') return '运行中'
   const target = targets.get(p.id)
-  if (!target || target.pane.incarnation !== p.incarnation || !agentOnly(p)) return '仅查看'
+  if (requiresBindingReview(p)) return '待本机核对关联'
+  if (!target || !capabilities(p).writable) return '仅查看'
   const { activity: a, term } = target
-  if (a.disposed || a.atShellPrompt || a.phase !== 'running' || p.launchKind !== p.agentKind)
-    return '未就绪'
+  if (target.pending) return '正在提交'
   if (a.agent) {
     const { phase, draft } = a.agent.snapshot()
     if (draft || Date.now() - a.lastUserInputAt < 1000) return '本机正在输入'
@@ -60,16 +98,10 @@ export function unavailable(p: Pane): string | null {
     return phase === 'working' ? '运行中' : '未就绪'
   }
   const tail = screen(target)
-  if (
-    detectNeedsInputPrompt(tail) ||
-    /(?:^|\n)\s*[›❯>]\s*\d+[.)]\s|trust (?:the |this )?(?:folder|directory|workspace|files)|esc to cancel|confirm you trust|是否信任/i.test(
-      tail
-    )
-  )
-    return '待本机确认'
-  if (target.interruptedAt !== undefined && a.turnSeq === target.interruptedAt)
-    return '请在本机检查输入'
-  if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind)) return '本机正在输入'
+  if (localPrompt(tail)) return '待本机确认'
+  if (paneInfo(p)?.interrupted?.seq === a.turnSeq) return '请在本机检查输入'
+  if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind))
+    return '本机正在输入'
   if ((p.turnSeq ?? 0) > 0 && (p.settledDoneTurnSeq ?? 0) < (p.turnSeq ?? 0)) return '等待本轮结束'
   if (!term.modes.bracketedPasteMode || !/(?:^|\n)\s*[│┃╭]?\s*[›❯>»](?:\s|$)/u.test(tail))
     return '等待输入提示'
@@ -78,8 +110,7 @@ export function unavailable(p: Pane): string | null {
 
 export async function escapePane(link: string, p: Pane, tracked: boolean, createdAt?: number) {
   const target = targets.get(p.id)
-  if (!target || !agentOnly(p) || target.pane.incarnation !== p.incarnation)
-    throw Error('仅查看的会话不能接收 Esc。')
+  if (!target || !capabilities(p).writable) throw Error('仅查看的会话不能接收 Esc。')
   const { activity: a, latestRef, generation } = target
   const now = Date.now()
   const current = latestRef.current.pane
@@ -120,12 +151,67 @@ export function validPrompt(text: string) {
   )
 }
 
+export class NotEnqueuedError extends Error {}
+
+function notEnqueued(err: unknown) {
+  // The legacy native rejection string is also definitive. Other transport
+  // errors must never be treated as evidence that the paste was rejected.
+  const reason = err instanceof Error ? err.message : String(err)
+  return reason.startsWith('[not-enqueued] ') || reason === '终端繁忙或已断开'
+}
+
+function blockInput(target: Target, seq: number, stage: InterruptedInput['stage']) {
+  if (targets.get(target.pane.id) === target && target.activity.turnSeq === seq) {
+    publishPaneInfo(target.pane, { interrupted: { seq, stage } })
+  }
+}
+
+// Desktop-only acknowledgement. Never sends keys, resubmits a prompt, clears
+// user text or re-enables a stale target after a change of pane or turn.
+export function recoverInput(p: Pane, interrupted: InterruptedInput) {
+  const target = targets.get(p.id)
+  if (
+    !target ||
+    !capabilities(p).writable ||
+    target.pending ||
+    target.activity.agent ||
+    paneInfo(p)?.interrupted !== interrupted ||
+    target.activity.turnSeq !== interrupted.seq
+  )
+    throw Error('窗格或轮次已变化，请核对当前状态。')
+  const { activity: a, term, latestRef } = target
+  const now = latestRef.current.pane
+  if (
+    now.status !== 'idle' ||
+    needsAttention(now) ||
+    a.atShellPrompt ||
+    now.boundSessionId !== p.boundSessionId ||
+    now.cwd !== p.cwd ||
+    !term.modes.bracketedPasteMode ||
+    a.draft.present(term, now.agentKind) ||
+    !a.draft.emptyEditor(term, now.agentKind) ||
+    localPrompt(screen(target)) ||
+    Date.now() - a.lastUserInputAt < 1000
+  )
+    throw Error('请先在终端核对任务、清空输入并等待一秒。不能确认空闲时请重新打开会话。')
+  if (
+    (interrupted.stage === 'submit-unknown' || interrupted.stage === 'enter-refused') &&
+    (now.settledDoneTurnSeq ?? 0) < interrupted.seq
+  ) {
+    a.fallbackTurnArmed = false
+    latestRef.current.onStatusChange(p.id, 'idle', null, false, 'recovered', interrupted.seq)
+  }
+  a.draft.reset()
+  publishPaneInfo(p, { interrupted: undefined })
+}
+
 export async function submit(
   link: string,
   p: Pane,
   text: string,
   live: () => boolean,
-  notices: NoticeDelivery
+  notices: NoticeDelivery,
+  imageId?: string
 ) {
   const target = targets.get(p.id)
   if (!target || unavailable(p) || !validPrompt(text) || !live())
@@ -156,7 +242,7 @@ export async function submit(
     try {
       const turn = await invoke<string>('feishu_input', {
         ...args,
-        text: { message: text },
+        text: imageId ? { message: text, imageId } : { message: text },
         onPrompt: inbox.channel
       })
       inbox.start(turn)
@@ -167,15 +253,26 @@ export async function submit(
       throw error
     }
   }
-  target.interruptedAt = a.turnSeq
-  await invoke('feishu_input', { ...args, text, onPrompt: new Channel() })
+  const before = a.turnSeq
+  target.pending = true
+  try {
+    await invoke('feishu_input', { ...args, text, onPrompt: new Channel() })
+  } catch (err) {
+    target.pending = false
+    if (notEnqueued(err)) throw new NotEnqueuedError('终端未接收任务，文字尚未写入，可以重试。')
+    blockInput(target, before, 'paste-unknown')
+    throw Error('操作未能确认。文字可能已填入，未按回车。请在电脑上核对输入。')
+  }
   // Keep the paste and Enter separate for TUIs with paste detection. Recheck
   // the incarnation and abort if local typing, exit or a permission prompt intervened.
   await new Promise((r) => setTimeout(r, 260))
+  target.pending = false
   const current = latestRef.current.pane
   if (
     !live() ||
     targets.get(p.id) !== target ||
+    !capabilities(current).writable ||
+    a.turnSeq !== before ||
     inputAt !== a.lastUserInputAt ||
     a.phase !== 'running' ||
     a.disposed ||
@@ -188,6 +285,7 @@ export async function submit(
     current.boundSessionId !== p.boundSessionId ||
     !target.term.modes.bracketedPasteMode
   ) {
+    blockInput(target, before, 'pasted')
     throw Error('终端有变化，文字可能已填入，未按回车。请在电脑上检查。')
   }
   a.advanceTurn(Date.now(), true)
@@ -195,7 +293,7 @@ export async function submit(
   // The PTY can emit completion before the Enter IPC promise resolves.
   const delivery = notices.start(p, seq)
   try {
-    target.interruptedAt = seq
+    target.pending = true
     a.lastActivityAt = Date.now()
     latestRef.current.onStatusChange(p.id, 'idle', null, false, 'ack', seq)
     const inbox = new PromptInbox(
@@ -241,10 +339,16 @@ export async function submit(
       onPrompt: inbox.channel
     })
     inbox.start(turn)
-    target.interruptedAt = undefined
     return { seq, delivery, inbox }
   } catch (error) {
     delivery.close()
-    throw error
+    blockInput(target, seq, notEnqueued(error) ? 'enter-refused' : 'submit-unknown')
+    throw Error(
+      notEnqueued(error)
+        ? '文字已填入，回车未入队。请在电脑上核对。'
+        : '无法确认任务是否已提交。请先在电脑上核对执行记录，避免重复执行。'
+    )
+  } finally {
+    target.pending = false
   }
 }

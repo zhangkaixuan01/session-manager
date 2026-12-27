@@ -41,7 +41,7 @@ export interface SessionDrawerProps {
   docDirtyCount: number
   onToggleDocDrawer: () => void
   onOpenQuickPalette: () => void
-  onCreateTerminal: (kind: PtyLaunchKind) => void
+  onCreateTerminal: (kind: PtyLaunchKind, linkedDir?: string) => void
   onPickDirAndLaunch: () => void
   onSwitchDefaultDir: () => void
   onSelectRecentDir: (dir: string) => void

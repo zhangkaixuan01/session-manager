@@ -21,6 +21,12 @@ function columns(items: unknown[]) {
   return { tag: 'column_set', flex_mode: 'none', horizontal_spacing: 'medium', columns: items }
 }
 
+function deadline(until: number) {
+  const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000))
+  const time = new Date(until).toLocaleTimeString('zh-CN', { hour12: false })
+  return `有效至 ${time} · 此消息发出时剩余 ${seconds} 秒`
+}
+
 export type Outbound = {
   card: ReturnType<typeof layout>['card']
   fallback: string
@@ -30,7 +36,7 @@ export type Outbound = {
 export function layout(
   input: Card,
   code: string,
-  bind: (b: Control, item?: string) => string,
+  bind: (b: Control) => string,
   field?: string
 ) {
   const rows = input.rows.filter((row) =>
@@ -54,10 +60,17 @@ export function layout(
   const highlighted = rows.some(
     (row) => typeof row === 'object' && !Array.isArray(row) && row.highlighted
   )
-  const primary = buttons.find((b) => b.primary) ?? (highlighted ? undefined : buttons[0])
+  const primary = input.sensitive
+    ? undefined
+    : buttons.find((b) => b.primary) ?? (highlighted || input.neutral ? undefined : buttons[0])
   const title = Array.from(input.title).slice(0, 100).join('')
   const elements: unknown[] = []
   const fallback = [title]
+  if (input.expiresAt) {
+    const time = deadline(input.expiresAt)
+    elements.push(line(time, true))
+    fallback.push(time)
+  }
   let index = 0
   const compose =
     input.compose && field
@@ -73,14 +86,14 @@ export function layout(
       : null
   if (compose && !input.compose?.after) elements.push(compose)
   function control(b: Control, fill: boolean, item?: string) {
-    fallback.push(`${++index}. ${b.label}`)
+    fallback.push(`${++index}. ${b.label}${item ? ' · ' + item : ''}`)
     return {
       tag: 'button',
       text: plain(b.label),
       type: b === primary ? 'primary_filled' : 'default',
       size: 'small',
       ...(fill ? { width: 'fill' } : {}),
-      behaviors: [{ type: 'callback', value: { sm: bind(b, item) } }]
+      behaviors: [{ type: 'callback', value: { sm: bind(b) } }]
     }
   }
   for (const row of rows) {
@@ -99,16 +112,21 @@ export function layout(
         elements.push(columns(part.map((b) => column([control(b, true)]))))
       }
     } else {
-      fallback.push(row.title, row.detail)
       const items = [column([line(row.title), ...(row.detail ? [line(row.detail, true)] : [])])]
       if (row.control) items.push(column([control(row.control, false, row.title)], false))
+      else fallback.push(row.title)
+      fallback.push(row.detail)
       elements.push(columns(items))
       if (row.highlighted) elements.push({ tag: 'hr' })
     }
   }
   if (compose && input.compose?.after) elements.push(compose)
   if (buttons.length) {
-    const hint = `按钮无响应？发「操作 ${code} 1」执行第一个按钮，末位换成对应序号。`
+    const hint = input.sensitive
+      ? `核对完整操作后，回复「操作 ${code} 序号」，将序号换成你的选择。如有疑问请在电脑处理。`
+      : input.neutral
+        ? `按钮无响应？发「操作 ${code} 序号」，将序号换成你的选择。`
+        : `按钮无响应？发「操作 ${code} 1」执行第一个按钮，末位换成对应序号。`
     fallback.push(hint)
   }
   return {

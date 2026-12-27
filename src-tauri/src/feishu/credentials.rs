@@ -106,6 +106,7 @@ mod tests {
                 projects: vec!["/项目/Test".into()],
                 share_todos: false,
                 preview: true,
+                allow_prompts: None,
             },
         }
     }
@@ -124,6 +125,36 @@ mod tests {
         delete(store).unwrap();
         assert!(matches!(store.get_secret(), Err(Error::NoEntry)));
         delete(store).unwrap();
+    }
+
+    #[test]
+    fn prompt_grant_is_independent_and_legacy_profiles_keep_their_scope() {
+        let store = Entry::new_with_credential(Box::<MockCredential>::default());
+        for preview in [false, true] {
+            for grant in [None, Some(false), Some(true)] {
+                let mut profile = example();
+                profile.settings.preview = preview;
+                profile.settings.allow_prompts = grant;
+                profile.write(&store).unwrap();
+                let settings = Profile::read(&store).unwrap().settings;
+                assert_eq!(settings.preview, preview);
+                assert_eq!(settings.prompts_enabled(), grant.unwrap_or(preview));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_grants_stay_empty_on_restore() {
+        let store = Entry::new_with_credential(Box::<MockCredential>::default());
+        let mut profile = example();
+        profile.settings.projects.clear();
+        profile.settings.preview = false;
+        profile.write(&store).unwrap();
+        let loaded = Profile::read(&store).unwrap();
+        assert_eq!(loaded.owner, profile.owner);
+        assert!(loaded.settings.projects.is_empty());
+        assert!(!loaded.settings.share_todos);
+        assert!(!loaded.settings.prompts_enabled());
     }
 
     #[test]

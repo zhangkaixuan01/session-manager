@@ -102,7 +102,7 @@ export const TerminalStage = memo(function TerminalStage({
   attentionErrorCount: number
   onPickDirectory: () => void
   onSelectRecentDir: (dir: string) => void
-  onLaunchFromEmpty: (kind: PtyLaunchKind, worktreeName?: string) => void
+  onLaunchFromEmpty: (kind: PtyLaunchKind, worktreeName?: string, linkedDir?: string) => void
   onFocusPane: (paneId: string) => void
   onFocusDirection: (dir: 'left' | 'right' | 'up' | 'down') => void
   onJumpAttention: () => void

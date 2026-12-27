@@ -24,6 +24,7 @@ fn remote(preview: bool) -> (Turn, Receiver<Value>) {
     (
         Turn {
             preview,
+            allow_prompts: preview,
             link: "bot".into(),
             key: "turn".into(),
             events,
@@ -33,13 +34,17 @@ fn remote(preview: bool) -> (Turn, Receiver<Value>) {
 }
 impl Test {
     fn open(provider: Provider) -> Self {
+        Self::open_with_caps(provider, json!({}))
+    }
+    fn open_with_caps(provider: Provider, caps: Value) -> Self {
         let (tx, cli) = mpsc::sync_channel(32);
         let (ui, rx) = events();
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let sid = Uuid::new_v4().to_string();
         let mut s = Session::new(provider, cwd.clone(), None, false, tx, ui).unwrap();
         assert_eq!(cli.try_recv().unwrap()["method"], "initialize");
-        s.read(json!({"id":1,"result":{}})).unwrap();
+        s.read(json!({"id":1,"result":{"agentCapabilities":caps}}))
+            .unwrap();
         if provider == Provider::Codex {
             assert_eq!(cli.try_recv().unwrap()["method"], "initialized");
             assert_eq!(cli.try_recv().unwrap()["method"], "thread/start");
@@ -58,9 +63,13 @@ impl Test {
         }
     }
     fn start(&mut self, preview: bool) -> Receiver<Value> {
-        let (t, rx) = remote(preview);
-        self.session.submit("hello", Some(t)).unwrap();
-        assert!(self.session.submit("second", None).is_err());
+        self.start_with_grants(preview, preview)
+    }
+    fn start_with_grants(&mut self, preview: bool, allow_prompts: bool) -> Receiver<Value> {
+        let (mut t, rx) = remote(preview);
+        t.allow_prompts = allow_prompts;
+        self.session.submit("hello", None, Some(t)).unwrap();
+        assert!(self.session.submit("second", None, None).is_err());
         assert_eq!(self.ui.try_recv().unwrap()["event"]["kind"], "start");
         let v = self.cli.try_recv().unwrap();
         if v["method"] == "turn/start" {
@@ -142,6 +151,32 @@ fn codex_questions_use_real_ids_and_respect_secret_fields() {
         t.cli.try_recv().unwrap()["result"],
         json!({"answers":{"a":{"answers":["green"]}}})
     );
+}
+#[test]
+fn prompt_and_reply_grants_do_not_imply_each_other() {
+    for prompts in [true, false] {
+        let mut t = Test::open(Provider::Codex);
+        let rx = t.start_with_grants(!prompts, prompts);
+        t.cmd();
+        let prompt = t.ui.try_recv().unwrap();
+        assert_eq!(prompt["event"]["kind"], "prompt");
+        assert_eq!(rx.try_recv().is_ok(), prompts);
+        let action = Control::Answer {
+            turn: "turn".into(),
+            id: prompt["event"]["id"].as_str().unwrap().into(),
+            decision: claude_hook::Decision::Allow {},
+        };
+        assert_eq!(t.session.control(Some("bot"), action).is_ok(), prompts);
+        if prompts {
+            assert!(rx.try_recv().unwrap()["id"].is_string());
+        }
+        t.session.read(json!({"method":"item/completed","params":{"threadId":t.sid,"turnId":"T","item":{"type":"agentMessage","text":"response"}}})).unwrap();
+        t.finish();
+        assert_eq!(
+            rx.try_recv().unwrap()["result"]["body"],
+            if prompts { "" } else { "response" }
+        );
+    }
 }
 #[test]
 fn disabled_preview_sends_status_and_keeps_confirmation_local() {
@@ -269,6 +304,7 @@ fn installed_cli_round_trip() {
                 &generation.to_string(),
                 &[cwd],
                 "Do not use any tools or read or write files. Reply with only SM_OK",
+                None,
                 turn,
             )
             .unwrap();
@@ -383,7 +419,7 @@ fn codex_async_question_survives_empty_final_and_continues_the_original_thread()
     assert_eq!(q["options"][1]["label"], "green");
     assert_eq!(q["custom"], true);
     assert!(rx.try_recv().is_err());
-    assert!(t.session.submit("wrong turn", None).is_err());
+    assert!(t.session.submit("wrong turn", None, None).is_err());
     let answer = || Control::Answer {
         turn: "turn".into(),
         id: event["id"].as_str().unwrap().to_owned(),
@@ -458,4 +494,49 @@ fn codex_async_text_is_not_erased_by_a_later_empty_message() {
     }
     t.finish();
     assert_eq!(rx.try_recv().unwrap()["result"]["body"], "Hello");
+}
+
+#[test]
+fn image_blocks_are_native_and_never_echo_bytes_to_the_ui() {
+    let image = || InlineImage {
+        mime: "image/png",
+        data: "TEST_DATA".to_owned(),
+    };
+    for provider in [Provider::Codex, Provider::Gemini] {
+        let mut t = Test::open_with_caps(provider, json!({"promptCapabilities":{"image":true}}));
+        let (turn, _events) = remote(true);
+        t.session
+            .submit("请看图", Some(image()), Some(turn))
+            .unwrap();
+        let request = t.cli.try_recv().unwrap();
+        let parts = if provider == Provider::Codex {
+            assert_eq!(request["method"], "turn/start");
+            assert_eq!(
+                request["params"]["input"][1],
+                json!({"type":"image","url":"data:image/png;base64,TEST_DATA"})
+            );
+            &request["params"]["input"]
+        } else {
+            assert_eq!(request["method"], "session/prompt");
+            assert_eq!(
+                request["params"]["prompt"][1],
+                json!({"type":"image","mimeType":"image/png","data":"TEST_DATA"})
+            );
+            &request["params"]["prompt"]
+        };
+        assert_eq!(parts[0], json!({"type":"text","text":"请看图"}));
+        let ui = t.ui.try_recv().unwrap();
+        assert_eq!(ui["event"]["kind"], "start");
+        assert!(!ui.to_string().contains("TEST_DATA"));
+    }
+    let mut t = Test::open(Provider::Gemini);
+    let (turn, _events) = remote(true);
+    assert!(t
+        .session
+        .submit("请看图", Some(image()), Some(turn))
+        .unwrap_err()
+        .starts_with("[image]"));
+    assert!(t.cli.try_recv().is_err());
+    assert!(t.ui.try_recv().is_err());
+    t.start(true);
 }

@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { ArrowUpRight, FolderOpen, GitBranch, SquareTerminal } from 'lucide-react'
+import { ArrowUpRight, FolderOpen, GitBranch, MessagesSquare, SquareTerminal } from 'lucide-react'
 import type { ProviderAvailability, PtyLaunchKind } from '@shared/types'
 import { ProviderLogo } from '../components/ProviderLogo'
 import { baseName, isImeComposing } from '../utils'
+import { LinkLaunch } from '../feishu/LinkLaunch'
+import { useProjectShared } from '../feishu/paneInfo'
 
 export function LaunchpadView({
   selectedDir,
@@ -19,10 +21,12 @@ export function LaunchpadView({
   isMac: boolean
   onPickDirectory: () => void
   onSelectRecentDir: (dir: string) => void
-  onLaunch: (kind: PtyLaunchKind, worktreeName?: string) => void
+  onLaunch: (kind: PtyLaunchKind, worktreeName?: string, linkedDir?: string) => void
 }) {
   const [useWorktree, setUseWorktree] = useState(false)
   const [worktreeName, setWorktreeName] = useState('')
+  const [showLink, setShowLink] = useState(false)
+  const shared = useProjectShared(selectedDir)
   const mod = isMac ? '⌘' : 'Ctrl+'
   const { installed } = availability
   const anyCliInstalled = installed.claude || installed.codex || installed.gemini
@@ -228,6 +232,32 @@ export function LaunchpadView({
             </button>
           )}
 
+          {shared && (installed.codex || installed.gemini) && (
+            <button
+              type="button"
+              onClick={() => setShowLink(true)}
+              className="group flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[var(--sm-hover)]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
+                <MessagesSquare size={16} className="text-blue-500" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium text-[var(--sm-fg)]">飞书联动会话</span>
+                <span className="block truncate text-[11.5px] text-[var(--sm-muted)]">
+                  查看可用的审批类型，选择原生终端或联动模式
+                </span>
+              </span>
+              <ArrowUpRight size={14} className="text-[var(--sm-faint)] group-hover:text-[var(--sm-fg)]" />
+            </button>
+          )}
+          {showLink && (
+            <LinkLaunch
+              cwd={selectedDir}
+              availability={availability}
+              onClose={() => setShowLink(false)}
+              onLaunch={(kind, linkedDir) => onLaunch(kind, undefined, linkedDir)}
+            />
+          )}
           {!anyCliInstalled && !availability.detecting && (
             <div className="px-4 py-2.5 text-[11.5px] text-[var(--sm-muted)]">
               尚未检测到本机安装的 Claude Code / Codex / Gemini

@@ -1,6 +1,6 @@
 [package]
 name = "session-manager"
-version = "1.1.1"
+version = "1.2.1"
 description = "Local-first Claude Code, Codex, and Gemini CLI session workspace"
 authors = ["LAS"]
 license = "MIT"
@@ -60,6 +60,7 @@ base64 = "0.22"
 portable-pty = "0.9"
 rfd = "0.15"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 sha2 = "0.10"
 same-file = "1"
 tempfile = "3"

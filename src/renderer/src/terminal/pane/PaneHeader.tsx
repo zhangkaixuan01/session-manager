@@ -15,6 +15,7 @@ import {
   X
 } from 'lucide-react'
 import { ProviderLogo } from '../../components/ProviderLogo'
+import { PaneLink } from '../../feishu/PaneLink'
 
 function PaneIconBtn({
   title,
@@ -147,6 +148,7 @@ export function PaneHeader({
           </span>
         )}
 
+        {!renaming && <PaneLink options={options} width={paneWidth} />}
         {!pane.structured && pane.agentKind !== 'shell' && !pane.boundSessionId && paneWidth >= 275 && (
           <button
             onPointerDown={(e) => e.stopPropagation()}

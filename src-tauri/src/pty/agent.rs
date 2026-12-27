@@ -15,6 +15,13 @@ use std::{
 };
 
 const MISSING: &str = "未检测到 CLI，请检查安装位置和版本。";
+
+// Constructed by the backend from validated bytes, never deserialized from IPC.
+pub(crate) struct InlineImage {
+    pub mime: &'static str,
+    pub data: String,
+}
+
 pub(super) struct Agent {
     provider: Provider,
     state: Arc<Mutex<Session>>,
@@ -226,6 +233,7 @@ impl PtyManager {
         });
         Ok(PtySpawnResult {
             remote_generation: Some(generation.to_string()),
+            remote_prompts: true,
             pane_id: id,
             shell_label: "AI".into(),
             effective_cwd: cwd,
@@ -240,13 +248,14 @@ impl PtyManager {
         generation: &str,
         projects: &[String],
         text: &str,
+        image: Option<InlineImage>,
         turn: Turn,
     ) -> Result<()> {
         if !valid_remote_text(text) {
             return Err("只支持普通任务文本".into());
         }
         self.with_remote(pane_id, generation, projects, |entry| match &entry.io {
-            Endpoint::Agent(a) => a.session()?.submit(text, Some(turn)),
+            Endpoint::Agent(a) => a.session()?.submit(text, image, Some(turn)),
             Endpoint::Terminal(_) => Err("此窗格不是协议会话".into()),
         })
     }
@@ -260,7 +269,9 @@ impl PtyManager {
             return Err("窗格已变化".into());
         };
         match action {
-            Local::Send { text } if valid_remote_text(&text) => a.session()?.submit(&text, None),
+            Local::Send { text } if valid_remote_text(&text) => {
+                a.session()?.submit(&text, None, None)
+            }
             Local::Control { action } => a.control(None, action),
             _ => Err("请填写 8 KB 以内的普通消息".into()),
         }

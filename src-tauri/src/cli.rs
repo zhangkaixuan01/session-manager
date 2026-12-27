@@ -106,3 +106,72 @@ pub(crate) fn find(cmd: &str) -> Option<PathBuf> {
         .flat_map(|dir| EXTS.iter().map(move |ext| dir.join(format!("{cmd}{ext}"))))
         .find(|path| executable(path))
 }
+
+// Inspect local install metadata only. Never run arbitrary --version commands
+// during app startup, and never treat the reported version as authorization.
+pub(crate) fn installed_version(cmd: &str, path: &Path) -> Option<String> {
+    fn version(raw: &str) -> Option<String> {
+        let parts = raw.split('.').collect::<Vec<_>>();
+        (parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|b| b.is_ascii_digit())))
+        .then(|| raw.to_owned())
+    }
+    let package = match cmd {
+        "claude" => "@anthropic-ai/claude-code",
+        "codex" => "@openai/codex",
+        "gemini" => "@google/gemini-cli",
+        _ => return None,
+    };
+    let exe = path.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    if cmd == "claude" && dir.ends_with("claude/versions") {
+        return version(exe.file_name()?.to_str()?);
+    }
+    let manifest = if dir.ends_with(package) {
+        dir.join("package.json")
+    } else if let Some(root) = dir.parent().filter(|p| p.ends_with(package)) {
+        root.join("package.json")
+    } else if cfg!(windows) && matches!(exe.extension()?.to_str()?, "cmd" | "bat" | "ps1") {
+        dir.join("node_modules").join(package).join("package.json")
+    } else {
+        return None;
+    };
+    let meta = manifest.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 128 * 1024 {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    if data["name"].as_str() != Some(package) {
+        return None;
+    }
+    version(data["version"].as_str()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn metadata_matches_the_installed_provider() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("node_modules/@openai/codex");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let exe = root.join("bin/codex.js");
+        fs::write(&exe, "test").unwrap();
+        let manifest = root.join("package.json");
+        fs::write(&manifest, r#"{"name":"@openai/codex","version":"0.180.0"}"#).unwrap();
+        assert_eq!(installed_version("codex", &exe).as_deref(), Some("0.180.0"));
+        assert_eq!(installed_version("gemini", &exe), None);
+        fs::write(&manifest, r#"{"name":"other","version":"1.0.0"}"#).unwrap();
+        assert_eq!(installed_version("codex", &exe), None);
+        fs::write(
+            &manifest,
+            r#"{"name":"@openai/codex","version":"untrusted text"}"#,
+        )
+        .unwrap();
+        assert_eq!(installed_version("codex", &exe), None);
+    }
+}

@@ -3,6 +3,7 @@
 use super::super::claude_hook::{Control, Decision, Turn};
 use super::super::PtyEvent;
 use super::prompt::{self, Pending};
+use super::InlineImage;
 use crate::model::{Provider, Result};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::mpsc::SyncSender, time::Duration};
@@ -15,6 +16,29 @@ const SETUP: &str = "无法建立会话，请在本机检查 CLI 版本、登录
 const INTERRUPTED: &str = "本轮已中断。";
 const FAILED: &str = "本轮未完成，请在本机检查登录、额度、网络和项目权限。";
 const UNSUPPORTED: &str = "有请求不支持安全确认，已拒绝。请在本机原生 CLI 中处理。";
+
+// A remote excerpt can be paged in the paired chat. Keep the ending of long
+// responses (often the conclusion), never accumulate an unbounded transcript.
+const REPLY_BYTES: usize = 64 * 1024;
+const DISPLAY_BYTES: usize = 256 * 1024;
+fn bounded_reply(body: &str, limit: usize) -> String {
+    if body.len() <= limit {
+        return body.to_owned();
+    }
+    let mut left = limit / 2 - 32;
+    let mut right = body.len() - left;
+    while !body.is_char_boundary(left) {
+        left -= 1;
+    }
+    while !body.is_char_boundary(right) {
+        right += 1;
+    }
+    format!(
+        "{}\n[中间部分超出长度上限]\n{}",
+        &body[..left],
+        &body[right..]
+    )
+}
 
 struct Active {
     key: String,
@@ -36,6 +60,7 @@ pub(super) struct Session {
     pub id: Option<String>,
     active: Option<Active>,
     gemini_command_title: bool,
+    gemini_images: bool,
     next: u64,
     tx: SyncSender<Value>,
     ui: Channel<PtyEvent>,
@@ -57,6 +82,7 @@ impl Session {
             id: None,
             active: None,
             gemini_command_title: false,
+            gemini_images: false,
             next: 3,
             tx,
             ui,
@@ -131,19 +157,38 @@ impl Session {
         self.emit(json!({"kind":"ready","sessionId":id}));
         Ok(())
     }
-    pub fn submit(&mut self, text: &str, remote: Option<Turn>) -> Result<()> {
+    pub fn submit(
+        &mut self,
+        text: &str,
+        image: Option<InlineImage>,
+        remote: Option<Turn>,
+    ) -> Result<()> {
         let id = self.id.as_ref().ok_or(BUSY)?;
         if self.active.is_some() {
             return Err(BUSY.into());
         }
+        let mut parts = vec![json!({"type":"text","text":text})];
+        if let Some(image) = image {
+            let mut part = json!({"type":"image"});
+            if self.codex() {
+                part["url"] = Value::String(format!("data:{};base64,{}", image.mime, image.data));
+            } else if self.gemini_images {
+                part["mimeType"] = json!(image.mime);
+                part["data"] = Value::String(image.data);
+            } else {
+                return Err("[image]当前 Gemini CLI 不支持图片，请升级后重试。".into());
+            }
+            parts.push(part);
+        }
         let request = self.next;
         self.next += 1;
-        let parts = json!([{"type":"text","text":text}]);
-        let command = if self.codex() {
-            json!({"id":request,"method":"turn/start","params":{"threadId":id,"input":parts}})
+        let (method, params, field) = if self.codex() {
+            ("turn/start", json!({"threadId":id}), "input")
         } else {
-            json!({"id":request,"method":"session/prompt","params":{"sessionId":id,"prompt":parts}})
+            ("session/prompt", json!({"sessionId":id}), "prompt")
         };
+        let mut command = json!({"id":request,"method":method,"params":params});
+        command["params"][field] = Value::Array(parts);
         self.send(command)?;
         let key = remote
             .as_ref()
@@ -163,32 +208,39 @@ impl Session {
         });
         Ok(())
     }
-    fn finish(&mut self, error: Option<&str>) {
+    fn finish(&mut self, err: Option<&str>) {
         let Some(mut a) = self.active.take() else {
             return;
         };
-        let err = if a.stopped { Some(INTERRUPTED) } else { error };
+        // An interrupt request may race with normal completion or failure.
+        // Only the protocol's actual outcome can confirm a cancellation.
         let mut body = err.unwrap_or(&a.response).trim().to_string();
         if a.rejected {
             body = format!("{UNSUPPORTED}\n{body}")
         }
         let failed = err.is_some() || a.rejected;
+        let cancelled = err == Some(INTERRUPTED);
         for id in a.pending.keys() {
-            if let Some(t) = a.remote.as_ref().filter(|t| t.preview) {
+            if let Some(t) = a.remote.as_ref().filter(|t| t.allow_prompts) {
                 let _ = t.events.send(json!({"id":id}));
             }
         }
         if let Some(t) = a.remote.take() {
             let text = if t.preview {
-                body.chars().take(1801).collect::<String>()
+                bounded_reply(&body, REPLY_BYTES)
             } else {
                 String::new()
             };
-            let _ = t
-                .events
-                .send(json!({"result":{"failed":failed,"body":text}}));
+            let mut result = json!({"failed":failed,"body":text});
+            if cancelled {
+                result["cancelled"] = json!(true);
+            }
+            if t.preview && body.len() > REPLY_BYTES {
+                result["truncated"] = json!(true);
+            }
+            let _ = t.events.send(json!({"result":result}));
         }
-        self.emit(json!({"kind":"end","failed":failed,"body":body}));
+        self.emit(json!({"kind":"end","failed":failed,"cancelled":cancelled,"body":body}));
     }
     pub fn control(&mut self, link: Option<&str>, action: Control) -> Result<()> {
         let a = self.active.as_ref().ok_or(STALE)?;
@@ -202,7 +254,7 @@ impl Session {
                 Ok(())
             }
             Control::Answer { turn, id, decision } if turn == a.key && !a.stopped => {
-                if link.is_some() && !a.remote.as_ref().is_some_and(|t| t.preview) {
+                if link.is_some() && !a.remote.as_ref().is_some_and(|t| t.allow_prompts) {
                     return Err(STALE.into());
                 }
                 let p = a
@@ -283,7 +335,7 @@ impl Session {
             if a.pending.remove(id).is_none() {
                 return;
             }
-            if let Some(t) = a.remote.as_ref().filter(|t| t.preview) {
+            if let Some(t) = a.remote.as_ref().filter(|t| t.allow_prompts) {
                 let _ = t.events.send(json!({"id":id}));
             }
             self.emit(json!({"kind":"resolve","id":id}));
@@ -293,7 +345,7 @@ impl Session {
         let id = Uuid::new_v4().to_string();
         self.emit(json!({"kind":"prompt","id":id,"prompt":req.card}));
         let a = self.active.as_mut().ok_or(STALE)?;
-        if let Some(t) = a.remote.as_ref().filter(|t| t.preview) {
+        if let Some(t) = a.remote.as_ref().filter(|t| t.allow_prompts) {
             let _ = t.events.send(json!({"id":id,"prompt":req.card}));
         }
         a.pending.insert(id, req);
@@ -364,6 +416,8 @@ impl Session {
                         let info = &v["result"]["agentInfo"];
                         self.gemini_command_title =
                             info["name"] == "gemini-cli" && info["version"] == "0.74.1";
+                        self.gemini_images =
+                            v["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
                         self.open()
                     }
                     2 => self.ready(&v["result"]),
@@ -402,8 +456,10 @@ impl Session {
                 let u = &p["update"];
                 if u["sessionUpdate"] == "agent_message_chunk" && u["content"]["type"] == "text" {
                     let text = u["content"]["text"].as_str().unwrap_or_default();
-                    if a.response.len() + text.len() <= 262144 {
-                        a.response.push_str(text)
+                    a.response.push_str(text);
+                    if a.response.len() > DISPLAY_BYTES {
+                        // Leave space for later chunks without reallocating for every token.
+                        a.response = bounded_reply(&a.response, DISPLAY_BYTES * 3 / 4);
                     }
                 } else if u["sessionUpdate"] == "tool_call" {
                     a.response.clear()
@@ -439,7 +495,7 @@ impl Session {
                     }
                 } else if let Some(text) = item["text"].as_str().filter(|s| !s.trim().is_empty()) {
                     // Some builds emit an empty final message after an async one.
-                    a.response = text.chars().take(65536).collect();
+                    a.response = bounded_reply(text, DISPLAY_BYTES);
                 }
             }
         } else if m == "turn/completed" && p["turn"]["id"].as_str() == a.turn_id.as_deref() {
@@ -465,5 +521,23 @@ impl Session {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn both_limits_preserve_utf8_and_the_conclusion() {
+        let body = format!("开头{}结论", "🍎".repeat(DISPLAY_BYTES / 4));
+        let display = bounded_reply(&body, DISPLAY_BYTES);
+        let remote = bounded_reply(&display, REPLY_BYTES);
+        assert!(display.len() <= DISPLAY_BYTES);
+        assert!(remote.len() <= REPLY_BYTES);
+        assert!(remote.starts_with("开头"));
+        assert!(remote.contains("中间部分超出"));
+        assert!(remote.ends_with("结论"));
+        assert_eq!(bounded_reply("正常", REPLY_BYTES), "正常");
     }
 }

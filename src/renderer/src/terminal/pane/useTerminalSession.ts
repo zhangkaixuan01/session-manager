@@ -278,7 +278,7 @@ export function useTerminalSession({
           activity.phase = 'running'
           if (res.remoteGeneration) {
             activity.agent?.attach(res.remoteGeneration)
-            unregisterRemote = registerTarget(events, res.remoteGeneration)
+            unregisterRemote = registerTarget(events, res.remoteGeneration, res.remotePrompts)
           }
           latestRef.current.onSpawnMeta(pane.id, {
             cwd: res.effectiveCwd,

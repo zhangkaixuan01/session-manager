@@ -3,6 +3,7 @@ import type { SessionMeta, TerminalPaneModel } from '@shared/types'
 import type { TerminalWorkspace } from './useTerminalWorkspace'
 import { filterSessions, providerShortLabel, providerToLaunchKind, sessionKey } from '../utils'
 import { ProviderLogo } from '../components/ProviderLogo'
+import { paneInfo, publishPaneInfo, useProjectShared } from '../feishu/paneInfo'
 
 export function BindingDialog({
   pane,
@@ -16,6 +17,7 @@ export function BindingDialog({
   onClose: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const shared = useProjectShared(pane.cwd)
   const [query, setQuery] = useState('')
   const [choice, choose] = useState<string>('')
   useLayoutEffect(() => {
@@ -35,6 +37,16 @@ export function BindingDialog({
   const selected = matches.find((s) => s.sourcePath === choice && !taken(s))
   const apply = (session: SessionMeta | null) => {
     if (session && taken(session)) return
+    const foreign = paneInfo(pane)?.binding === 'foreign'
+    if (
+      pane.boundSessionId !== session?.sessionId ||
+      pane.boundSourcePath !== session?.sourcePath
+    ) {
+      publishPaneInfo(pane, {
+        binding: session && session.projectDir !== pane.cwd ? 'foreign' : 'manual',
+        selected: false
+      })
+    }
     workspace.updatePaneMeta(pane.id, {
       ...(session
         ? {
@@ -42,7 +54,9 @@ export function BindingDialog({
             launchKind: providerToLaunchKind(session.providerId),
             customTitle: session.title
           }
-        : {}),
+        : foreign
+          ? { customTitle: null }
+          : {}),
       boundProviderId: session?.providerId ?? null,
       boundSessionId: session?.sessionId ?? null,
       boundSourcePath: session?.sourcePath ?? null,
@@ -78,6 +92,11 @@ export function BindingDialog({
           </div>
         )}
         <div className="text-[var(--sm-muted)]">F2 时可切换为仅改窗格名。</div>
+        {shared && (
+          <div className="text-amber-600 dark:text-amber-400">
+            换绑后暂停飞书收发。仅在同一项目内核对关联后可恢复。
+          </div>
+        )}
       </div>
       <input
         className="w-full rounded bg-[var(--sm-inset)] px-2 py-2"

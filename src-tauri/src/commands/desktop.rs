@@ -38,24 +38,27 @@ pub(crate) fn open_web_link(app: tauri::AppHandle, url: String) -> Result<()> {
         .map_err(|e| e.to_string())
 }
 
-/// Pure-Rust (< 0.2ms, zero subprocess) binary installation detector across PATH & standard CLI bins.
-fn detect_installed_providers() -> Value {
-    let has_cli = |cmd| crate::cli::find(cmd).is_some();
-    json!({
-        "claude": has_cli("claude"),
-        "codex": has_cli("codex"),
-        "gemini": has_cli("gemini"),
-    })
-}
-
 #[tauri::command]
 pub(crate) fn app_info(app: tauri::AppHandle) -> Value {
     updater::signal_ready(&app.package_info().version.to_string());
+    let mut installed = json!({});
+    let mut versions = json!({});
+    for cmd in ["claude", "codex", "gemini"] {
+        let exe = crate::cli::find(cmd);
+        installed[cmd] = json!(exe.is_some());
+        if let Some(version) = exe
+            .as_deref()
+            .and_then(|p| crate::cli::installed_version(cmd, p))
+        {
+            versions[cmd] = json!(version);
+        }
+    }
     json!({
         "version": app.package_info().version.to_string(),
         "os": std::env::consts::OS,
         "homeDir": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
-        "installedProviders": detect_installed_providers(),
+        "installedProviders": installed,
+        "installedVersions": versions,
         "windowsBuildNumber": windows_build_number(),
     })
 }

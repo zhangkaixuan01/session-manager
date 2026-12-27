@@ -47,23 +47,27 @@ export class TerminalDraft {
     if (this.state === 'text' || this.state === 'spaces') return true
     // Check the live editor at send time. A delayed redraw can show the old
     // placeholder briefly before a recalled history entry appears.
+    return !this.emptyEditor(term, kind)
+  }
+
+  emptyEditor(term: Terminal, kind: PaneAgentKind) {
     const b = term.buffer.active
     const row = b.baseY + b.cursorY
     const line = b.getLine(row)
-    if (!line || line.isWrapped) return true
+    if (!line || line.isWrapped) return false
     const text = line.translateToString(true)
     const cursor = line.getCell(b.cursorX)
     if (kind === 'codex') {
-      return !(b.cursorX === 2 && cursor?.isDim() && text === '› Ask Codex to do anything')
+      return b.cursorX === 2 && !!cursor?.isDim() && text === '› Ask Codex to do anything'
     }
     // Claude and Gemini draw an inverse cursor between two rules. Never
     // interpret one empty line within a multi-line draft as an empty editor.
     const rule = (y: number) => /^─{3,}$/u.test(b.getLine(y)?.translateToString(true).trim() ?? '')
-    if (!cursor?.isInverse() || !rule(row - 1) || !rule(row + 1)) return true
-    if (kind === 'claude') return !(b.cursorX === 2 && /^❯[ \u00a0] $/u.test(text))
+    if (!cursor?.isInverse() || !rule(row - 1) || !rule(row + 1)) return false
+    if (kind === 'claude') return b.cursorX === 2 && /^❯[ \u00a0] $/u.test(text)
     if (kind === 'gemini') {
-      return !(b.cursorX === 3 && text === ' >   Type your message or @path/to/file')
+      return b.cursorX === 3 && text === ' >   Type your message or @path/to/file'
     }
-    return true
+    return false
   }
 }

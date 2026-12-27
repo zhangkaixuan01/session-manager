@@ -22,6 +22,8 @@ import type { SessionMeta } from '@shared/types'
 import { baseName, conversionTargetsFor, providerShortLabel } from '../../utils'
 import { ProviderLogo } from '../ProviderLogo'
 import { clampMenuCoords } from './drawerPosition'
+import { LinkLaunch } from '../../feishu/LinkLaunch'
+import { useProjectShared } from '../../feishu/paneInfo'
 
 function DrawerMenuRow({
   icon,
@@ -74,6 +76,9 @@ export function useSessionMenus({
     y: number
   } | null>(null)
   const [newMenuPos, setNewMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [linkedDir, setLinkedDir] = useState<string | null>(null)
+  const shared = useProjectShared(selectedDir)
+  const canLink = shared && (availability.installed.codex || availability.installed.gemini)
   const [dirMenuPos, setDirMenuPos] = useState<{ x: number; y: number } | null>(null)
   const dirBtnRef = useRef<HTMLButtonElement | null>(null)
   const newGroupRef = useRef<HTMLDivElement | null>(null)
@@ -81,6 +86,7 @@ export function useSessionMenus({
   const newMenuEstHeight =
     178 +
     ((availability.installed.claude ? 2 : 0) +
+      (canLink ? 1 : 0) +
       (availability.installed.codex ? 1 : 0) +
       (availability.installed.gemini ? 1 : 0)) *
       30
@@ -100,8 +106,18 @@ export function useSessionMenus({
     }
   }, [rowMenu, newMenuPos, dirMenuPos])
 
-  const renderNewDropdown = () =>
-    newMenuPos
+  const renderNewDropdown = () => {
+    if (linkedDir !== null)
+      return createPortal(
+        <LinkLaunch
+          cwd={linkedDir}
+          availability={availability}
+          onClose={() => setLinkedDir(null)}
+          onLaunch={onCreateTerminal}
+        />,
+        document.body
+      )
+    return newMenuPos
       ? createPortal(
           <div
             onPointerDown={(e) => e.stopPropagation()}
@@ -153,6 +169,16 @@ export function useSessionMenus({
                 onClick={() => {
                   setNewMenuPos(null)
                   onCreateTerminal('gemini')
+                }}
+              />
+            )}
+            {canLink && (
+              <DrawerMenuRow
+                icon={<MessagesSquare className="h-3.5 w-3.5 text-blue-500" />}
+                label="新建飞书联动会话…"
+                onClick={() => {
+                  setNewMenuPos(null)
+                  setLinkedDir(selectedDir)
                 }}
               />
             )}
@@ -214,6 +240,7 @@ export function useSessionMenus({
           document.body
         )
       : null
+  }
 
   const renderDirDropdown = () =>
     dirMenuPos

@@ -2,8 +2,10 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PendingNotice } from '../terminal/desktopNotice'
 import { randomKey } from './cards'
+import { ConnectionChecks, type CheckResult } from './connectionChecks'
+import { clearRecovery } from './recovery'
 import { Bot, type BotEvent, type Settings, type WorkspaceData } from './bot'
-import type { Outbound } from './layout'
+import type { Send, Delivery } from './delivery'
 import { shareProjects } from './terminal'
 import type { TodoPort } from './todos'
 
@@ -21,12 +23,12 @@ function readConfirmation() {
 function startupMode() {
   try {
     const value = localStorage.getItem(startupKey)
-    return value === 'auto' || value === 'paused' ? value : null
+    return value === 'auto' || value === 'paused' || value === 'blocked' ? value : null
   } catch {
     return null
   }
 }
-function setMode(mode: 'auto' | 'paused' | null) {
+function setMode(mode: ReturnType<typeof startupMode>) {
   try {
     if (mode) localStorage.setItem(startupKey, mode)
     else localStorage.removeItem(startupKey)
@@ -42,10 +44,9 @@ interface Status {
   problem?: string
   settings?: Settings
   saved?: boolean
-  busy?: 'read' | 'write' | 'disconnect'
+  busy?: 'read' | 'write' | 'disconnect' | 'reconfigure'
   storageError?: string
-  reactionError?: string
-  received?: Partial<Record<'button' | 'menu', string>>
+  checks?: CheckResult
 }
 
 function connectionLabel(status: Status) {
@@ -59,6 +60,7 @@ function connectionLabel(status: Status) {
 export function useFeishu(workspace: WorkspaceData) {
   const [open, setOpen] = useState(false)
   const [startup] = useState(startupMode)
+  const [blocked, setBlocked] = useState(startup === 'blocked')
   const [confirmSend, setConfirmSend] = useState(readConfirmation)
   const confirmRef = useRef(confirmSend)
   function changeConfirmation(enabled: boolean) {
@@ -84,14 +86,15 @@ export function useFeishu(workspace: WorkspaceData) {
   const active = useRef<string | null>(null)
   const paired = useRef(false)
   const controller = useRef<Bot | null>(null)
+  const diagnostics = useRef<ConnectionChecks | null>(null)
   const remoteDelivery = useCallback(
     (notice: PendingNotice) => controller.current?.remoteDelivery(notice),
     []
   )
   const check = () => {
     const bot = controller.current
-    if (paired.current)
-      void bot?.check().catch((err) => {
+    if (paired.current && bot?.isBusy())
+      void bot.check().catch((err) => {
         if (controller.current === bot) setStatus((s) => ({ ...s, problem: String(err) }))
       })
   }
@@ -108,7 +111,8 @@ export function useFeishu(workspace: WorkspaceData) {
     controller.current?.dispose()
     controller.current?.connectionChanged(false)
     controller.current = null
-    shareProjects(new Set())
+    diagnostics.current = null
+    shareProjects(new Set(), false)
   }
 
   useEffect(() => {
@@ -133,11 +137,15 @@ export function useFeishu(workspace: WorkspaceData) {
   async function disconnect(forget = false) {
     if (status.busy) return
     clear()
+    if (forget) clearRecovery()
     const paused = !status.saved || setMode('paused')
     setStatus({ phase: 'off', saved: status.saved, busy: 'disconnect' })
     try {
       await invoke('feishu_disconnect', { forget })
-      if (forget) setMode(null)
+      if (forget) {
+        setMode(null)
+        setBlocked(false)
+      }
       setStatus({
         phase: 'off',
         saved: status.saved && !forget,
@@ -152,50 +160,63 @@ export function useFeishu(workspace: WorkspaceData) {
   async function remember() {
     const link = active.current
     if (!link || !paired.current) return
-    if (!setMode('paused')) {
+    // While the write is pending, a previous profile may still contain grants
+    // the owner has revoked. Neither manual nor automatic restore is safe yet.
+    if (startupMode() !== 'blocked' && !setMode(null)) {
       setStatus((s) => ({ ...s, storageError: '无法保存启动偏好，本次连接仍然有效。' }))
       return
     }
     setStatus((s) => ({ ...s, busy: 'write', storageError: undefined }))
     try {
-      await invoke('feishu_remember', { link })
+      const key = await invoke<string>('feishu_remember', { link })
+      if (active.current !== link) return
+      if (key) controller.current?.recover(key)
       const auto = setMode('auto')
-      if (active.current === link)
-        setStatus((s) => ({
-          ...s,
-          saved: true,
-          busy: undefined,
-          storageError: auto ? undefined : '配置已保存，但未能开启自动连接。'
-        }))
+      if (!auto) setMode('paused')
+      setBlocked(false)
+      setStatus((s) => ({
+        ...s,
+        saved: true,
+        busy: undefined,
+        storageError: auto ? undefined : '配置已保存，但未能开启自动连接。'
+      }))
     } catch (err) {
-      setMode(null)
       if (active.current === link)
         setStatus((s) => ({
           ...s,
           busy: undefined,
-          storageError: String(err) + ' 本次连接仍然有效。'
+          saved: false,
+          storageError: String(err) + ' 本次连接仍然有效。自动恢复已关闭，请重试保存。'
         }))
     }
   }
 
   function attach(link: string, settings: Settings, restored: boolean, saveOnPair: boolean) {
     const live = () => active.current === link
+    const checks = new ConnectionChecks(link, live, (result) => {
+      setStatus((s) => ({ ...s, checks: result }))
+    })
+    diagnostics.current = checks
     const authorize = () => {
       paired.current = true
-      shareProjects(new Set(settings.projects))
+      shareProjects(new Set(settings.projects), settings.allowPrompts ?? settings.preview)
       if (settings.shareTodos) latest.current.mountForTodos()
     }
-    if (restored) authorize()
-    let sent = Promise.resolve()
-    const send = (payload: Outbound, update?: string) => {
-      const task = sent.then(async () => {
-        if (!live()) return
-        await invoke('feishu_send', { link, ...payload, update: update ?? null })
-        if (live())
-          setStatus((s) => (s.problem && s.phase === 'paired' ? { ...s, problem: undefined } : s))
+    if (restored) {
+      authorize()
+      checks.restored()
+    }
+    const send: Send = async (payload, update, uuid, valid) => {
+      if (!live() || (valid && !valid())) return { status: 'skipped' }
+      const response = await invoke<Delivery | Delivery['status'] | undefined>('feishu_send', {
+        link,
+        ...payload,
+        update: update ?? null,
+        uuid: uuid ?? null
       })
-      sent = task.catch(() => {})
-      return task
+      if (live())
+        setStatus((s) => (s.problem && s.phase === 'paired' ? { ...s, problem: undefined } : s))
+      return typeof response === 'string' ? { status: response } : response
     }
     const bot = new Bot(
       link,
@@ -213,12 +234,11 @@ export function useFeishu(workspace: WorkspaceData) {
         } catch (e) {
           reactionError = String(e)
         }
-        if (live())
-          setStatus((s) => (s.reactionError === reactionError ? s : { ...s, reactionError }))
+        if (live()) checks.reacted(reactionError)
+        if (reactionError) throw Error(reactionError)
       }
     )
     controller.current = bot
-    let pending = Promise.resolve()
     return (event: BotEvent) => {
       if (!live()) return
       if (event.kind === 'retry') {
@@ -227,6 +247,7 @@ export function useFeishu(workspace: WorkspaceData) {
         return
       }
       if (event.kind === 'online') {
+        checks.receive(event)
         bot.connectionChanged(true)
         setStatus((s) => ({
           ...s,
@@ -243,20 +264,50 @@ export function useFeishu(workspace: WorkspaceData) {
         if (saveOnPair) void remember()
       }
       if (!paired.current) return
-      if (event.kind === 'menu' || event.kind === 'button') {
-        const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-        setStatus((s) => ({ ...s, received: { ...s.received, [event.kind]: time } }))
-      }
-      pending = pending
-        .then(() => (live() ? bot.handle(event) : undefined))
-        .catch((err) => {
-          if (live()) setStatus((s) => ({ ...s, problem: String(err) }))
-        })
+      if (checks.receive(event)) return
+      // Resolve the address before any network wait. A slow card update in
+      // another session must not consume an interrupt's short validity window.
+      void bot.handle(event).catch((err) => {
+        if (live()) setStatus((s) => ({ ...s, problem: String(err) }))
+      })
+    }
+  }
+
+  async function reconfigure(settings: Settings) {
+    const link = active.current
+    if (!link || !paired.current || status.busy) return
+    if (status.saved && !setMode('blocked')) {
+      setStatus((s) => ({ ...s, storageError: '无法停用旧配置，授权未更改。请断开并清除配置。' }))
+      return
+    }
+    if (status.saved) setBlocked(true)
+    // Invalidate the old controller synchronously, including its queued sends
+    // and remote prompts. Delay all incoming events until Rust rotates the link.
+    clear()
+    clearRecovery(true)
+    const nextLink = randomKey()
+    active.current = nextLink
+    setStatus({ phase: 'connecting', busy: 'reconfigure', settings })
+    const early: BotEvent[] = []
+    const channel = new Channel<BotEvent>((event) => early.push(event))
+    try {
+      await invoke('feishu_reconfigure', { link, nextLink, settings, onEvent: channel })
+      if (active.current !== nextLink) return
+      setStatus({ phase: 'connecting', settings })
+      const receive = attach(nextLink, settings, true, false)
+      channel.onmessage = receive
+      early.forEach(receive)
+      if (status.saved) await remember()
+    } catch (err) {
+      if (active.current !== nextLink) return
+      clear()
+      await invoke('feishu_disconnect', { forget: false }).catch(() => {})
+      setStatus({ phase: 'off', problem: String(err) + ' 已停用旧配置，请重新连接。' })
     }
   }
 
   async function restore() {
-    if (active.current) return
+    if (active.current || blocked || startupMode() === 'blocked') return
     const link = randomKey()
     active.current = link
     setStatus({ phase: 'connecting', saved: true, busy: 'read' })
@@ -264,8 +315,12 @@ export function useFeishu(workspace: WorkspaceData) {
     const early: BotEvent[] = []
     const channel = new Channel<BotEvent>((event) => early.push(event))
     try {
-      const settings = await invoke<Settings>('feishu_restore', { link, onEvent: channel })
+      const profile = await invoke<Settings | { settings: Settings; recoveryKey: string }>(
+        'feishu_restore',
+        { link, onEvent: channel }
+      )
       if (active.current !== link) return
+      const settings = 'settings' in profile ? profile.settings : profile
       const auto = startupMode() === 'auto' || setMode('auto')
       setStatus({
         phase: 'connecting',
@@ -274,6 +329,7 @@ export function useFeishu(workspace: WorkspaceData) {
         storageError: auto ? undefined : '未能开启自动连接。'
       })
       const receive = attach(link, settings, true, false)
+      if ('recoveryKey' in profile) controller.current?.recover(profile.recoveryKey)
       channel.onmessage = receive
       early.forEach(receive)
     } catch (err) {
@@ -303,12 +359,18 @@ export function useFeishu(workspace: WorkspaceData) {
     setOpen,
     port,
     status,
+    blocked,
     label: connectionLabel(status),
     restoring,
     confirmSend,
     remoteDelivery,
     changeConfirmation,
     skipWait: () => setRestoring(false),
+    selfCheck: () => {
+      if (status.phase === 'paired' && !status.busy && paired.current)
+        void diagnostics.current?.start()
+    },
+    reconfigure,
     connect,
     disconnect,
     restore,

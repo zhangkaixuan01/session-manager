@@ -4,12 +4,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn millis(value: &Value) -> Option<i64> {
+    let raw = match value {
+        Value::String(s) => s.parse::<i64>().ok()?,
+        t => t.as_i64()?,
+    };
+    // Card actions can carry microseconds, message and menu events use ms.
+    Some(if raw >= 1_000_000_000_000_000 {
+        raw / 1_000
+    } else {
+        raw
+    })
+}
+
+pub(super) fn valid_message_id(id: &str) -> bool {
+    id.starts_with("om_")
+        && (4..=256).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 pub struct Gate {
     pub owner: Option<String>,
     pub code: String,
     pub issued: Instant,
     paired_at: i64,
     pub(super) receipts: super::reactions::Receipts,
+    pub(super) images: super::image::Images,
     seen: HashMap<String, Instant>,
     // The delayed-update token is single-purpose and never goes to WebView.
     updates: HashMap<String, (Instant, String)>,
@@ -22,6 +44,7 @@ impl Gate {
             issued: Instant::now(),
             paired_at: 0,
             receipts: Default::default(),
+            images: Default::default(),
             seen: HashMap::new(),
             updates: HashMap::new(),
         }
@@ -35,9 +58,18 @@ impl Gate {
             // Delivery retries for pre-restart commands must not execute again.
             paired_at: now_ms,
             receipts: Default::default(),
+            images: Default::default(),
             seen: HashMap::new(),
             updates: HashMap::new(),
         }
+    }
+
+    pub fn reconfigured(&self, now_ms: i64) -> Option<Self> {
+        let mut next = Self::restored(self.owner.clone()?, now_ms.max(self.paired_at));
+        // An event can be timestamped in the same millisecond, or slightly in
+        // the future when clocks differ. Retain only the replay protection.
+        next.seen.clone_from(&self.seen);
+        Some(next)
     }
 
     pub fn take_update(&mut self, id: &str) -> Option<String> {
@@ -53,17 +85,7 @@ impl Gate {
             return None;
         }
         let event_type = header["event_type"].as_str()?;
-        let raw_time = match &header["create_time"] {
-            Value::String(s) => s.parse::<i64>().ok()?,
-            t => t.as_i64()?,
-        };
-        // Feishu's card.action.trigger uses microseconds. Message/menu events
-        // and some callback deliveries use milliseconds. Compare in ms only.
-        let time = if raw_time >= 1_000_000_000_000_000 {
-            raw_time / 1_000
-        } else {
-            raw_time
-        };
+        let mut time = millis(&header["create_time"])?;
         if time < self.paired_at || time.abs_diff(now_ms) > 180_000 {
             return None;
         }
@@ -77,13 +99,21 @@ impl Gate {
                 }
                 id = msg["message_id"].as_str()?;
                 let user = e["sender"]["sender_id"]["open_id"].as_str()?;
+                if let Some(created) = msg.get("create_time") {
+                    // Retried deliveries may have a fresh header. Order commands
+                    // by the original message and reject pre-pairing messages.
+                    time = millis(created)?;
+                    if time < self.paired_at || time.abs_diff(now_ms) > 180_000 {
+                        return None;
+                    }
+                }
                 let body = if msg["message_type"] == "text" {
                     let content = serde_json::from_str::<Value>(msg["content"].as_str()?).ok()?;
                     let text = content["text"].as_str()?.trim();
                     if text.is_empty() {
                         return None;
                     }
-                    json!({"kind":"text","text":text,"createdAt":time})
+                    json!({"kind":"text","text":text})
                 } else {
                     json!({"kind":"unsupported"})
                 };
@@ -133,8 +163,30 @@ impl Gate {
         if self.seen.len() >= 4096 || self.seen.insert(id.into(), Instant::now()).is_some() {
             return None;
         }
+        if event["kind"] == "unsupported" {
+            let message = &e["message"];
+            if matches!(message["message_type"].as_str(), Some("image" | "post")) {
+                event = self.images.register(id, message);
+            }
+        }
+        event["createdAt"] = json!(time);
         let source = match event["kind"].as_str() {
-            Some("text") => Some(id),
+            Some("text" | "image") => {
+                let msg = &e["message"];
+                if ["parent_id", "root_id"]
+                    .iter()
+                    .any(|key| !msg[*key].is_null() && msg[*key] != "")
+                {
+                    // A malformed or missing direct parent must not turn a
+                    // quoted reply into a task for whichever pane is selected.
+                    let parent = msg["parent_id"]
+                        .as_str()
+                        .filter(|p| *p != id && valid_message_id(p))
+                        .unwrap_or("unknown");
+                    event["parentId"] = json!(parent);
+                }
+                Some(id)
+            }
             Some("button") if event["input"].is_string() => {
                 e["context"]["open_message_id"].as_str()
             }
@@ -171,6 +223,21 @@ mod tests {
         }})
     }
     #[test]
+    fn reconfigured_gate_keeps_replay_protection_but_discards_old_tickets() {
+        assert!(Gate::new().reconfigured(1000).is_none());
+        let mut old = Gate::restored("a".into(), 990);
+        let command = msg("a", "p2p", "id", "待办 检查");
+        assert!(old.accept("app", &command, 999).is_some());
+        old.updates
+            .insert("old".into(), (Instant::now(), "token".into()));
+        let mut next = old.reconfigured(1000).unwrap();
+        assert!(next.take_update("old").is_none());
+        assert!(next.accept("app", &command, 1000).is_none());
+        let fresh = msg("a", "p2p", "new", "待办 检查");
+        assert!(next.accept("app", &fresh, 1000).is_some());
+    }
+
+    #[test]
     fn restored_binding_ignores_previous_commands_and_other_accounts() {
         let mut gate = Gate::restored("a".into(), 1001);
         assert!(gate.code.is_empty());
@@ -197,7 +264,7 @@ mod tests {
             "header":{"app_id":"app","event_id":"evt","create_time":"1603977298000999","event_type":"card.action.trigger"},
             "event":{"operator":{"open_id":"a"},"action":{"tag":"button","value":{"sm":"control"}}}
         });
-        let expected = json!({"kind":"button","text":"control"});
+        let expected = json!({"kind":"button","text":"control","createdAt":now_ms});
         assert_eq!(
             gate.accept("app", &callback, now_ms + 1),
             Some(expected.clone())
@@ -224,7 +291,10 @@ mod tests {
         assert!(gate.take_update("e").is_none());
         click["event"]["operator"]["open_id"] = json!("a");
         let output = gate.accept("app", &click, 1201).unwrap();
-        assert_eq!(output, json!({"kind":"button","text":"key","update":"e"}));
+        assert_eq!(
+            output,
+            json!({"kind":"button","text":"key","update":"e","createdAt":1200})
+        );
         assert_eq!(gate.take_update("e").as_deref(), Some("test-secret"));
         assert!(gate.take_update("e").is_none());
         assert!(gate.accept("app", &click, 1201).is_none());
@@ -241,7 +311,7 @@ mod tests {
         click["event"]["operator"]["open_id"] = json!("a");
         assert_eq!(
             gate.accept("app", &click, 1201),
-            Some(json!({"kind":"button","text":"field","input":"测试"}))
+            Some(json!({"kind":"button","text":"field","input":"测试","createdAt":1200}))
         );
     }
 
@@ -259,6 +329,63 @@ mod tests {
             .unwrap();
         assert!(delivery["receipt"].is_string());
         assert!(!delivery.to_string().contains("om_ok"));
+    }
+    #[test]
+    fn uses_message_time_and_only_exposes_valid_reply_targets() {
+        let mut gate = Gate::restored("a".into(), 1000);
+        let mut text = msg("a", "p2p", "om_incoming", "你好");
+        text["header"]["create_time"] = json!(1200);
+        text["event"]["message"]["parent_id"] = json!("om_bot_reply");
+        text["event"]["message"]["create_time"] = json!("999");
+        assert!(gate.accept("app", &text, 1300).is_none());
+        text["event"]["message"]["create_time"] = json!("1100");
+        let got = gate.accept("app", &text, 1300).unwrap();
+        assert_eq!(got["createdAt"], 1100);
+        assert_eq!(got["parentId"], "om_bot_reply");
+        assert!(!got.to_string().contains("om_incoming"));
+        text["event"]["message"]["message_id"] = json!("om_new");
+        text["event"]["message"]["parent_id"] = json!("om_fake/../other");
+        let invalid = gate.accept("app", &text, 1300).unwrap();
+        assert_eq!(invalid["parentId"], "unknown");
+        assert!(!invalid.to_string().contains("om_fake"));
+        text["event"]["message"]["message_id"] = json!("om_thread");
+        text["event"]["message"]["parent_id"] = Value::Null;
+        text["event"]["message"]["root_id"] = json!("om_root");
+        assert_eq!(
+            gate.accept("app", &text, 1300).unwrap()["parentId"],
+            "unknown"
+        );
+        text["event"]["message"]["message_id"] = json!("om_plain");
+        text["event"]["message"]["root_id"] = json!("");
+        assert!(gate
+            .accept("app", &text, 1300)
+            .unwrap()
+            .get("parentId")
+            .is_none());
+    }
+
+    #[test]
+    fn private_images_require_pairing_and_are_opaque_and_deduplicated() {
+        let mut image = msg("a", "p2p", "om_image_source", "");
+        let message = &mut image["event"]["message"];
+        message["message_type"] = json!("image");
+        message["content"] = json!(r#"{"image_key":"img_v3_secret"}"#);
+        message["parent_id"] = json!("om_parent");
+        assert!(Gate::new().accept("app", &image, 1000).is_none());
+        assert!(Gate::restored("b".into(), 900)
+            .accept("app", &image, 1000)
+            .is_none());
+        let mut gate = Gate::restored("a".into(), 900);
+        image["event"]["message"]["chat_type"] = json!("group");
+        assert!(gate.accept("app", &image, 1000).is_none());
+        image["event"]["message"]["chat_type"] = json!("p2p");
+        let event = gate.accept("app", &image, 1000).unwrap();
+        assert_eq!(event["kind"], "image");
+        assert_eq!(event["parentId"], "om_parent");
+        assert!(event["receipt"].is_string() && event["imageId"].is_string());
+        assert!(!event.to_string().contains("om_image_source"));
+        assert!(!event.to_string().contains("img_v3_secret"));
+        assert!(gate.accept("app", &image, 1000).is_none());
     }
     #[test]
     fn expired_pairing_and_menu_identity() {

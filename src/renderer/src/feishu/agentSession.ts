@@ -79,9 +79,10 @@ export class AgentSession {
         this.turn = undefined
         this.update({ phase: 'idle', prompt: undefined })
         a.doneSettledAt = Date.now()
-        status(pane.id, 'idle', null, false, ev.failed ? 'error' : 'done', a.turnSeq)
+        const outcome = ev.cancelled ? 'cancelled' : ev.failed ? 'error' : 'done'
+        status(pane.id, 'idle', null, false, outcome, a.turnSeq)
         term.writeln(
-          (ev.failed ? '\x1b[31m! ' : '\x1b[32m● ') +
+          (ev.cancelled ? '\x1b[33m■ ' : ev.failed ? '\x1b[31m! ' : '\x1b[32m● ') +
             '\x1b[0m' +
             plain(ev.body || '本轮已结束，没有文字回复。')
         )

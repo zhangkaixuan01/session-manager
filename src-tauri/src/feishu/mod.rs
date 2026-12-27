@@ -1,4 +1,5 @@
 mod credentials;
+pub mod image;
 mod inbound;
 mod protocol;
 pub mod reactions;
@@ -8,6 +9,7 @@ use crate::model::Result;
 use inbound::Gate;
 use reqwest::Client;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -28,6 +30,15 @@ pub struct Settings {
     projects: Vec<String>,
     share_todos: bool,
     preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_prompts: Option<bool>,
+}
+
+impl Settings {
+    fn prompts_enabled(&self) -> bool {
+        // Older profiles used one opt-in for both reply excerpts and questions.
+        self.allow_prompts.unwrap_or(self.preview)
+    }
 }
 
 struct Connection {
@@ -113,10 +124,8 @@ fn validate(app_id: &str, secret: &str, settings: &Settings) -> Result<()> {
     {
         return Err("请检查 App ID 和 App Secret".into());
     }
-    if (!settings.share_todos && settings.projects.is_empty())
-        || settings.projects.iter().any(|dir| dir.trim().is_empty())
-    {
-        return Err("请授权项目目录或每日待办".into());
+    if settings.projects.iter().any(|dir| dir.trim().is_empty()) {
+        return Err("授权项目目录不能为空".into());
     }
     Ok(())
 }
@@ -131,21 +140,67 @@ pub async fn feishu_connect(
     on_event: Channel<Value>,
 ) -> Result<()> {
     validate(&app_id, &secret, &settings)?;
+    // An owner may subsequently revoke every grant while keeping the pairing.
+    if !settings.share_todos && settings.projects.is_empty() {
+        return Err("请授权项目目录或每日待办".into());
+    }
     let _guard = state.changes.lock().await;
     state.start(link, app_id, secret, settings, Gate::new(), on_event)
 }
 
+// A local namespace for read-only task hints, never an authorization token.
+// Keep the app secret out of both the digest input and the IPC response.
+fn recovery_key(id: &str, owner: &str, settings: &Settings) -> Result<String> {
+    let scope = serde_json::to_vec(&(id, owner, settings)).map_err(|_| "飞书授权范围无效")?;
+    Ok(format!("{:x}", Sha256::digest(scope)))
+}
+
 #[tauri::command]
-pub async fn feishu_remember(state: State<'_, Bridge>, link: String) -> Result<()> {
+pub async fn feishu_remember(state: State<'_, Bridge>, link: String) -> Result<String> {
     let _guard = state.changes.lock().await;
     let bot = state.active(&link)?;
+    let owner = bot.owner()?;
+    let key = recovery_key(&bot.id, &owner, &bot.settings)?;
     credentials::save(credentials::Profile {
-        owner: bot.owner()?,
+        owner,
         id: bot.id.clone(),
         secret: bot.secret.clone(),
         settings: bot.settings.clone(),
     })
-    .await
+    .await?;
+    Ok(key)
+}
+
+#[tauri::command]
+pub async fn feishu_reconfigure(
+    state: State<'_, Bridge>,
+    link: String,
+    next_link: String,
+    settings: Settings,
+    on_event: Channel<Value>,
+) -> Result<()> {
+    let _guard = state.changes.lock().await;
+    let bot = state.active(&link)?;
+    if next_link.is_empty() || next_link == link {
+        return Err("请重新连接飞书".into());
+    }
+    validate(&bot.id, &bot.secret, &settings)?;
+    let gate = bot
+        .gate
+        .lock()
+        .map_err(|_| "配对状态异常")?
+        .reconfigured(chrono::Utc::now().timestamp_millis())
+        .ok_or("请先配对")?;
+    // Discard outstanding callbacks, receipts and the old socket together.
+    // Old senders must fail active(&link) even if the owner did not change.
+    state.start(
+        next_link,
+        bot.id.clone(),
+        bot.secret.clone(),
+        settings,
+        gate,
+        on_event,
+    )
 }
 
 #[tauri::command]
@@ -153,9 +208,10 @@ pub async fn feishu_restore(
     state: State<'_, Bridge>,
     link: String,
     on_event: Channel<Value>,
-) -> Result<Settings> {
+) -> Result<Value> {
     let _guard = state.changes.lock().await;
     let profile = credentials::load().await?;
+    let key = recovery_key(&profile.id, &profile.owner, &profile.settings)?;
     let gate = Gate::restored(profile.owner, chrono::Utc::now().timestamp_millis());
     state.start(
         link,
@@ -165,7 +221,7 @@ pub async fn feishu_restore(
         gate,
         on_event,
     )?;
-    Ok(profile.settings)
+    Ok(json!({ "settings": profile.settings, "recoveryKey": key }))
 }
 
 #[tauri::command]
@@ -228,7 +284,8 @@ pub async fn feishu_send(
     update: Option<String>,
     fallback: String,
     update_only: Option<bool>,
-) -> Result<&'static str> {
+    uuid: Option<String>,
+) -> Result<Value> {
     let bot = state.active(&link)?;
     let recipient = bot.owner()?;
     let content = serde_json::to_string(&card).map_err(|_| "卡片格式错误")?;
@@ -247,18 +304,23 @@ pub async fn feishu_send(
         )
         .await;
         if result.is_ok() {
-            return Ok("updated");
+            return Ok(json!({"status":"updated"}));
         }
     }
     // A consumed input or selection can be collapsed in place. Never send
     // a new acknowledgement if the token expired or the edit failed.
     if update_only == Some(true) {
-        return Ok("skipped");
+        return Ok(json!({"status":"skipped"}));
     }
     // Retrying delivery must never execute the action twice. Reuse the UUID
     // for transport retries. Rejected or oversized cards fall back to text.
     let mut interactive = card.is_some() && content.len() <= 28_000;
-    let mut uuid = uuid::Uuid::new_v4();
+    let uuid = uuid
+        .as_deref()
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| "无效的投递编号")?
+        .unwrap_or_else(uuid::Uuid::new_v4);
     for attempt in 0..3 {
         state.active(&link)?;
         let (kind, body) = if interactive {
@@ -279,14 +341,18 @@ pub async fn feishu_send(
         )
         .await;
         match result {
-            Ok(_) => return Ok(if interactive { "sent" } else { "text" }),
+            Ok(reply) => {
+                return Ok(json!({
+                    "status": if interactive { "sent" } else { "text" },
+                    "messageId":reply["data"]["message_id"]
+                }))
+            }
             Err(e) if attempt == 0 && (e.contains("99991663") || e.contains("99991668")) => {
                 *bot.token.lock().await = None;
                 token = bot.access_token().await?;
             }
             Err(e) if interactive && e.starts_with("飞书接口错误 23") => {
                 interactive = false;
-                uuid = uuid::Uuid::new_v4();
             }
             Err(e) if attempt == 0 && (e.contains("网络请求失败") || e.contains("99991400")) =>
             {
@@ -302,11 +368,15 @@ pub async fn feishu_send(
 #[serde(untagged, deny_unknown_fields)]
 pub enum Input {
     Paste(String),
-    Task { message: String },
+    Task {
+        message: String,
+        #[serde(rename = "imageId")]
+        image_id: Option<String>,
+    },
 }
 
 #[tauri::command]
-pub fn feishu_input(
+pub async fn feishu_input(
     state: State<'_, Bridge>,
     pty: State<'_, crate::SharedPty>,
     link: String,
@@ -320,14 +390,20 @@ pub fn feishu_input(
     let key = uuid::Uuid::new_v4().to_string();
     let turn = crate::pty::claude_hook::Turn {
         preview: bot.settings.preview,
+        allow_prompts: bot.settings.prompts_enabled(),
         link,
         key: key.clone(),
         events: on_prompt,
     };
     let projects = &bot.settings.projects;
     match text {
-        Some(Input::Task { message }) => {
-            pty.send_agent(&pane_id, &generation, projects, &message, turn)?
+        Some(Input::Task { message, image_id }) => {
+            let image = if let Some(id) = image_id {
+                Some(image::inline(&state, &bot, &id).await?)
+            } else {
+                None
+            };
+            pty.send_agent(&pane_id, &generation, projects, &message, image, turn)?
         }
         Some(Input::Paste(text)) => {
             pty.remote_input(&pane_id, &generation, projects, Some(&text), None)?
@@ -337,7 +413,7 @@ pub fn feishu_input(
             &generation,
             projects,
             None,
-            bot.settings.preview.then_some(turn),
+            bot.settings.prompts_enabled().then_some(turn),
         )?,
     }
     Ok(key)
@@ -355,4 +431,29 @@ pub fn feishu_control(
     let bot = state.active(&link)?;
     bot.owner()?;
     pty.remote_control(&pane_id, &generation, &bot.settings.projects, &link, action)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_is_scoped_to_the_same_bot_owner_and_grants() {
+        let mut grants = Settings {
+            projects: vec!["/example".into()],
+            share_todos: false,
+            preview: false,
+            allow_prompts: None,
+        };
+        let key = recovery_key("cli_app", "owner", &grants).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(key, recovery_key("cli_app", "owner", &grants).unwrap());
+        assert_ne!(key, recovery_key("cli_other", "owner", &grants).unwrap());
+        assert_ne!(key, recovery_key("cli_app", "other", &grants).unwrap());
+        grants.allow_prompts = Some(true);
+        assert_ne!(key, recovery_key("cli_app", "owner", &grants).unwrap());
+        grants.allow_prompts = None;
+        grants.projects.clear();
+        assert_ne!(key, recovery_key("cli_app", "owner", &grants).unwrap());
+    }
 }

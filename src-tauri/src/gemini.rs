@@ -19,6 +19,7 @@ pub use records::{
 
 use crate::model::{Preview, PreviewMessage, Provider, Result, Session};
 use crate::persistence::checked_write;
+use crate::sessions::session_excerpt;
 use crate::storage;
 use serde_json::{json, Value};
 use std::fs;
@@ -106,9 +107,9 @@ pub fn scan_file(path: &Path, resolver: &mut ProjectResolver) -> Result<Option<S
     Ok(Some(Session {
         provider_id: Provider::Gemini,
         session_id: conv.session_id.clone(),
-        title: title.map(|s| storage::truncate(&s, 160)),
+        title: title.map(|s| session_excerpt(&s, 160)),
         title_source: title_source.into(),
-        summary: latest_summary.map(|s| storage::truncate(&s, 240)),
+        summary: latest_summary.map(|s| session_excerpt(&s, 240)),
         project_dir,
         created_at: conv.start_time,
         last_active_at: conv.last_updated.or_else(|| mtime_ms(path)),

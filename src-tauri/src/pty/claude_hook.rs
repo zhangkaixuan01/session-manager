@@ -52,6 +52,7 @@ pub enum Decision {
 
 pub struct Turn {
     pub preview: bool,
+    pub allow_prompts: bool,
     pub link: String,
     pub key: String,
     pub events: Channel<Value>,

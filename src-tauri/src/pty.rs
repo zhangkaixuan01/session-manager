@@ -54,6 +54,7 @@ pub struct PtySpawnArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PtySpawnResult {
     pub remote_generation: Option<String>,
+    pub remote_prompts: bool,
     pub pane_id: String,
     pub shell_label: String,
     pub effective_cwd: String,
@@ -220,8 +221,9 @@ impl PtyManager {
         let hook = (args.agent_only && args.launch_kind == PtyLaunchKind::Claude)
             .then(|| claude_hook::Hook::start(effective_cwd.clone()).ok())
             .flatten();
+        let remote_prompts = hook.is_some();
         let agent_cmd = agent_cmd.map(|mut command| {
-            if hook.is_some() {
+            if remote_prompts {
                 #[cfg(windows)]
                 command.push_str(" --settings \"$env:SM_CLAUDE_SESSION_SETTINGS\"");
                 #[cfg(not(windows))]
@@ -382,6 +384,7 @@ impl PtyManager {
 
         Ok(PtySpawnResult {
             remote_generation: args.agent_only.then(|| generation.to_string()),
+            remote_prompts,
             pane_id: args.pane_id,
             shell_label,
             effective_cwd,
@@ -420,6 +423,9 @@ impl PtyManager {
                 "终端繁忙或已断开".into()
             })
         })
+        // Only a synchronous refusal before queue insertion is safe to retry.
+        // A lost IPC response or failed PTY write has an unknown outcome.
+        .map_err(|err| format!("[not-enqueued] {err}"))
     }
 
     pub(crate) fn remote_control(

@@ -15,6 +15,12 @@ export interface Card {
   title: string
   rows: Row[]
   color: string
+  neutral?: boolean
+  sensitive?: boolean
+  expiresAt?: number
+  valid?: () => boolean
+  onDelivered?: (ok: boolean) => void
+  deliveryUuid?: string
   preserve?: boolean
   updateOnly?: boolean
   collapse?: boolean
@@ -65,14 +71,21 @@ type Binding = {
   until: number
   shortcut?: string
   preserve?: boolean
+  valid?: () => boolean
 }
+const expired = '卡片已操作或过期。发「会话」「待我处理」或「待办」获取最新列表。'
+
+function active(entry?: Binding): entry is Binding {
+  return !!entry && Date.now() < entry.until && (!entry.valid || entry.valid())
+}
+
 // Paths, terminal IDs and tasks never come from a callback. Both button and
 // text shortcuts resolve to the very same local, single-use operation.
 export class Controls {
   private actions = new Map<string, Binding>()
-  private last?: Card
+  private last?: () => Card
   choices() {
-    return this.last ?? card('文字操作', '先发送「会话」「待办」或「更多」打开功能。')
+    return this.last?.() ?? card('文字操作', '先发送「会话」「待办」或「更多」打开功能。')
   }
   preserve(key: string) {
     return this.actions.get(key)?.preserve
@@ -93,7 +106,8 @@ export class Controls {
         run,
         shortcut,
         preserve: input.preserve,
-        until: now + (reusable ? 3600000 : 600000),
+        until: Math.min(input.expiresAt ?? Infinity, now + (reusable ? 3600000 : 600000)),
+        valid: input.valid,
         group: reusable ? [] : group
       })
       return key
@@ -102,25 +116,44 @@ export class Controls {
     const result = layout(
       input,
       code,
-      (b, item) => {
-        const index = choices.length + 1
-        choices.push(index + '. ' + b.label + (item ? ' · ' + short(item, 34) : ''))
-        return register(b.action, b.reusable, code + ' ' + index)
+      (b) => {
+        const key = register(b.action, b.reusable, code + ' ' + (choices.length + 1))
+        choices.push(key)
+        return key
       },
       field
     )
-    if (choices.length)
-      this.last = card(
-        '文字操作 · ' + input.title,
-        choices.join('\n'),
-        '回复「操作 ' + code + ' 1」执行第 1 项，末位换成所选序号。'
-      )
+    // The transport limits plain text to 5000 code points. An incomplete
+    // permission request must never be actionable via either delivery path.
+    if (
+      input.sensitive &&
+      (!input.expiresAt ||
+        input.expiresAt <= now ||
+        !input.valid?.() ||
+        Array.from(result.fallback).length > 4950)
+    ) {
+      for (const key of choices) this.actions.delete(key)
+      if (field) this.actions.delete(field)
+      this.last = undefined
+      return { card: null, fallback: '无法完整核对授权，请在电脑上处理。', updateOnly: false }
+    }
+    if (choices.length) {
+      const valid = () => choices.every((key) => active(this.actions.get(key)))
+      this.last = () => {
+        if (!valid()) return message(expired)
+        // Reuse the actual fallback, including the command, directory and
+        // item titles. Refresh deadlines without creating new permissions.
+        const text = input.expiresAt
+          ? layout(input, code, () => '', field).fallback
+          : result.fallback
+        return { ...message('文字操作 · ' + text), valid }
+      }
+    }
     return result
   }
   async click(key: string, input?: string, receipt?: string) {
     const entry = this.actions.get(key)
-    if (!entry || Date.now() >= entry.until)
-      throw Error('卡片已操作或过期。发「会话」或「待办」获取最新列表。')
+    if (!active(entry)) throw Error(expired)
     if (entry.shortcut ? input !== undefined : !input?.trim())
       throw Error('请填写内容后按回车，或在聊天框中发送文字。')
     for (const item of entry.group) this.actions.delete(item)

@@ -33,6 +33,7 @@ fn arm(h: &Hook) -> impl Fn() -> Value {
     let (tx, rx) = mpsc::channel();
     h.arm(Some(Turn {
         preview: true,
+        allow_prompts: true,
         link: "link".into(),
         key: "turn".into(),
         events: Channel::new(move |event| {

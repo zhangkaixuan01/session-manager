@@ -1,12 +1,20 @@
 import { useState } from 'react'
 import { Clipboard, Check } from 'lucide-react'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { services, errorCode } from './connectionChecks'
 import type { FeishuState } from './useFeishu'
 
-export function FeishuConnectionInfo({ status }: Pick<FeishuState, 'status'>) {
+export function FeishuConnectionInfo({
+  status,
+  selfCheck,
+  onEdit
+}: Pick<FeishuState, 'status' | 'selfCheck'> & { onEdit: () => void }) {
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const pair = '配对 ' + status.code
+  const { settings, checks } = status
+  const paired = status.phase === 'paired'
+  const editable = paired || (status.phase === 'retry' && !!checks?.success.paired)
   return (
     <>
       {status.phase === 'online' && (
@@ -35,40 +43,111 @@ export function FeishuConnectionInfo({ status }: Pick<FeishuState, 'status'>) {
           请选中配对指令手动复制。
         </p>
       )}
-      {status.phase === 'paired' && (
-        <p className="rounded-lg bg-emerald-500/10 p-3 leading-5">
-          在机器人私聊发「#」查看当前会话，「##」列出会话，「#2」切换到 2 号。 也可以发「新建」
-          {status.settings?.shareTodos && '「待办」'}或「更多」。关闭此窗口后仍会保持连接。
-          <br />
-          从飞书发起的任务会自动回复，需要你确认时会发卡片。送达后电脑不会重复通知。
+      {paired && (
+        <p className="rounded-lg bg-emerald-500/10 p-2.5 leading-5">
+          {settings?.projects.length
+            ? '私聊发「#」查看当前会话，「##」列出会话，「#2」切到 2 号。发「esc」中断任务。'
+            : '未开放会话。可通过「修改授权」选择项目。'}
+          {settings?.shareTodos && ' 发「待办」查看今日清单。'}关闭窗口后仍保持连接。
         </p>
       )}
-      {status.phase === 'paired' && (
-        <div className="flex justify-between gap-3 text-[var(--sm-muted)] tabular-nums">
-          <span>卡片点击 · {status.received?.button ?? '尚未收到'}</span>
-          <span>底部菜单 · {status.received?.menu ?? '尚未收到'}</span>
-        </div>
-      )}
-      {status.settings && (
-        <div className="space-y-2 text-[var(--sm-muted)]">
-          <p>
-            开放目录 {status.settings.projects.length} 个　·　待办
-            {status.settings.shareTodos ? '已开启' : '已关闭'}　·　回复摘要
-            {status.settings.preview ? '已开启' : '已关闭'}
+      {settings && (
+        <section className="space-y-2 leading-5">
+          <div className="flex items-center justify-between font-medium">
+            共享范围
+            {editable && (
+              <button
+                type="button"
+                className="text-blue-500 disabled:opacity-50"
+                disabled={!!status.busy}
+                onClick={onEdit}
+              >
+                修改授权
+              </button>
+            )}
+          </div>
+          <p className="text-[var(--sm-muted)]">
+            开放目录 {settings.projects.length} 个　·　待办
+            {settings.shareTodos ? '已开启' : '已关闭'}　·　回复正文
+            {settings.preview ? '已开启' : '已关闭'}　·　提问
+            {(settings.allowPrompts ?? settings.preview) ? '已开启' : '已关闭'}
           </p>
-          {status.settings.preview && (
-            <p>
-              从飞书新建 Claude、Codex 或 Gemini
-              会话，可在私聊中处理支持的提问和单次授权。发送「esc」可中断当前任务。
-            </p>
-          )}
-          {status.settings.projects.map((dir) => (
-            <div className="break-all font-mono" key={dir}>
-              {dir}
+          {settings.projects.length > 0 && (
+            <div className="max-h-20 overflow-y-auto rounded-lg bg-[var(--sm-inset)] px-2 py-1">
+              {settings.projects.map((dir) => (
+                <div className="break-all font-mono text-[11px]" key={dir}>
+                  {dir}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </section>
+      )}
+      {(checks || status.phase === 'retry') && (
+        <Diagnostics status={status} selfCheck={selfCheck} />
       )}
     </>
+  )
+}
+
+function Diagnostics({ status, selfCheck }: Pick<FeishuState, 'status' | 'selfCheck'>) {
+  const [copy, setCopy] = useState('')
+  const { checks } = status
+  const lines = (Object.keys(services) as (keyof typeof services)[]).map(
+    (key) =>
+      services[key] + ' · ' + (checks?.success[key] ?? (key === 'menu' ? '可选，未收到' : '未验证'))
+  )
+  function copyReport() {
+    const report = [
+      '飞书联动 · ' + status.phase,
+      ...lines,
+      status.problem && '连接或投递异常 · ' + errorCode(status.problem),
+      checks?.sendError && '自检消息异常 · ' + checks.sendError,
+      checks?.reactionError && '表情异常 · ' + checks.reactionError
+    ]
+      .filter(Boolean)
+      .join('\n')
+    void writeText(report)
+      .then(() => setCopy('已复制脱敏诊断'))
+      .catch(() => setCopy('复制失败，请重试'))
+  }
+  return (
+    <section className="space-y-2 rounded-lg border border-[var(--sm-border)] p-3">
+      <div className="flex justify-between gap-3 font-medium">
+        本次连接 · 最近成功时间
+        <button type="button" className="text-blue-500" onClick={copyReport}>
+          {copy || '复制脱敏诊断'}
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 select-text text-[var(--sm-muted)] tabular-nums">
+        {lines.map((line) => (
+          <span key={line}>{line}</span>
+        ))}
+      </div>
+      {status.phase === 'paired' && (
+        <>
+          <button
+            type="button"
+            disabled={!!status.busy || !!checks?.sending}
+            className="rounded-md bg-blue-500/10 px-2.5 py-1.5 font-medium text-blue-500 disabled:opacity-50"
+            onClick={selfCheck}
+          >
+            {checks?.sending ? '正在发送…' : '发送自检卡给自己'}
+          </button>
+          <div role="status" className="leading-5 text-[var(--sm-muted)]">
+            {checks?.sendError ? (
+              <p className="text-amber-500">
+                自检消息未送达（{checks.sendError}）。请检查网络、发消息权限和应用发布范围。
+              </p>
+            ) : (
+              <p>{checks?.hint ?? '自检仅发到已配对的私聊，无需启动终端。'}</p>
+            )}
+            {checks?.hint && checks.waitingForButton && (
+              <p>如未收到点击，请检查 card.action.trigger。底部菜单可选，点击一次即可验证。</p>
+            )}
+          </div>
+        </>
+      )}
+    </section>
   )
 }

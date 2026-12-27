@@ -200,6 +200,7 @@ export function useSessionList({
     }
     return {
       installed,
+      versions: appInfoQuery.data?.installedVersions,
       visible: {
         claude: installed.claude || counts.claude > 0 || openUses.claude,
         codex: installed.codex || counts.codex > 0 || openUses.codex,
@@ -209,6 +210,7 @@ export function useSessionList({
     }
   }, [
     appInfoQuery.data?.installedProviders,
+    appInfoQuery.data?.installedVersions,
     appInfoQuery.isLoading,
     cachedInstalled,
     counts,

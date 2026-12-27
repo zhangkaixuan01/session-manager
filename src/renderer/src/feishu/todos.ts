@@ -17,6 +17,8 @@ export function sameTodo(a: TodoItem, b: TodoItem) {
   return (
     a.id === b.id &&
     a.text === b.text &&
+    a.createdAt === b.createdAt &&
+    a.sortOrder === b.sortOrder &&
     a.completed === b.completed &&
     a.activeDate === b.activeDate &&
     a.completedAt === b.completedAt

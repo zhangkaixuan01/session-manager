@@ -101,6 +101,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             tauri::async_runtime::spawn_blocking(move || {
                 notify::prepare(&app_for_notify);
                 pty::cleanup_old_pastes();
+                feishu::image::cleanup_stale(&std::env::temp_dir());
                 updater::cleanup_old_updates();
             });
             Ok(())
@@ -108,10 +109,12 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
         .invoke_handler(tauri::generate_handler![
             feishu::feishu_connect,
             feishu::feishu_remember,
+            feishu::feishu_reconfigure,
             feishu::feishu_restore,
             feishu::feishu_disconnect,
             feishu::feishu_send,
             feishu::reactions::feishu_react,
+            feishu::image::feishu_image,
             feishu::feishu_input,
             commands::terminal::agent_local,
             feishu::feishu_control,
@@ -167,6 +170,7 @@ pub fn run() {
             flush_ui_window_state(app_handle.state::<SharedUiState>().inner());
             docs::flush_todos_io_barrier();
             app_handle.state::<SharedPty>().kill_all();
+            feishu::image::cleanup(app_handle.state::<feishu::Bridge>().inner());
         }
     });
 }

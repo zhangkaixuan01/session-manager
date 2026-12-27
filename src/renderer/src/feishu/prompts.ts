@@ -1,20 +1,22 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { button, card, type Card, type Row } from './cards'
+import { DeliveryAttempt } from './deliveryAttempt'
 import type { SessionIdentity } from './replies'
 
 import type { AgentPrompt as Prompt } from '@shared/types'
 
-type Result = { failed: boolean; body: string }
+type Result = { failed: boolean; body: string; truncated?: boolean; cancelled?: boolean }
 type Event = { id: string; prompt?: Prompt } | { result: Result }
 type Decision = { kind: 'allow' | 'deny' | 'cancel' } | { kind: 'answers'; values: string[] }
 type Pending = {
   id: string
   prompt: Prompt
   until: number
-  posted: boolean
+  delivery?: { card: Card; attempt: DeliveryAttempt }
   answers: string[]
   marked: Set<number>
   version: number
+  submitting?: boolean
 }
 type Address = { link: string; paneId: string; generation: string }
 const expired = '问题已处理、取消或过期，请查看最新提示。'
@@ -25,6 +27,8 @@ export class PromptInbox {
   private requests = new Map<string, Pending>()
   private turn?: string
   private closed = false
+  private allowed: (prompt: Prompt) => boolean = () => true
+  cancelRequested = false
   constructor(
     private address: Address,
     private current: () => boolean,
@@ -38,6 +42,7 @@ export class PromptInbox {
       this.result = event.result
       return
     }
+    if (this.cancelRequested) return
     const { id, prompt } = event
     if (!prompt) {
       this.remove(id)
@@ -47,7 +52,6 @@ export class PromptInbox {
       id,
       prompt,
       until: Date.now() + 300000,
-      posted: false,
       answers: [],
       marked: new Set(),
       version: 0
@@ -58,12 +62,24 @@ export class PromptInbox {
     this.turn = turn
     if (this.pending.length) this.onPending(true)
   }
+  restrict(allowed: (prompt: Prompt) => boolean) {
+    this.allowed = allowed
+  }
   private remove(id: string) {
     if (this.requests.delete(id) && !this.requests.size) this.onPending(false)
+  }
+  interrupt() {
+    // Invalidate old decisions now. Keep the result channel until the CLI
+    // confirms what happened to the interrupted turn.
+    this.cancelRequested = true
+    if (this.requests.size) this.onPending(false)
+    this.requests.clear()
   }
   close() {
     if (this.closed) return
     this.closed = true
+    this.allowed = () => false
+    this.result = undefined
     if (this.requests.size) this.onPending(false)
     this.requests.clear()
     if (this.turn)
@@ -76,6 +92,8 @@ export class PromptInbox {
     return (
       !!this.turn &&
       !this.closed &&
+      !r.submitting &&
+      this.allowed(r.prompt) &&
       this.current() &&
       this.requests.get(r.id) === r &&
       r.until > Date.now()
@@ -84,30 +102,65 @@ export class PromptInbox {
   get pending() {
     return Array.from(this.requests.values()).filter((r) => this.active(r))
   }
-  next(identity: SessionIdentity, manual = false) {
-    const req = this.pending.find((r) => manual || !r.posted)
-    if (!req) return
-    req.posted = true
-    return this.render(req, identity)
+  get submitting() {
+    return Array.from(this.requests.values()).some((r) => r.submitting && r.until > Date.now())
   }
-  private render(r: Pending, identity: SessionIdentity, notice = ''): Card {
+  reconnect() {
+    for (const req of this.pending) req.delivery?.attempt.reconnect()
+  }
+  // Retries keep both the UUID and the version of the original card.
+  // A late success of an older version cannot mark the new question sent.
+  next(identity: SessionIdentity) {
+    const req = this.pending.find((r) => !r.delivery || r.delivery.attempt.ready)
+    if (!req) return
+    if (!req.delivery) this.render(req, identity)
+    const delivery = req.delivery
+    if (!delivery || !delivery.card.valid?.() || !delivery.attempt.start()) return
+    // Selection may have changed while offline. Reuse the original action
+    // version and UUID, but render its origin and current destination afresh.
+    const { source, destination } = identity()
+    const title = (req.prompt.kind === 'permission' ? '需要确认 · ' : '需要回答 · ') + source
+    return {
+      card: { ...delivery.card, title, rows: [destination, ...delivery.card.rows.slice(1)] },
+      attempt: delivery.attempt
+    }
+  }
+  reopen(identity: SessionIdentity, id?: string) {
+    const req = this.pending.find((r) => !id || r.id === id)
+    if (req) return this.render(req, identity, '', true)
+  }
+  private render(r: Pending, identity: SessionIdentity, notice = '', manual = false): Card {
     const { source, destination } = identity()
     const version = ++r.version
+    const current = () => this.active(r) && r.version === version
+    const prepare = (info: Card) => {
+      const attempt = new DeliveryAttempt()
+      if (manual) attempt.start()
+      info.valid = current
+      info.expiresAt = r.until
+      info.deliveryUuid = attempt.uuid
+      info.onDelivered = (ok) => attempt.finish(ok)
+      r.delivery = { card: info, attempt }
+      return info
+    }
     const valid = () => {
-      if (!this.active(r) || r.version !== version) throw Error(expired)
+      if (!current()) throw Error(expired)
     }
     const answer = async (decision: Decision, label: string) => {
       valid()
+      r.version++
+      r.submitting = true
       try {
         await invoke('feishu_control', {
           ...this.address,
           action: { kind: 'answer', turn: this.turn, id: r.id, decision }
         })
+        if (decision.kind === 'cancel') this.interrupt()
       } catch {
         throw Error('未能提交，问题可能已在电脑处理或过期。请检查本机。')
       } finally {
         // The CLI may close the native request before the IPC result arrives.
-        this.remove(r.id)
+        if (this.requests.get(r.id) === r) this.remove(r.id)
       }
       const latest = identity()
       return { ...card(label, latest.source, latest.destination), collapse: true }
@@ -115,17 +168,20 @@ export class PromptInbox {
     const cancel = button('取消本轮', () => answer({ kind: 'cancel' }, '已请求取消'))
     const prompt = r.prompt
     if (prompt.kind === 'permission') {
-      return card(
-        '需要确认 · ' + source,
-        destination,
-        prompt.tool + ' · ' + prompt.cwd,
-        prompt.details,
-        [
-          button('允许一次', () => answer({ kind: 'allow' }, '已允许一次')),
-          button('拒绝', () => answer({ kind: 'deny' }, '已拒绝')),
-          cancel
-        ]
-      )
+      return prepare({
+        ...card(
+          '需要确认 · ' + source,
+          destination,
+          prompt.tool + ' · ' + prompt.cwd,
+          prompt.details,
+          [
+            button('允许一次', () => answer({ kind: 'allow' }, '已允许一次')),
+            button('拒绝', () => answer({ kind: 'deny' }, '已拒绝')),
+            cancel
+          ]
+        ),
+        sensitive: true
+      })
     }
     const count = prompt.questions.length
     const index = r.answers.length
@@ -133,10 +189,10 @@ export class PromptInbox {
     const respond = (value: string) => {
       valid()
       if (!value.trim() || value.length > 1000 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(value))
-        return this.render(r, identity, '请填写 1 至 1000 字的普通文字。')
+        return this.render(r, identity, '请填写 1 至 1000 字的普通文字。', true)
       r.answers.push(value)
       r.marked.clear()
-      if (r.answers.length < count) return this.render(r, identity)
+      if (r.answers.length < count) return this.render(r, identity, '', true)
       return answer({ kind: 'answers', values: r.answers }, '已回答')
     }
     const options: Row[] = q.options.map((opt, i) => ({
@@ -147,7 +203,7 @@ export class PromptInbox {
         if (!q.multiSelect) return respond(opt.label)
         if (r.marked.has(i)) r.marked.delete(i)
         else r.marked.add(i)
-        return this.render(r, identity)
+        return this.render(r, identity, '', true)
       })
     }))
     const confirm = q.multiSelect
@@ -156,7 +212,7 @@ export class PromptInbox {
             index + 1 === count ? '提交选择' : '下一题',
             () => {
               valid()
-              if (!r.marked.size) return this.render(r, identity, '请至少选一项。')
+              if (!r.marked.size) return this.render(r, identity, '请至少选一项。', true)
               return respond(
                 q.options
                   .filter((_, i) => r.marked.has(i))
@@ -168,7 +224,7 @@ export class PromptInbox {
           )
         ]
       : []
-    return {
+    return prepare({
       ...card(
         '需要回答 · ' + source,
         destination,
@@ -187,6 +243,6 @@ export class PromptInbox {
               run: respond,
               after: true
             }
-    }
+    })
   }
 }

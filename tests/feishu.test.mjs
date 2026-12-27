@@ -22,6 +22,7 @@ async function connect(p, remember = false, confirm = false) {
     await p.getByLabel('记住配置，启动后自动连接飞书').check()
     await p.getByLabel(/允许查看和修改每日待办/).uncheck()
     await p.getByLabel(/回传飞书发起任务/).uncheck()
+    await p.getByLabel(/允许在飞书处理提问/).uncheck()
   }
   await p.getByRole('button', { name: '连接飞书' }).click()
   await p.getByText('配对 test-code', { exact: true }).waitFor()
@@ -79,17 +80,31 @@ test('term-feishu-todos', async (p) => {
   assert.equal(await p.evaluate(() => state.todos[0].text), '周一检查导入日志')
   const list = await send('menu', 'sm_todos')
   assert.match(JSON.stringify(list), /周一检查导入日志/)
+  assert.deepEqual(
+    controls(list).map((b) => b.text.content),
+    ['处理', '昨天', '刷新']
+  )
   const old = controls(list)[0].value.sm
+  await click('处理')
   await click('标记完成')
   assert.equal(await p.evaluate(() => state.todos[0].completed), true)
-  assert.match(JSON.stringify(await send('button', old)), /过期/)
+  assert.match(JSON.stringify(await send('button', old)), /已变更|过期/)
   await send('text', '待办')
+  await click('处理')
   await click('恢复到今天')
   assert.equal(await p.evaluate(() => state.todos[0].completed), false)
+  await click('处理')
   const edit = await click('修改')
   const key = JSON.stringify(edit).match(/修改 (\w+) 新的内容/)[1]
-  assert.match(await send('text', '修改 ' + key + ' 改过的内容'), /已保存修改/)
+  const saved = await send('text', '修改 ' + key + ' 改过的内容')
+  assert.match(JSON.stringify(saved), /已保存修改/)
   assert.equal(await p.evaluate(() => state.todos[0].text), '改过的内容')
+  await click('处理')
+  const update = await click('修改')
+  const input = update.body.elements.find((row) => row.tag === 'input')
+  const revised = await send('button', input.behaviors[0].value.sm, '卡片内修改')
+  assert.match(JSON.stringify(revised), /已保存修改/)
+  assert.equal(await p.evaluate(() => state.todos[0].text), '卡片内修改')
   await p.evaluate(() => {
     state.failWrite = true
   })
@@ -154,10 +169,12 @@ test('term-feishu-task-reply', async (p) => {
   await send('text', '检查字段')
   assert.match(await click('转为待办'), /已保存到今日待办/)
   await send('text', '待办')
+  await click('处理')
   await click('发给会话')
   const prompt = await click('预览发送')
   assert.match(JSON.stringify(prompt), /检查字段/)
   await click('确认发送')
+  assert.match(JSON.stringify(await send('text', '待办')), /#\d+ · 处理中/)
   await p.evaluate(() => {
     state.detect = {
       providerId: 'claude',
@@ -180,7 +197,7 @@ test('term-feishu-task-reply', async (p) => {
       { role: 'assistant', text: '字段已核对' }
     ]
   })
-  await p.waitForFunction(() => state.messages.at(-1).header.title.content.includes('已回复'))
+  await p.waitForFunction(() => state.messages.at(-1)?.header?.title.content.includes('已回复'))
   const all = await p.evaluate(() => JSON.stringify(state.messages))
   assert.match(all, /字段已核对/)
   assert.doesNotMatch(all, /旧回复/)
@@ -190,7 +207,10 @@ test('term-feishu-task-reply', async (p) => {
     controls(result).map((b) => b.text.content),
     ['标记完成']
   )
-  assert.match(await click('标记完成'), /已完成/)
+  assert.match(JSON.stringify(await send('text', '待办')), /有结果，待验收/)
+  const detail = await click('处理')
+  assert.match(JSON.stringify(detail), /字段已核对/)
+  assert.match(await send('button', controls(result)[0].value.sm), /已完成/)
   assert.equal(await p.evaluate(() => state.delivery.update), null, '保留原始任务结果')
   assert.equal(await p.evaluate(() => state.todos[0].completed), true)
   await p.getByText('管理', { exact: true }).click()
@@ -238,14 +258,14 @@ test('term-feishu-reusable-navigation', async (p) => {
   assert.match(await send('menu', 'sm_wait'), /没有需要本机确认/)
   assert.match(await send('menu', 'sm_recent'), /没有可恢复/)
   assert.match(await send('text', '帮助'), /切换 2/)
-  assert.match(await send('unsupported'), /只接收文字/)
+  assert.match(await send('unsupported'), /单张 PNG、JPEG 图片/)
   const more = await send('menu', 'sm_more')
   assert.deepEqual(
     controls(more).map((b) => b.text.content),
     ['新建会话', '最近会话', '待我处理']
   )
   assert.doesNotMatch(await send('text', '帮助'), /提醒设置|任务提醒|简报/)
-  assert.match(await send('menu', 'sm_settings'), /自动回复/)
+  assert.match(await send('menu', 'sm_settings'), /任务默认回复/)
   assert.match((await send('menu', 'sm_new')).header.title.content, /选择引擎/)
   await p.getByText('管理', { exact: true }).click()
   await p.getByText(/卡片点击 · \d\d?:\d\d:\d\d/).waitFor()
@@ -277,7 +297,7 @@ test('term-feishu-auto', async (p) => {
   assert.match(JSON.stringify(await send('menu', 'sm_todos')), /未授权/)
   assert.equal(await p.evaluate(() => state.sent.length), 0)
   await p.getByText('管理', { exact: true }).click()
-  await p.getByText(/待办已关闭.*回复摘要已关闭/).waitFor()
+  await p.getByText(/待办已关闭.*回复正文已关闭/).waitFor()
   assert.equal(await p.getByLabel('App Secret').count(), 0)
   await p.getByRole('button', { name: '暂停连接' }).click()
   await p.getByRole('button', { name: '恢复连接' }).waitFor()
@@ -702,7 +722,9 @@ test('term-feishu-confirm-mode', async (p) => {
   assert.equal(await p.evaluate(() => state.reactions.length), 0)
   await p.evaluate(() => (state.failPaste = true))
   const result = await click('确认发送')
-  assert.match(result, /终端拒绝输入|操作未能确认/)
+  assert.match(result, /未按回车.*核对输入/)
+  assert.equal(await p.evaluate(() => state.sent.length), 0)
+  assert.doesNotMatch(result, /仅重试到 #1/)
   assert.deepEqual(await p.evaluate(() => state.reactions), [
     { status: 'failed', receipt: 'ref-2' }
   ])
@@ -797,7 +819,7 @@ test('term-feishu-always-reply', async (p) => {
   const { open, send } = await connect(p)
   await open()
   for (const text of ['提醒设置', '关闭任务提醒', '开启任务提醒']) {
-    assert.match(await send('text', text), /自动回复/)
+    assert.match(await send('text', text), /任务默认回复/)
   }
   assert.doesNotMatch(JSON.stringify(await send('text', '更多')), /提醒设置|任务提醒|简报/)
   assert.equal(await p.evaluate(() => state.sent.length), 0)
@@ -925,30 +947,48 @@ async function localAgent(p, engine = 'codex') {
   const id = await p.evaluate(() => state.lastLaunch.paneId)
   const pane = p.locator('[data-pane-card-id="' + id + '"]')
   await pane.getByText('未关联', { exact: true }).waitFor()
-  await p.evaluate(([id, engine]) => {
-    state.output = (text) => state.channels[id].onmessage({ type: 'output', text })
-    state.agentStatus = (status) => {
-      if (engine === 'codex') return state.output('\x1b]7501;state=' + status + ':app=codex\x07')
-      const working = status === 'working'
-      const title = engine === 'claude'
-        ? (working ? '⠋ Claude Code' : '✳ Claude Code')
-        : (working ? '✦  Thinking... (demo)' : '◇  Ready (demo)')
-      state.output('\x1b]0;' + title + '\x07')
-    }
-    state.agentStatus('idle')
-    state.output('\x1b[?1000h\x1b[?1006h\x1b[?2004h\r\n')
-    state.emptyEditor = () => {
-      if (engine === 'codex')
-        return state.output('\r\x1b[K› \x1b[2mAsk Codex to do anything\x1b[0m\r\x1b[2C')
-      const bar = '─'.repeat(30)
-      const prompt = engine === 'claude'
-        ? '❯\u00a0\x1b[7m \x1b[0m'
-        : ' > \x1b[7m \x1b[0m Type your message or @path/to/file'
-      state.output('\x1b[1;1H' + bar + '\r\n\x1b[K' + prompt + '\r\n' + bar +
-        '\x1b[2;' + (engine === 'claude' ? 3 : 4) + 'H')
-    }
-    state.emptyEditor()
-  }, [id, engine])
+  await p.evaluate(
+    ([id, engine]) => {
+      state.output = (text) => state.channels[id].onmessage({ type: 'output', text })
+      state.agentStatus = (status) => {
+        if (engine === 'codex') return state.output('\x1b]7501;state=' + status + ':app=codex\x07')
+        const working = status === 'working'
+        const title =
+          engine === 'claude'
+            ? working
+              ? '⠋ Claude Code'
+              : '✳ Claude Code'
+            : working
+              ? '✦  Thinking... (demo)'
+              : '◇  Ready (demo)'
+        state.output('\x1b]0;' + title + '\x07')
+      }
+      state.agentStatus('idle')
+      state.output('\x1b[?1000h\x1b[?1006h\x1b[?2004h\r\n')
+      state.emptyEditor = () => {
+        if (engine === 'codex')
+          return state.output('\r\x1b[K› \x1b[2mAsk Codex to do anything\x1b[0m\r\x1b[2C')
+        const bar = '─'.repeat(30)
+        const prompt =
+          engine === 'claude'
+            ? '❯\u00a0\x1b[7m \x1b[0m'
+            : ' > \x1b[7m \x1b[0m Type your message or @path/to/file'
+        state.output(
+          '\x1b[1;1H' +
+            bar +
+            '\r\n\x1b[K' +
+            prompt +
+            '\r\n' +
+            bar +
+            '\x1b[2;' +
+            (engine === 'claude' ? 3 : 4) +
+            'H'
+        )
+      }
+      state.emptyEditor()
+    },
+    [id, engine]
+  )
   await send('text', '会话')
   assert.match(await click('选择'), new RegExp(engine, 'i'))
   return { send, id, pane }
@@ -1060,26 +1100,31 @@ for (const engine of Object.keys(engines)) {
     // Allow the three-second session detection timer to see the other file.
     await p.waitForTimeout(2250)
     assert.equal(await pane.getByText('未关联', { exact: true }).count(), 1)
-    await p.evaluate(() => { state.detect = null })
+    await p.evaluate(() => {
+      state.detect = null
+    })
     assert.match(await send('text', '#'), /· 空闲/)
     assert.equal(await p.evaluate(() => state.notices.length), 0)
     for (const [index, text] of ['你好', '第二轮'].entries()) {
       await p.evaluate((text) => state.bot('text', text), text)
       await p.waitForFunction((n) => state.sent.length === n, 2 * (index + 1))
       assert.match(await send('text', '#'), /等待本轮结束/)
-      await p.evaluate(([text, kind]) => {
-        state.detect = {
-          providerId: kind,
-          sessionId: 'desktop-' + kind,
-          sourcePath: '/demo/desktop-' + kind + '.jsonl',
-          title: '本机测试'
-        }
-        state.reply = [
-          { role: 'user', text, ts: Date.now() },
-          { role: 'assistant', text: '已收到' + text }
-        ]
-        state.agentStatus('working')
-      }, [text, engine])
+      await p.evaluate(
+        ([text, kind]) => {
+          state.detect = {
+            providerId: kind,
+            sessionId: 'desktop-' + kind,
+            sourcePath: '/demo/desktop-' + kind + '.jsonl',
+            title: '本机测试'
+          }
+          state.reply = [
+            { role: 'user', text, ts: Date.now() },
+            { role: 'assistant', text: '已收到' + text }
+          ]
+          state.agentStatus('working')
+        },
+        [text, engine]
+      )
       await p.waitForTimeout(100)
       assert.match(await send('text', '#'), /运行中/)
       await p.evaluate(() => state.agentStatus('done'))
@@ -1087,7 +1132,10 @@ for (const engine of Object.keys(engines)) {
       assert.match(await send('text', '#'), /· 空闲/)
     }
     assert.deepEqual(await p.evaluate(() => state.sent.map((s) => s.text)), [
-      '你好', null, '第二轮', null
+      '你好',
+      null,
+      '第二轮',
+      null
     ])
   })
 }
@@ -1241,8 +1289,8 @@ async function showPrompt(p, id, prompt) {
 
 test('term-feishu-prompt-auto-escape', async (p) => {
   const { send } = await remoteTurn(p)
-  assert.match(await send('menu', 'sm_settings'), /自动回复/)
-  assert.match(await send('text', '关闭任务提醒'), /自动回复/)
+  assert.match(await send('menu', 'sm_settings'), /任务默认回复/)
+  assert.match(await send('text', '关闭任务提醒'), /任务默认回复/)
   const automatic = await showPrompt(p, 'auto', permission)
   assert.match(JSON.stringify(automatic), /printf hello/)
   const manual = await send('menu', 'sm_wait')
@@ -1304,6 +1352,16 @@ test('term-feishu-prompt-decisions', async (p) => {
       controls(prompt).map((b) => b.text.content),
       ['允许一次', '拒绝', '取消本轮']
     )
+    const actions = prompt.body.elements
+      .flatMap((row) => row.columns ?? [])
+      .flatMap((column) => column.elements)
+      .filter((el) => el.tag === 'button')
+    assert.ok(actions.every((b) => b.type === 'default'))
+    assert.match(JSON.stringify(prompt), /有效至.*剩余/)
+    const fallback = await p.evaluate(() => state.delivery.fallback)
+    assert.match(fallback, /有效至[\s\S]+Bash · \/demo\nprintf hello/)
+    assert.match(fallback, /操作 \w+ 序号/)
+    assert.doesNotMatch(fallback, /操作 \w+ 1|执行第/)
     const prior = controls(prompt)[0].value.sm
     await click(label)
     assert.equal(await p.evaluate(() => state.delivery.updateOnly), true)
@@ -1435,9 +1493,7 @@ test('term-feishu-protocol-interrupt', async (p) => {
   await p.evaluate(() =>
     state.ask('q', {
       kind: 'question',
-      questions: [
-        { question: '选择', options: [{ label: '红' }, { label: '绿' }], custom: false }
-      ]
+      questions: [{ question: '选择', options: [{ label: '红' }, { label: '绿' }], custom: false }]
     })
   )
   await p.waitForFunction(() => state.messages.at(-1)?.header?.title.content.includes('需要回答'))
@@ -1467,7 +1523,10 @@ test('term-feishu-protocol-async-question', async (p) => {
   await p.waitForFunction(() => state.messages.at(-1)?.header?.title.content.includes('需要回答'))
   const msg = await p.evaluate(() => state.messages.at(-1))
   const green = controls(msg)[1].value.sm
-  assert.equal(msg.body.elements.some((e) => e.tag === 'input'), true)
+  assert.equal(
+    msg.body.elements.some((e) => e.tag === 'input'),
+    true
+  )
   await send('menu', 'sm_unlink')
   await send('button', green)
   assert.deepEqual(await p.evaluate(() => state.controls.at(-1).action), {

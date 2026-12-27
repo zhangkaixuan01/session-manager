@@ -138,6 +138,38 @@ pub fn candidate(provider: Provider, s: &str) -> Option<String> {
     Some(s.into())
 }
 
+// Only clean display metadata. Transcript previews, matching and conversion
+// must keep the exact prompt submitted to the native terminal.
+const IMAGE_START: &str = "请查看本机图片「";
+const IMAGE_END: &str = "」。如果无法读取，请说明原因，不要猜测图片内容。";
+static IMAGE_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\\/])sm-feishu-[A-Za-z0-9]{24}\.(?:png|jpg)(?-u:\b)")
+        .expect("valid temporary image regex")
+});
+
+fn has_image_path(s: &str) -> bool {
+    (s.contains("sm-feishu-") && IMAGE_FILE.is_match(s))
+        || s.split_once(IMAGE_START).is_some_and(|(_, path)| {
+            path.starts_with(['/', '\\']) || matches!(path.as_bytes(), [_, b':', b'/' | b'\\', ..])
+        })
+}
+
+pub(crate) fn session_excerpt(s: &str, max: usize) -> String {
+    if !has_image_path(s) {
+        return storage::truncate(s, max);
+    }
+    // The directive may precede or follow the caption. An index or CLI
+    // title may already be clipped in the middle of the temporary directory.
+    if let Some((before, rest)) = s.split_once(IMAGE_START) {
+        let after = rest.split_once(IMAGE_END).map_or("", |(_, tail)| tail);
+        let caption = format!("{before} {after}");
+        if !caption.trim().is_empty() && !has_image_path(&caption) {
+            return storage::truncate(&caption, max);
+        }
+    }
+    "图片任务".into()
+}
+
 fn basename(s: &str) -> String {
     s.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -167,7 +199,7 @@ pub fn resolve_saved_title(
         let titles = db::titles(roots);
         return titles
             .get(session_id)
-            .map(|t| storage::truncate(t, 160))
+            .map(|t| session_excerpt(t, 160))
             .filter(|s| !s.is_empty());
     }
     if provider == Provider::Gemini {

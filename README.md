@@ -6,7 +6,7 @@
 
 **内置分屏终端的 Claude Code、Codex 与 Gemini CLI 本地会话工作台**
 
-内置终端分屏 · 内置文档与每日待办 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 正文检索 · 重启自动续接
+内置终端分屏 · 飞书私聊联动 · 内置文档与每日待办 · 三引擎按需自适应 · 同项目自动归组 · 多开注意力雷达 · 三端会话互转 · 正文检索 · 重启自动续接
 
 [![Release](https://img.shields.io/github/v/release/zhangkaixuan01/session-manager)](https://github.com/zhangkaixuan01/session-manager/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前正式版 **v1.1.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v1.2.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-1.1.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/session-manager-1.1.1-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-1.1.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/session-manager-portable-1.1.1.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_1.1.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/Session.Manager_1.1.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-1.2.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/session-manager-1.2.1-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-1.2.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/session-manager-portable-1.2.1.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_1.2.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/Session.Manager_1.2.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.2.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 
@@ -51,7 +51,9 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 ## 使用
 
-**可选功能 · [飞书联动与配置](docs/feishu.md)**　从「新建」旁的下拉菜单连接企业自建机器人，在私聊里发送 `新建 Claude`、`新建 Codex` 或 `新建 Gemini`。发送 `##` 查看会话，`#2` 切换，`#` 查看当前目标，`esc` 中断。普通任务直接发送，用原生表情跟踪进度，收到文字回复或可操作的问题卡。还可通过 `待办` 查看和更新本机每日待办。使用已有 CLI 登录和权限，未启用飞书时照常离线使用。
+**可选功能 · [飞书联动与配置](docs/feishu.md)**　从「新建」旁的下拉菜单连接企业自建机器人，在单聊里发送 `新建 Claude`、`新建 Codex` 或 `新建 Gemini`。已有会话时发 `##` 看列表，`#2` 切换，`#` 核对当前目标。也可发 `仅发 #2 帮我检查改动`，下一条普通消息仍发给原会话。
+
+普通任务默认直发，用表情和文字反馈。发 `进度` 查看执行状态和待补发的结果，`待我处理` 找回问题卡，`#2 esc` 请求中断，`待办` 查看、分派和验收本机待办。按需开通[图片权限](docs/feishu.md#发送图片)后，可以把单张截图连同问题交给指定会话。未启用飞书时照常使用桌面功能。
 
 1. **浏览与预览**：左侧会话栏按本机可见引擎自动展示 **全部 / Claude / Codex / Gemini** 过滤标签，并支持切换「按项目目录分组 / 最近活跃时间流」。单击会话可展开对话预览（支持 `↑` / `↓` 键连续切换预览）。
 2. **恢复与分屏开启**：**双击会话行**（或点击行上的 `▶`）即可在内置终端中恢复该会话；也可以直接**按住会话行拖拽**到右侧终端舞台的上/下/左/右边缘自选方位分屏打开。
@@ -133,7 +135,9 @@ macOS DMG 包含 Apple Silicon（M 系列）架构，使用系统 WKWebView，�
 
 会话读取、终端运行与格式转换在本地完成，无内置统计或遥测。默认关闭飞书联动。应用会向 GitHub 官方 Release 检查更新（自动检查每 12 小时至多一次）并按需下载更新。各 CLI 按其自身配置访问模型服务。
 
-主动连接飞书时，应用使用自建应用凭证建立长连接。配对后，所选项目的目录、会话标题、任务与状态，以及你允许展示的待办和 AI 回复节选会通过机器人私聊发送至飞书。启用回复节选时，从飞书发起的 Claude 任务还会共享提问和单次授权请求，可能包含命令、文件路径及拟写入的内容。请先确认项目允许分享这些信息。
+主动连接飞书时，应用使用企业自建应用凭证建立长连接，只接受已配对账号的机器人单聊操作。目录、会话标题、任务和状态会发到飞书。跨项目每日待办、回复正文、提问与单次授权请求可分别控制。授权卡可能包含命令、文件路径及拟写入的内容。勾选项目决定飞书可选的窗格，CLI 仍按自身权限访问文件和执行命令。
+
+[发送图片](docs/feishu.md#发送图片)需要额外的消息读取权限，其范围包含群组消息。Session Manager 忽略群聊，只获取本人单聊中所选任务的图片。飞书、CLI 历史和模型服务可能保留消息与附件。请先核对项目的共享范围并遮盖截图中的敏感信息。
 
 凭证默认仅本次使用。勾选「记住配置，启动后自动连接飞书」并完成配对后，应用会将凭证、配对账号和授权范围存入系统凭证库。下次启动会自动连接，也可以在「管理」中暂停或清除。具体范围见[配置说明](docs/feishu.md)。
 
@@ -188,7 +192,7 @@ pnpm dev
 | `pnpm check:rust` | Rust Clippy 静态检查 |
 | `pnpm dev:web` | 仅启动界面开发服务器，原生终端功能需 `pnpm dev` |
 
-前端产物在 `dist/web/`，原生程序在 `src-tauri/target/release/`，安装包在其 `bundle/` 目录。测试使用临时数据，不修改真实 CLI 会话。
+前端产物在 `dist/web/`，原生程序在 `src-tauri/target/release/`，安装包在其 `bundle/` 目录。常规测试使用临时数据，不修改真实 CLI 会话。飞书联动的模拟回归、可选真实 CLI 测试和跨版本兼容检查见[开发验证清单](docs/feishu-testing.md)。
 
 Windows 回收站恢复测试需要桌面环境，可单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --test sessions recycle_bin_roundtrip -- --ignored`。
 
