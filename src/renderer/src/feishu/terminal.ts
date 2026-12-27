@@ -54,8 +54,8 @@ export function unavailable(p: Pane): string | null {
   if (a.disposed || a.atShellPrompt || a.phase !== 'running' || p.launchKind !== p.agentKind)
     return '未就绪'
   if (a.agent) {
-    if (a.hasLocalDraft || Date.now() - a.lastUserInputAt < 1000) return '本机正在输入'
-    const { phase } = a.agent.snapshot()
+    const { phase, draft } = a.agent.snapshot()
+    if (draft || Date.now() - a.lastUserInputAt < 1000) return '本机正在输入'
     if (phase === 'idle') return null
     return phase === 'working' ? '运行中' : '未就绪'
   }
@@ -69,7 +69,7 @@ export function unavailable(p: Pane): string | null {
     return '待本机确认'
   if (target.interruptedAt !== undefined && a.turnSeq === target.interruptedAt)
     return '请在本机检查输入'
-  if (a.hasLocalDraft || Date.now() - a.lastUserInputAt < 1000) return '本机正在输入'
+  if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind)) return '本机正在输入'
   if ((p.turnSeq ?? 0) > 0 && (p.settledDoneTurnSeq ?? 0) < (p.turnSeq ?? 0)) return '等待本轮结束'
   if (!term.modes.bracketedPasteMode || !/(?:^|\n)\s*[│┃╭]?\s*[›❯>»](?:\s|$)/u.test(tail))
     return '等待输入提示'

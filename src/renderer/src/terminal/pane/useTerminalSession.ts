@@ -331,12 +331,21 @@ export function useTerminalSession({
       raf = requestAnimationFrame(bootPty)
     }
 
-    // Auto-detect newly started Claude / Codex sessionId in unbound panes
+    // Auto-detect newly started sessions in unbound panes.
     const detectTimer = setInterval(() => {
       if (activity.disposed || activity.phase !== 'running' || detecting) return
       if (typeof document !== 'undefined' && document.hidden && !unregisterRemote) return
       const curr = latestRef.current.pane
       if (curr.status === 'exited' || curr.boundSessionId || curr.detectionPaused) return
+      // Codex and Gemini use cwd/time matching. Before the first turn, the
+      // only transcript may belong to another CLI. Claude can match by PID,
+      // protocol sessions provide an exact ID and forks already have history.
+      if (
+        (curr.launchKind === 'codex' || curr.launchKind === 'gemini') &&
+        !activity.agent &&
+        !curr.forkSessionId &&
+        activity.turnSeq === 0
+      ) return
       if (Date.now() - activity.lastActivityAt > 18_000 && Date.now() - curr.createdAt > 18_000)
         return
 

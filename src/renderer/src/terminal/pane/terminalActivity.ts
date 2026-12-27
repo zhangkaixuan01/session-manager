@@ -1,4 +1,5 @@
 import type { AgentSession } from '../../feishu/agentSession'
+import { TerminalDraft } from './terminalDraft'
 import type { Terminal } from '@xterm/xterm'
 import type { PaneAgentKind, TerminalPaneModel } from '@shared/types'
 import type { LivePaneRef } from './paneTypes'
@@ -20,7 +21,7 @@ export class TerminalActivity {
 
   lastActivityAt = Date.now()
   lastUserInputAt = 0
-  hasLocalDraft = false
+  readonly draft = new TerminalDraft()
   lastUserKeyAt = 0
   lastTurnArmedAt = 0
   doneSettledAt = 0
@@ -52,7 +53,7 @@ export class TerminalActivity {
   advanceTurn(now = Date.now(), armFallback = false) {
     this.turnSeq += 1
     this.lastTurnArmedAt = now
-    this.hasLocalDraft = false
+    this.draft.reset()
     this.doneSettledAt = 0
     this.recentOutputTail = ''
     if (this.promptCheckTimer) {

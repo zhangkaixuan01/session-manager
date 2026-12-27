@@ -35,15 +35,15 @@
 
 ## 下载安装
 
-当前正式版 **v1.1.0**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
+当前正式版 **v1.1.1**，基于 Tauri 2 和 Rust，复用系统 WebView。也可在 [Releases](https://github.com/zhangkaixuan01/session-manager/releases/latest) 查看最新正式版。安装后无需另装 Node.js 或 Rust。
 
 | 版本 | 下载 | 使用方式 |
 |---|---|---|
-| Windows 安装版 | [session-manager-1.1.0-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.0/session-manager-1.1.0-x64.exe) | 按向导安装 |
-| Windows 便携版 | [session-manager-portable-1.1.0.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.0/session-manager-portable-1.1.0.exe) | 双击运行，需要系统已安装 WebView2 |
-| macOS (Apple Silicon) | [Session.Manager_1.1.0_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.0/Session.Manager_1.1.0_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| Windows 安装版 | [session-manager-1.1.1-x64.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/session-manager-1.1.1-x64.exe) | 按向导安装 |
+| Windows 便携版 | [session-manager-portable-1.1.1.exe](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/session-manager-portable-1.1.1.exe) | 双击运行，需要系统已安装 WebView2 |
+| macOS (Apple Silicon) | [Session.Manager_1.1.1_aarch64.dmg](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/Session.Manager_1.1.1_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.0/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.1.1/SHA256SUMS.txt) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 Windows 安装程序在缺少 WebView2 时会联网补装。旧版用户安装新版即可直接读取原有会话。
 

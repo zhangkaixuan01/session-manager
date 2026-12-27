@@ -149,6 +149,9 @@ Codex 和 Gemini 联动窗格分别请求中断当前轮次、取消当前任务
 | 有回复但没有表情 | 在「管理」中查看表情反馈提示，检查应用身份是否已开通 `im:message.reactions:write_only`。不需要表情读取权限，也无需订阅表情事件 |
 | 底部菜单没反应 | 点击菜单后，在本机「飞书联动」查看「底部菜单」的最近接收时间。检查自定义菜单事件、事件键和发布状态。可先发 `会话`、`待办` 或 `更多` |
 | 会话列表为空 | 检查勾选目录是否与窗格的实际工作目录一致，确认 AI 引擎已安装并启动 |
+| 本机新建的窗格显示「未关联」 | 窗格还没匹配到本机历史记录。已配对且目录已授权时，窗格就绪后即可接收第一条消息。本机新建的原生 Codex 和 Gemini CLI 窗格从首轮任务开始匹配历史，无需手动关联。若任务结束时仍未匹配到本轮回复，机器人会提示在电脑上查看结果 |
+| 飞书显示「本机正在输入」 | 消息尚未发送。刚点击过窗格时等一秒再试。有本机草稿时请先在电脑上处理，发 `#` 查看当前会话状态，空闲后再点「重试发送」 |
+| 飞书显示「等待本轮结束」 | 窗格已记录一次提交，还没收到结束信号。先在本机检查是否仍在处理或有提示需要确认。机器人不会自动重发。发 `#` 查看状态，若旧卡片已过期，请核对目标和终端记录后再发消息 |
 
 飞书官方文档提供了[私聊输入框与消息权限排查](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/guide/faq)、[事件订阅方式](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case)、[机器人自定义菜单](https://open.feishu.cn/document/client-docs/bot-v3/bot-customized-menu)和[卡片回调](https://open.feishu.cn/document/feishu-cards/card-callback-communication)说明。
 

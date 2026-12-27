@@ -247,7 +247,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '1.1.0'}
+        version={appInfoQuery.data?.version ?? '1.1.1'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}

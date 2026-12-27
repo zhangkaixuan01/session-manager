@@ -1,6 +1,8 @@
 import { api } from '../../api'
 import {
   isAutomaticTerminalReply,
+  isEnterKey,
+  isMouseReport,
   isPassiveMouseReport,
   isRightButtonMouseReport,
   isUserTurnSubmit
@@ -159,7 +161,8 @@ export function registerTerminalInput(
     return true
   })
 
-  const dataSub = term.onData((input) => {
+  const parsed = term.onWriteParsed(() => activity.draft.parsed())
+  const data = term.onData((input) => {
     if (activity.phase !== 'running' || activity.disposed) return
     // 兜底：丢弃仍可能漏过来的右键鼠标上报（右键只用于菜单，不写入 PTY）
     if (isRightButtonMouseReport(input)) return
@@ -176,20 +179,30 @@ export function registerTerminalInput(
       const curr = latestRef.current.pane
       const wasNeedsInput =
         curr.attention === 'needs-input' ||
-        (activity.turnSeq > 0 && (curr.settledNeedsInputTurnSeq ?? 0) >= activity.turnSeq)
-      // Claude 的 Shift+Tab 切换权限模式。保留本机操作时间和已有草稿，不凭空创建草稿。
-      const switchingMode =
-        input === '\x1b[Z' && curr.agentKind === 'claude' && curr.status === 'idle' && !wasNeedsInput
-      if (!switchingMode) activity.hasLocalDraft = true
+        ((curr.settledDoneTurnSeq ?? 0) < activity.turnSeq &&
+          (curr.settledNeedsInputTurnSeq ?? 0) >= activity.turnSeq)
+      const inAgent = curr.agentKind !== 'shell' && !activity.atShellPrompt && !wasNeedsInput
+      // Escape and mode switches preserve any existing draft.
+      const controlKey = inAgent && (input === '\x1b' || input === '\x1b[Z')
       let submitted = false
       if (isUserTurnSubmit(input, wasNeedsInput)) {
+        // Forward an empty Enter without waiting for a non-existent completion.
+        // A real working signal can still arm a turn for an interactive action.
+        const reportsWork = activity.programStatusOwned || activity.oscOwnedStatus
+        const deferEnter =
+          inAgent &&
+          isEnterKey(input) &&
+          (reportsWork || term.modes.bracketedPasteMode || curr.shellLabel === 'AI') &&
+          !activity.draft.shouldArmOnEnter(term, curr.agentKind, reportsWork)
         if (activity.atShellPrompt) {
           // 外层 Shell 提示符下的首条回车（无论是普通 Shell 命令还是启动 claude/codex 交互界面）不记作一轮 Agent 任务
           activity.atShellPrompt = false
-        } else {
+        } else if (!deferEnter) {
           activity.advanceTurn(now, true)
           submitted = true
         }
+      } else if (!controlKey && !isMouseReport(input)) {
+        activity.draft.record(input, term, curr.agentKind)
       }
       if (curr.attention || curr.unreadDone || submitted) {
         latestRef.current.onStatusChange(
@@ -223,6 +236,10 @@ export function registerTerminalInput(
       }, 120)
     }
   })
-
-  return dataSub
+  return {
+    dispose() {
+      data.dispose()
+      parsed.dispose()
+    }
+  }
 }

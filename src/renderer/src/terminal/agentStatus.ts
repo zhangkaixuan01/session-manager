@@ -169,15 +169,15 @@ export function parseOsc777Notify(data: string): string | null {
 }
 
 /**
- * xterm 自动应答终端查询时也会触发 onData（DA 设备属性、光标位置、焦点事件、OSC/DCS 回复），
- * 这些不是用户按键，不能拿来消警或抑制响铃。
+ * xterm 自动应答终端查询时也会触发 onData，不能拿来消警或标记本机草稿。
+ * 模式查询的应答有 ANSI 和 DEC 两种，只有后者带问号。Codex 启动时会同时查询两种模式。
  */
 export function isAutomaticTerminalReply(input: string): boolean {
   return (
     input.startsWith('\x1b]') ||
     input.startsWith('\x1bP') ||
     // eslint-disable-next-line no-control-regex
-    /^\x1b\[(?:\?[\d;]*c|>[\d;]*c|\d+;\d+R|[IO]|\?[\d;]*\$y|\?\d*u)$/.test(input)
+    /^\x1b\[(?:[?>][\d;]*c|\??\d+;\d+(?:R|\$y)|0n|[IO]|\?\d*u|[468];\d+;\d+t)$/.test(input)
   )
 }
 
@@ -192,6 +192,10 @@ function parseMouseReportCode(input: string): number | null {
     return input.charCodeAt(3) - 32
   }
   return null
+}
+
+export function isMouseReport(input: string): boolean {
+  return parseMouseReportCode(input) !== null
 }
 
 /**
@@ -217,6 +221,10 @@ const BRACKETED_PASTE_BLOCK_RE = /\x1b\[200~[\s\S]*?\x1b\[201~/g
 const CSI_PLAIN_ENTER_RE = /\x1b\[(?:13(?:;1)?u|27;1;13~)/
 // eslint-disable-next-line no-control-regex
 const ALT_ENTER_RE = /\x1b[\r\n]/g
+
+export function isEnterKey(input: string): boolean {
+  return input === '\r' || input === '\n' || CSI_PLAIN_ENTER_RE.exec(input)?.[0] === input
+}
 
 /**
  * 判断终端输入是否开启了新一轮交互：

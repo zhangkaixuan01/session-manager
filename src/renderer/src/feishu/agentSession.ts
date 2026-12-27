@@ -109,9 +109,7 @@ export class AgentSession {
   }
   private warn = (error: unknown) => this.events.latestRef.current.onToast('error', String(error))
   edit(text: string) {
-    const a = this.events.activity
-    a.hasLocalDraft = !!text
-    a.lastUserInputAt = Date.now()
+    this.events.activity.lastUserInputAt = Date.now()
     this.update({ draft: text })
   }
   async send() {
@@ -123,7 +121,6 @@ export class AgentSession {
       if (this.view.draft === text) this.edit('')
     } catch (error) {
       this.failed()
-      this.events.activity.hasLocalDraft = !!this.view.draft
       this.warn(error)
     }
   }

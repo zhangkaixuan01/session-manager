@@ -911,6 +911,210 @@ async function remoteTurn(p) {
   return helpers
 }
 
+// Desktop-created panes use the CLI in xterm, including Codex and Gemini.
+const engines = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI' }
+async function localAgent(p, engine = 'codex') {
+  const { send, click } = await connect(p)
+  const previous = await p.evaluate(() => state.lastLaunch?.paneId)
+  await p.locator('[title="选择新建终端或 AI 会话类型"]').click()
+  await p.getByText('新建 ' + engines[engine], { exact: true }).click()
+  await p.waitForFunction(
+    ([old, kind]) => state.lastLaunch?.launchKind === kind && state.lastLaunch.paneId !== old,
+    [previous, engine]
+  )
+  const id = await p.evaluate(() => state.lastLaunch.paneId)
+  const pane = p.locator('[data-pane-card-id="' + id + '"]')
+  await pane.getByText('未关联', { exact: true }).waitFor()
+  await p.evaluate(([id, engine]) => {
+    state.output = (text) => state.channels[id].onmessage({ type: 'output', text })
+    state.agentStatus = (status) => {
+      if (engine === 'codex') return state.output('\x1b]7501;state=' + status + ':app=codex\x07')
+      const working = status === 'working'
+      const title = engine === 'claude'
+        ? (working ? '⠋ Claude Code' : '✳ Claude Code')
+        : (working ? '✦  Thinking... (demo)' : '◇  Ready (demo)')
+      state.output('\x1b]0;' + title + '\x07')
+    }
+    state.agentStatus('idle')
+    state.output('\x1b[?1000h\x1b[?1006h\x1b[?2004h\r\n')
+    state.emptyEditor = () => {
+      if (engine === 'codex')
+        return state.output('\r\x1b[K› \x1b[2mAsk Codex to do anything\x1b[0m\r\x1b[2C')
+      const bar = '─'.repeat(30)
+      const prompt = engine === 'claude'
+        ? '❯\u00a0\x1b[7m \x1b[0m'
+        : ' > \x1b[7m \x1b[0m Type your message or @path/to/file'
+      state.output('\x1b[1;1H' + bar + '\r\n\x1b[K' + prompt + '\r\n' + bar +
+        '\x1b[2;' + (engine === 'claude' ? 3 : 4) + 'H')
+    }
+    state.emptyEditor()
+  }, [id, engine])
+  await send('text', '会话')
+  assert.match(await click('选择'), new RegExp(engine, 'i'))
+  return { send, id, pane }
+}
+
+test('term-feishu-local-codex-first-message', async (p) => {
+  const { send, id, pane } = await localAgent(p)
+  await p.evaluate(() => state.output('\x1b[8$p\x1b[?1007$p'))
+  await p.waitForFunction(() => state.inputs.includes('\x1b[8;0$y'))
+  assert.match(await send('text', '#'), /Codex · 空闲/)
+  await pane.locator('.xterm-screen').click({ position: { x: 95, y: 125 } })
+  await p.waitForFunction(() => state.inputs.some((s) => s.startsWith('\x1b[<0;')))
+  await p.waitForTimeout(1100)
+  assert.match(await send('text', '#'), /Codex · 空闲/)
+  await p.evaluate(() => state.bot('text', 'hello'))
+  await p.waitForFunction(() => state.sent.length === 2)
+  assert.deepEqual(await p.evaluate(() => state.sent.map((s) => [s.paneId, s.text])), [
+    [id, 'hello'],
+    [id, null]
+  ])
+})
+
+for (const engine of Object.keys(engines)) {
+  test('term-feishu-local-' + engine + '-fast-edit', async (p) => {
+    const { pane, send } = await localAgent(p, engine)
+    const input = pane.locator('.xterm-helper-textarea')
+    for (const startsWork of [false, true]) {
+      await input.press('Space')
+      await input.press('Enter')
+      await p.waitForTimeout(1100)
+      assert.match(await send('text', '#'), /· 空闲/)
+      await input.press('x')
+      await p.evaluate(() => state.output('\x1b[Kx'))
+      await p.waitForTimeout(100)
+      // Both keys reach the PTY before the CLI redraws the editor.
+      await input.press('Backspace')
+      await input.press('Enter')
+      await p.evaluate(() => state.emptyEditor())
+      if (startsWork) {
+        await p.evaluate(() => state.agentStatus('working'))
+        await p.waitForTimeout(100)
+        assert.match(await send('text', '#'), /运行中/)
+        await p.evaluate(() => state.agentStatus('done'))
+      }
+      await p.waitForTimeout(1100)
+      assert.match(await send('text', '#'), /· 空闲/)
+    }
+    assert.equal(await p.evaluate(() => state.inputs.filter((key) => key === '\r').length), 4)
+  })
+
+  test('term-feishu-local-' + engine + '-preserve-draft', async (p) => {
+    const { send, pane } = await localAgent(p, engine)
+    const input = pane.locator('.xterm-helper-textarea')
+    await input.press('a')
+    await p.waitForFunction(() => state.inputs.includes('a'))
+    await pane.locator('.xterm-screen').click({ position: { x: 95, y: 125 } })
+    await p.evaluate(() => state.output('\x1b[8$p\x1b[?1007$p'))
+    await p.waitForTimeout(1100)
+    assert.match(JSON.stringify(await send('text', '不要覆盖本机草稿')), /本机正在输入/)
+    await input.press('Backspace')
+    await p.evaluate(() => state.emptyEditor())
+    await p.waitForTimeout(1100)
+    assert.match(await send('text', '#'), /· 空闲/)
+    await input.press('ArrowUp')
+    await p.evaluate(() => state.emptyEditor())
+    await p.waitForTimeout(100)
+    // The recalled draft might even have the same text as the placeholder.
+    await p.evaluate((kind) => {
+      const recalled = {
+        codex: '› Ask Codex to do anything\r\x1b[2C',
+        claude: '❯\u00a0\x1b[7ma\x1b[0m\r\x1b[2C',
+        gemini: ' > Type your message or @path/to/file\r\x1b[3C'
+      }
+      state.output('\r\x1b[K' + recalled[kind])
+    }, engine)
+    await p.waitForTimeout(1100)
+    assert.match(JSON.stringify(await send('text', '不要提交历史输入')), /本机正在输入/)
+    if (engine !== 'codex') {
+      await p.evaluate(() => {
+        state.emptyEditor()
+        state.output('\x1b7\x1b[3;1H\x1b[K  本机草稿下一行\x1b8')
+      })
+      await p.waitForTimeout(100)
+      assert.match(await send('text', '#'), /本机正在输入/)
+    }
+    assert.equal(await p.evaluate(() => state.sent.length), 0)
+  })
+
+  test('term-feishu-local-' + engine + '-empty-enter', async (p) => {
+    const { send, pane } = await localAgent(p, engine)
+    await p.evaluate((kind) => {
+      // Claude has a PID match. The other two use cwd and time.
+      if (kind === 'claude') return
+      state.detect = {
+        providerId: kind,
+        sessionId: 'other-' + kind,
+        sourcePath: '/demo/other.jsonl',
+        title: '同目录的其他会话'
+      }
+    }, engine)
+    const input = pane.locator('.xterm-helper-textarea')
+    await input.press('Enter')
+    await p.waitForFunction(() => state.inputs.includes('\r'))
+    await p.waitForTimeout(1100)
+    assert.match(await send('text', '#'), /· 空闲/)
+    await input.press('Shift+Tab')
+    await input.press('Escape')
+    await input.press('Enter')
+    // Allow the three-second session detection timer to see the other file.
+    await p.waitForTimeout(2250)
+    assert.equal(await pane.getByText('未关联', { exact: true }).count(), 1)
+    await p.evaluate(() => { state.detect = null })
+    assert.match(await send('text', '#'), /· 空闲/)
+    assert.equal(await p.evaluate(() => state.notices.length), 0)
+    for (const [index, text] of ['你好', '第二轮'].entries()) {
+      await p.evaluate((text) => state.bot('text', text), text)
+      await p.waitForFunction((n) => state.sent.length === n, 2 * (index + 1))
+      assert.match(await send('text', '#'), /等待本轮结束/)
+      await p.evaluate(([text, kind]) => {
+        state.detect = {
+          providerId: kind,
+          sessionId: 'desktop-' + kind,
+          sourcePath: '/demo/desktop-' + kind + '.jsonl',
+          title: '本机测试'
+        }
+        state.reply = [
+          { role: 'user', text, ts: Date.now() },
+          { role: 'assistant', text: '已收到' + text }
+        ]
+        state.agentStatus('working')
+      }, [text, engine])
+      await p.waitForTimeout(100)
+      assert.match(await send('text', '#'), /运行中/)
+      await p.evaluate(() => state.agentStatus('done'))
+      await p.waitForFunction((text) => state.messages.at(-1)?.includes?.('已收到' + text), text)
+      assert.match(await send('text', '#'), /· 空闲/)
+    }
+    assert.deepEqual(await p.evaluate(() => state.sent.map((s) => s.text)), [
+      '你好', null, '第二轮', null
+    ])
+  })
+}
+
+test('term-feishu-local-codex-real-local-turn', async (p) => {
+  const { send, pane } = await localAgent(p)
+  const input = pane.locator('.xterm-helper-textarea')
+  await input.press('a')
+  await input.press('Enter')
+  await p.waitForTimeout(1100)
+  assert.match(JSON.stringify(await send('text', '本机正在提交')), /等待本轮结束|本机正在输入/)
+  await p.evaluate(() => state.agentStatus('working'))
+  await p.waitForTimeout(100)
+  assert.match(await send('text', '#'), /运行中/)
+  await input.press('Enter')
+  await p.evaluate(() => state.agentStatus('blocked'))
+  await p.waitForTimeout(100)
+  assert.match(JSON.stringify(await send('text', '不要替我确认')), /待本机确认/)
+  assert.equal(await p.evaluate(() => state.sent.length), 0)
+  await p.evaluate(() => {
+    state.agentStatus('working')
+    state.agentStatus('done')
+  })
+  await p.waitForTimeout(1100)
+  assert.match(await send('text', '#'), /Codex · 空闲/)
+})
+
 test('term-feishu-claude-mode-switch', async (p) => {
   const { send, open } = await connect(p)
   await open()

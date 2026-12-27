@@ -22,6 +22,12 @@ test('term-close', async (p) => {
   await pane(p).waitFor()
 })
 test('term-collision', async (p) => {
+  await p.waitForFunction(() => state.channels.a && state.channels.b)
+  for (const id of ['a', 'b']) {
+    const input = p.locator('[data-pane-card-id="' + id + '"] .xterm-helper-textarea')
+    await input.press(id)
+    await input.press('Enter')
+  }
   await p.waitForFunction(() => state.detection.length >= 2)
   await p.waitForTimeout(1150)
   const panes = await savedPanes(p)
