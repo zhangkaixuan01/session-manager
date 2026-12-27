@@ -70,6 +70,10 @@ jobs:
         name: Exercise portable update and rollback
         shell: powershell
         run: .\tests\rollback-windows.ps1
+      - if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        name: Upgrade a real previous macOS installation and verify WebView readiness
+        timeout-minutes: 4
+        run: bash tests/upgrade-macos.sh src-tauri/target/release/bundle/dmg/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: session-manager-${{ matrix.os }}
