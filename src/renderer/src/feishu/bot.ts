@@ -390,6 +390,18 @@ export class Bot {
         return this.launcher.create(cmd.name, undefined, 0, cmd.provider)
       case 'todo': {
         if (!this.config.shareTodos) throw Error('本次连接未授权每日待办。')
+        // The paired event starts a lazy drawer import and its first disk read.
+        // Only this command may wait for that writer. Never replay after a gap.
+        if (!this.todos.ready) {
+          const generation = this.disconnectedAt
+          const deadline = Date.now() + 2500
+          for (let i = 0; i < 50 && !this.todos.ready; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            if (!this.live() || !this.online || generation !== this.disconnectedAt)
+              throw Error('连接已变化，未处理待办。请重新发送。')
+            if (Date.now() > deadline) throw Error('待办加载超时，未处理。请稍后重试。')
+          }
+        }
         const value = cmd.text
         if (['待办', '每日待办', '昨日待办'].includes(value))
           return this.todos.list(value === '昨日待办')

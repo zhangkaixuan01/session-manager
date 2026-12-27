@@ -74,9 +74,28 @@ async function connect(p, remember = false, confirm = false) {
 }
 
 test('term-feishu-todos', async (p) => {
+  // Reproduce a message arriving after pairing but before the lazy drawer
+  // has finished its initial disk read.
+  await p.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'load_todos') {
+        state.loadingTodos ??= new Promise((done) => (state.finishLoadingTodos = done))
+        await state.loadingTodos
+      }
+      return invoke(cmd, args)
+    }
+  })
   const { send, click } = await connect(p)
-  const msg = await send('text', '待办 周一检查导入日志')
+  await p.waitForFunction(() => !!state.finishLoadingTodos)
+  await p.evaluate(() => {
+    state.bot('text', '待办 周一检查导入日志')
+    state.finishLoadingTodos()
+  })
+  await p.waitForFunction(() => state.messages.length > 1)
+  const msg = await p.evaluate(() => state.messages.at(-1))
   assert.match(msg, /已保存/)
+  assert.equal(await p.evaluate(() => state.todos.length), 1)
   assert.equal(await p.evaluate(() => state.todos[0].text), '周一检查导入日志')
   const list = await send('menu', 'sm_todos')
   assert.match(JSON.stringify(list), /周一检查导入日志/)

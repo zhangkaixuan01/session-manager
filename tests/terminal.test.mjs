@@ -115,6 +115,24 @@ test('term-controls', async (p) => {
   await p.waitForFunction(() => !!state.channels.a)
   const input = pane(p).locator('.xterm-helper-textarea')
   const edit = pane(p).getByPlaceholder('输入任务/会话名称…')
+  // Two rename actions can fit in one slow paint. Release the queued focus
+  // callbacks only after the second editor has mounted.
+  await p.evaluate(() => {
+    const frame = window.requestAnimationFrame
+    const cancel = window.cancelAnimationFrame
+    let next = 0
+    const queued = new Map()
+    window.requestAnimationFrame = (fn) => {
+      queued.set(--next, fn)
+      return next
+    }
+    window.cancelAnimationFrame = (id) => (id < 0 ? queued.delete(id) : cancel(id))
+    state.paint = () => {
+      window.requestAnimationFrame = frame
+      window.cancelAnimationFrame = cancel
+      for (const fn of queued.values()) fn(performance.now())
+    }
+  })
   await input.press('F2')
   await edit.fill('新标题')
   await edit.press('Enter')
@@ -123,7 +141,10 @@ test('term-controls', async (p) => {
   // The handlers installed during boot must use the current title even after a layout change.
   await p.setViewportSize({ width: 1060, height: 720 })
   await input.press('F2')
+  await edit.waitFor()
+  await p.evaluate(() => state.paint())
   assert.equal(await edit.inputValue(), '新标题')
+  assert.ok(await edit.evaluate((el) => document.activeElement === el))
   await edit.press('Escape')
   await input.press('Meta+f')
   const find = pane(p).getByPlaceholder('查找终端输出…')

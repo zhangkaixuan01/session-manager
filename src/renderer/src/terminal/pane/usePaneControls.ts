@@ -1,5 +1,5 @@
 import { TITLE_LIMIT, titleBytes, conversionTargetsFor } from '../../utils'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { ProviderAvailability, TerminalPaneModel } from '@shared/types'
 import { api } from '../../api'
@@ -69,10 +69,15 @@ export function usePaneControls({
   }, [pane.id, onCloseConfirmed])
 
   const restoreTerminalFocus = useCallback(() => {
+    const previous = document.activeElement
     requestAnimationFrame(() => {
-      termRef.current?.focus()
+      // A second rename or a search can open before this paint. Blurring
+      // that new field would silently submit and close it.
+      if (renameInputRef.current || searchInputRef.current) return
+      if (document.activeElement === document.body || document.activeElement === previous)
+        termRef.current?.focus()
     })
-  }, [])
+  }, [termRef])
 
   const startInlineRename = useCallback(() => {
     if (Date.now() < suppressTitleClickUntilRef.current) return
@@ -85,21 +90,17 @@ export function usePaneControls({
     setMoreMenuPos(null)
   }, [pane])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (renaming) {
-      requestAnimationFrame(() => {
-        renameInputRef.current?.focus()
-        renameInputRef.current?.select()
-      })
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
     }
   }, [renaming])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (searchOpen) {
-      requestAnimationFrame(() => {
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
-      })
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
     }
   }, [searchOpen])
 

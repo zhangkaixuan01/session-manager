@@ -36,6 +36,9 @@ export class TodoCards {
     private port: () => TodoPort | null,
     private route: (todo: TodoItem) => Card
   ) {}
+  get ready() {
+    return !!this.port()
+  }
   private get store() {
     const port = this.port()
     if (!port) throw Error('待办尚未就绪，请稍后重试或检查本机待办读取状态。')
