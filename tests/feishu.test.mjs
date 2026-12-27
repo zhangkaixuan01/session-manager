@@ -954,6 +954,10 @@ async function remoteTurn(p) {
 
 // Desktop-created panes use the CLI in xterm, including Codex and Gemini.
 const engines = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI' }
+// PTY output, xterm's title parser and the React commit are asynchronous.
+// Observe the engine's actual working indicator before asking Feishu for
+// its status. Slow CI workers need not render that change within 100 ms.
+const workingIcon = (pane) => pane.locator('span.animate-pulse[title$=" · /demo"]')
 async function localAgent(p, engine = 'codex') {
   const { send, click } = await connect(p)
   const previous = await p.evaluate(() => state.lastLaunch?.paneId)
@@ -1048,7 +1052,7 @@ for (const engine of Object.keys(engines)) {
       await p.evaluate(() => state.emptyEditor())
       if (startsWork) {
         await p.evaluate(() => state.agentStatus('working'))
-        await p.waitForTimeout(100)
+        await workingIcon(pane).waitFor()
         assert.match(await send('text', '#'), /运行中/)
         await p.evaluate(() => state.agentStatus('done'))
       }
@@ -1144,7 +1148,7 @@ for (const engine of Object.keys(engines)) {
         },
         [text, engine]
       )
-      await p.waitForTimeout(100)
+      await workingIcon(pane).waitFor()
       assert.match(await send('text', '#'), /运行中/)
       await p.evaluate(() => state.agentStatus('done'))
       await p.waitForFunction((text) => state.messages.at(-1)?.includes?.('已收到' + text), text)
@@ -1167,11 +1171,11 @@ test('term-feishu-local-codex-real-local-turn', async (p) => {
   await p.waitForTimeout(1100)
   assert.match(JSON.stringify(await send('text', '本机正在提交')), /等待本轮结束|本机正在输入/)
   await p.evaluate(() => state.agentStatus('working'))
-  await p.waitForTimeout(100)
+  await workingIcon(pane).waitFor()
   assert.match(await send('text', '#'), /运行中/)
   await input.press('Enter')
   await p.evaluate(() => state.agentStatus('blocked'))
-  await p.waitForTimeout(100)
+  await workingIcon(pane).waitFor({ state: 'hidden' })
   assert.match(JSON.stringify(await send('text', '不要替我确认')), /待本机确认/)
   assert.equal(await p.evaluate(() => state.sent.length), 0)
   await p.evaluate(() => {

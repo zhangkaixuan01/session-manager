@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 // transport are fake. No WebView, terminal, network listener or Feishu account.
 const vite = await createServer({
   configFile: false,
-  server: { middlewareMode: true, watch: null, hmr: false },
+  server: { middlewareMode: true, ws: false, watch: null, hmr: false },
   optimizeDeps: { noDiscovery: true }
 })
 after(() => vite.close())

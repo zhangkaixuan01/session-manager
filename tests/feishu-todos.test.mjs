@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 const server = await createServer({
   configFile: false,
   appType: 'custom',
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }
 })
 const [{ TodoCards }, { Controls, card, button, message }, model, { sameTodo }] =
