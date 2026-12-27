@@ -15,9 +15,9 @@ const { registerTerminalInput } = await load('terminal/pane/terminalInput')
 const { TerminalActivity } = await load('terminal/pane/terminalActivity')
 const { handlePaneShortcut } = await load('terminal/pane/paneShortcuts')
 const { NoticeDelivery } = await load('feishu/noticeDelivery')
-const { submit, shareProjects, registerTarget, unavailable, needsAttention } =
+const { submit, shareProjects, registerTarget, unavailable, needsAttention, recoverInput } =
   await load('feishu/terminal')
-const { forgetPaneInfo } = await load('feishu/paneInfo')
+const { forgetPaneInfo, paneInfo } = await load('feishu/paneInfo')
 
 const initial = {
   id: 'demo',
@@ -199,6 +199,27 @@ test('an extra decision or changed word inside an indented paste is not its echo
   })
   await assert.rejects(send('检查授权是否已翻译'), /未按回车/)
   assert.deepEqual(writes, ['检查授权是否已翻译'])
+})
+
+test('desktop review can recover a blurred empty Claude editor without submitting a draft', async (t) => {
+  const { send, term, current, lines, writes } = fixture(t, (rows) => {
+    rows[0] = 'Trust this folder?'
+  })
+  await assert.rejects(send(), /未按回车/)
+  const block = paneInfo(current.pane).interrupted
+  const review = () => recoverInput(current.pane, block)
+  const b = term.buffer.active
+  const original = b.getLine
+  b.getLine = (y) => y === 1 ? { ...original(y), getCell: () => ({ isInverse: () => false }) } : original(y)
+  lines.splice(0, 2, '────────', '❯\u00a0草稿', '────────')
+  assert.throws(review, /清空输入/)
+  lines[1] = '❯\u00a0'
+  lines[2] = '   下一行草稿'
+  assert.throws(review, /清空输入/)
+  lines[2] = '────────'
+  review()
+  assert.equal(paneInfo(current.pane)?.interrupted, undefined)
+  assert.deepEqual(writes, ['你好'])
 })
 
 test('native submit never presses Enter while xterm still has queued output', async (t) => {

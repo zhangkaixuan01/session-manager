@@ -71,13 +71,16 @@ export class TerminalDraft {
     if (kind === 'codex') {
       return b.cursorX === 2 && !!cursor?.isDim() && text === '› Ask Codex to do anything'
     }
-    // Claude and Gemini draw an inverse cursor between two rules. Never
-    // interpret one empty line within a multi-line draft as an empty editor.
+    // Never interpret one blank line in a multi-line draft as an empty editor.
     const rule = (y: number) => /^─{3,}$/u.test(b.getLine(y)?.translateToString(true).trim() ?? '')
-    if (!cursor?.isInverse() || !rule(row - 1) || !rule(row + 1)) return false
-    if (kind === 'claude') return b.cursorX === 2 && /^❯[ \u00a0] $/u.test(text)
+    if (!cursor || !rule(row - 1) || !rule(row + 1)) return false
+    if (kind === 'claude') {
+      // Opening the desktop review dialog blurs xterm. Claude removes the
+      // inverse cursor cell on blur, leaving just the marker and NBSP.
+      return b.cursorX === 2 && (cursor.isInverse() ? /^❯[ \u00a0] $/u.test(text) : text === '❯\u00a0')
+    }
     if (kind === 'gemini') {
-      return b.cursorX === 3 && text === ' >   Type your message or @path/to/file'
+      return !!cursor.isInverse() && b.cursorX === 3 && text === ' >   Type your message or @path/to/file'
     }
     return false
   }
