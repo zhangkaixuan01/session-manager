@@ -14,11 +14,11 @@ const load = (path) => vite.ssrLoadModule('/src/renderer/src/' + path + '.ts')
 const { Replies } = await load('feishu/replies')
 const { PromptInbox } = await load('feishu/prompts')
 const { splitReply } = await load('feishu/replyHistory')
-const { reducePaneStatus } = await load('terminal/desktopNotice')
+const { confirmMatchedTurn, reducePaneStatus } = await load('terminal/desktopNotice')
 const { paneInfo } = await load('feishu/paneInfo')
 const { TaskCards } = await load('feishu/taskCards')
 
-function setup(t, { preview = true, allowPrompts = true, send = () => true } = {}) {
+function setup(t, { preview = true, allowPrompts = true, send = () => true, matched } = {}) {
   let now = 10_000
   t.mock.method(Date, 'now', () => now)
   const calls = []
@@ -48,7 +48,8 @@ function setup(t, { preview = true, allowPrompts = true, send = () => true } = {
     () => allowed,
     allowPrompts,
     (body) => body.replaceAll('/temporary/photo', '[图片]'),
-    ({ id }, status, complete, excerpt) => completions.push({ id, status, complete, excerpt })
+    ({ id }, status, complete, excerpt) => completions.push({ id, status, complete, excerpt }),
+    matched
   )
   const track = (name = 'a', seq = 1, options = {}) => {
     const pane = {
@@ -406,9 +407,66 @@ test('permission with an attachment path requires local inspection instead of a 
   assert.doesNotMatch(JSON.stringify(posts), /temporary\/photo/)
 })
 
+test('a matched Claude response confirms the quiet desktop turn without reviving read alerts', async (t) => {
+  const matches = []
+  const { track, tick, posts } = setup(t, { matched: (pane) => matches.push(pane) })
+  t.mock.method(window.__TAURI_INTERNALS__, 'invoke', async (cmd) => {
+    assert.equal(cmd, 'preview_session')
+    return {
+      messages: [
+        { role: 'user', text: 'test', ts: 10000 },
+        { role: 'assistant', text: 'green', ts: 10001 }
+      ]
+    }
+  })
+  const { pane, finish } = track('claude', 1, {
+    structured: false,
+    agentKind: 'claude',
+    boundProviderId: 'claude',
+    boundSessionId: 'session',
+    boundSourcePath: 'session.jsonl',
+    blockSeq: 1,
+    turnOutcome: 'unknown',
+    attention: 'unverified',
+    unreadDone: true
+  })
+  finish()
+  await tick()
+  await tick(1500)
+  await tick(1500)
+  assert.deepEqual(matches, [pane])
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].card.title, '已回复')
+  const done = confirmMatchedTurn(pane, matches[0])
+  assert.equal(done.turnOutcome, 'done')
+  assert.equal(done.attention, 'done')
+  assert.equal(confirmMatchedTurn(done, pane), done)
+  const read = confirmMatchedTurn({ ...pane, attention: null, unreadDone: false }, pane)
+  assert.equal(read.turnOutcome, 'done')
+  assert.equal(read.attention, null)
+  assert.equal(read.unreadDone, false)
+  for (const patch of [
+    { incarnation: 2 },
+    { turnSeq: 2 },
+    { boundSourcePath: 'other.jsonl' },
+    { boundSessionId: 'other' },
+    { status: 'working' },
+    { blockSeq: 2 },
+    { promptPending: true },
+    { attention: 'needs-input' },
+    { turnOutcome: 'cancelled' },
+    { turnOutcome: 'failed' },
+    { settledDoneTurnSeq: 0 }
+  ]) {
+    const changed = { ...pane, ...patch }
+    assert.equal(confirmMatchedTurn(changed, pane), changed)
+  }
+})
+
 test('a newly bound session is pinned, even when the result changes during a history read', async (t) => {
-  const { track, tick, panes, posts } = setup(t)
-  const { pane, finish } = track('a', 1, { structured: false, boundSessionId: null })
+  const matches = []
+  const { track, tick, panes, posts } = setup(t, { matched: (pane) => matches.push(pane) })
+  const { pane, finish } = track('a', 1, { structured: false, boundSessionId: null, turnOutcome: 'unknown' })
   const read = Promise.withResolvers()
   t.mock.method(window.__TAURI_INTERNALS__, 'invoke', (cmd) =>
     cmd === 'preview_session' ? read.promise : Promise.resolve()
@@ -437,6 +495,7 @@ test('a newly bound session is pinned, even when the result changes during a his
   assert.equal(posts.length, 1)
   assert.equal(posts[0].card.title, '跟踪已结束')
   assert.doesNotMatch(JSON.stringify(posts), /private-old/)
+  assert.deepEqual(matches, [])
 })
 
 test('reconnect during a stalled send waits for that send before retrying the same result', async (t) => {

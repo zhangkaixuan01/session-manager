@@ -16,7 +16,7 @@ import {
   moveLeaf,
   updateSplitRatio
 } from './splitTree'
-import { reducePaneStatus } from './desktopNotice'
+import { confirmMatchedTurn, reducePaneStatus } from './desktopNotice'
 import {
   STORAGE_RECENT_DIRS_KEY,
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -174,6 +174,15 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     rememberDir,
     focusPane
   })
+
+  const confirmMatchedReply = useCallback((match: TerminalPaneModel) => {
+    setPanes((prev) => {
+      const target = prev[match.id]
+      if (!target) return prev
+      const updated = confirmMatchedTurn(target, match)
+      return updated === target ? prev : { ...prev, [match.id]: updated }
+    })
+  }, [])
 
   const reportPaneStatus = useCallback(
     (
@@ -353,6 +362,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     forgetDeletedSession,
     removePaneState,
     updatePaneMeta,
+    confirmMatchedReply,
     reportPaneStatus,
     setSplitRatio,
     moveOrSwapPane,

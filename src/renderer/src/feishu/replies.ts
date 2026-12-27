@@ -123,7 +123,8 @@ export class Replies {
     private canShare: (pane: Pane) => boolean = () => true,
     private allowPrompts = preview,
     private cleanBody: (body: string) => string = (body) => body,
-    private settled?: (info: Notice, status: string, complete: boolean, excerpt?: string) => void
+    private settled?: (info: Notice, status: string, complete: boolean, excerpt?: string) => void,
+    private matched?: (pane: Pane) => void
   ) {
     this.history = new ReplyHistory(
       feedback,
@@ -478,6 +479,8 @@ export class Replies {
       t.inbox.pending.length ||
       !samePane(pane, live) ||
       live.status !== 'idle' ||
+      live.promptPending ||
+      live.blockSeq !== pane.blockSeq ||
       live.settledDoneTurnSeq !== t.seq ||
       live.boundSourcePath !== pane.boundSourcePath ||
       live.boundProviderId !== pane.boundProviderId
@@ -495,6 +498,9 @@ export class Replies {
       : !!reply || (live.turnOutcome === 'done' && !t.inbox.cancelRequested)
     if (!success)
       return this.finish(t, 'unknown', '本轮已结束 · 结果未知', '未能核实执行结果。' + fallback)
+    // A matching history entry can confirm a PTY turn even when the CLI only
+    // signalled quiet. Delivery to Feishu is tracked independently.
+    if (!live.structured && reply && live.turnOutcome === 'unknown') this.matched?.(live)
     return this.finish(
       t,
       'done',

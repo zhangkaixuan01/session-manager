@@ -201,7 +201,8 @@ export class Bot {
       (body) => this.images.clean(body),
       (info, status, complete, text = '') => {
         if (info.todo) this.todos.settled(info.todo, status, text, complete, info.id)
-      }
+      },
+      (pane) => data().workspace.confirmMatchedReply(pane)
     )
     this.tasks = new TaskCards(
       this.replies,

@@ -193,6 +193,37 @@ export function reducePaneStatus(
   }
 }
 
+// A React state update may run after an acknowledgement, rebind or restart.
+// Confirm only the exact idle turn that produced the matched history entry.
+export function confirmMatchedTurn(target: TerminalPaneModel, match: TerminalPaneModel) {
+  if (
+    !match.turnSeq ||
+    !match.boundSessionId ||
+    !match.boundSourcePath ||
+    target.id !== match.id ||
+    target.incarnation !== match.incarnation ||
+    target.cwd !== match.cwd ||
+    target.agentKind !== match.agentKind ||
+    target.boundSessionId !== match.boundSessionId ||
+    target.boundProviderId !== match.boundProviderId ||
+    target.boundSourcePath !== match.boundSourcePath ||
+    target.turnSeq !== match.turnSeq ||
+    target.settledDoneTurnSeq !== match.turnSeq ||
+    target.blockSeq !== match.blockSeq ||
+    target.structured ||
+    target.promptPending ||
+    target.status !== 'idle' ||
+    target.turnOutcome !== 'unknown' ||
+    (target.attention && target.attention !== 'unverified')
+  ) return target
+  return reducePaneStatus(target, {
+    nextStatus: 'idle',
+    signal: 'done',
+    turnSeq: match.turnSeq,
+    isPaneBackground: false
+  })
+}
+
 function noticeDedupeKey(pane: TerminalPaneModel, kind: NotifyKind): string {
   return `${pane.id}:${pane.incarnation}:${pane.turnSeq ?? 0}:${kind}:${kind === 'needs-input' ? (pane.blockSeq ?? 0) : 0}`
 }

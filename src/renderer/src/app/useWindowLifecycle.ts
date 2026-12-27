@@ -60,10 +60,10 @@ export function useWindowLifecycle({
         ? `(${needsInputCount} 待确认) `
         : errorCount > 0
           ? `(${errorCount} 失败) `
-          : doneCount > 0
-            ? `(${doneCount} 已完成) `
-            : unverifiedCount > 0
-              ? `(${unverifiedCount} 待核对) `
+          : unverifiedCount > 0
+            ? `(${unverifiedCount} 待核对) `
+            : doneCount > 0
+              ? `(${doneCount} 已完成) `
               : ''
     const nextTitle = `${prefix}Session Manager`
     document.title = nextTitle
