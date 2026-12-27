@@ -388,6 +388,18 @@ test('restore confirmation preserves the exact destination and image label', () 
   assert.match(JSON.stringify(claude), /原生终端.*版本未核验/)
 })
 
+test('possibly running Codex history is hidden and stale restore confirmations cannot launch it', () => {
+  const { state, launcher, data } = fixture()
+  const session = data().allSessions.find((s) => s.sessionId === 's8')
+  const browse = () => launcher.history(undefined, 0, session.title)
+  const confirm = press(browse(), '恢复')
+  session.running = false
+  session.possiblyRunning = true
+  assert.equal(rows(browse()).length, 0)
+  assert.throws(() => press(confirm, '确认恢复'), /会话状态已变化/)
+  assert.deepEqual(state.launches, [])
+})
+
 test('fork rechecks the session project after discovery updates a pending confirmation', () => {
   const { state, launcher, data } = fixture()
   const fork = () => launcher.confirm({ cwd: a, provider: 'codex', title: '接续', fork: state.panes.P })

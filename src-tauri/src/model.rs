@@ -37,6 +37,10 @@ pub struct Session {
     pub resume_command: String,
     pub archived: bool,
     pub running: bool,
+    /// Recent file activity may belong to a CLI without an explicit session ID.
+    /// Use this to guard remote resumes, never to assert that a task is running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub possibly_running: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

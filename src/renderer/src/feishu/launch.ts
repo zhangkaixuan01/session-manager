@@ -348,6 +348,7 @@ export class Launcher {
           s.sessionId === session.sessionId &&
           s.projectDir === cwd &&
           !s.running &&
+          !s.possiblyRunning &&
           !s.archived
       )
     if (session && (!currentSession || ownerOf(workspace.panes, provider, session.sessionId)))

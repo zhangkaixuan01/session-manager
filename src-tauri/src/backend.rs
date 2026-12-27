@@ -199,7 +199,7 @@ impl Backend {
             gemini::rename_file(&path, title)?;
             if sessions::live_gemini(&self.roots).contains(&args.session_id.to_lowercase()) {
                 warnings.push(
-                    "会话正在运行，CLI 后续保存可能覆盖标题；如被覆盖，可结束后再次重命名"
+                    "Gemini 可能仍在使用这条会话。如果标题被覆盖，请在退出 CLI 后再次重命名。"
                         .to_owned(),
                 );
             }
@@ -287,7 +287,7 @@ impl Backend {
             }
         };
         if is_live {
-            return Err("该会话正在运行中，请先退出对应 CLI 或关闭终端窗格后再删除".into());
+            return Err("该会话可能仍在运行。请先退出对应 CLI 或关闭终端窗格，稍后再删除。".into());
         }
 
         let mut extra_candidates = Vec::new();

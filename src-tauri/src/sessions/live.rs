@@ -189,20 +189,31 @@ pub fn ambiguous_use(roots: &Roots, provider: Provider, path: &Path) -> bool {
 }
 
 pub fn live_codex(roots: &Roots) -> HashSet<String> {
-    let mut result = HashSet::new();
-    let candidates = scan_candidate_processes(&["codex", "node", "bun"]);
-    if candidates.is_empty() {
-        return result;
-    }
+    let (mut confirmed, inferred) = codex_activity(roots);
+    confirmed.extend(inferred);
+    confirmed
+}
 
+// Keep directory/time matches for conservative deletion checks, never as proof
+// that a particular historical session is currently running.
+pub(super) fn codex_activity(roots: &Roots) -> (HashSet<String>, HashSet<String>) {
+    codex_activity_from(roots, &scan_candidate_processes(&["codex", "node", "bun"]))
+}
+
+fn codex_activity_from(
+    roots: &Roots,
+    candidates: &[(String, String, Option<String>)],
+) -> (HashSet<String>, HashSet<String>) {
+    let mut confirmed = HashSet::new();
+    let mut inferred = HashSet::new();
     let mut unflagged_codex_cwds: HashSet<String> = HashSet::new();
     let mut has_any_unflagged_codex = false;
 
-    for (name, cmd_joined, cwd) in &candidates {
+    for (name, cmd_joined, cwd) in candidates {
         if name.contains("codex") || cmd_joined.to_ascii_lowercase().contains("codex") {
             let mut found_uuid = false;
             for m in UUID_RE.find_iter(cmd_joined) {
-                result.insert(m.as_str().to_lowercase());
+                confirmed.insert(m.as_str().to_lowercase());
                 found_uuid = true;
             }
             if !found_uuid {
@@ -247,7 +258,7 @@ pub fn live_codex(roots: &Roots) -> HashSet<String> {
                         break;
                     };
                     let sid_lower = sid.to_lowercase();
-                    if result.contains(&sid_lower) {
+                    if confirmed.contains(&sid_lower) {
                         break;
                     }
                     let file_cwd_key =
@@ -272,14 +283,14 @@ pub fn live_codex(roots: &Roots) -> HashSet<String> {
             }
         }
         for (_, sid) in newest_by_cwd.into_values() {
-            result.insert(sid);
+            inferred.insert(sid);
         }
         if let Some((_, sid)) = newest_very_recent {
-            result.insert(sid);
+            inferred.insert(sid);
         }
     }
 
-    result
+    (confirmed, inferred)
 }
 
 fn is_gemini_cli_process(name_lower: &str, cmd_lower: &str) -> bool {
@@ -296,21 +307,32 @@ fn is_gemini_cli_process(name_lower: &str, cmd_lower: &str) -> bool {
 }
 
 pub fn live_gemini(roots: &Roots) -> HashSet<String> {
-    let mut result = HashSet::new();
-    let candidates = scan_candidate_processes(&["gemini", "node", "bun"]);
-    if candidates.is_empty() {
-        return result;
-    }
+    let (mut confirmed, inferred) = gemini_activity(roots);
+    confirmed.extend(inferred);
+    confirmed
+}
 
+// Keep directory/time matches for conservative deletion checks, never as proof
+// that a particular historical session is currently running.
+pub(super) fn gemini_activity(roots: &Roots) -> (HashSet<String>, HashSet<String>) {
+    gemini_activity_from(roots, &scan_candidate_processes(&["gemini", "node", "bun"]))
+}
+
+fn gemini_activity_from(
+    roots: &Roots,
+    candidates: &[(String, String, Option<String>)],
+) -> (HashSet<String>, HashSet<String>) {
+    let mut confirmed = HashSet::new();
+    let mut inferred = HashSet::new();
     let mut unflagged_cwds: HashSet<String> = HashSet::new();
     let mut has_unflagged = false;
 
-    for (name, cmd_joined, cwd) in &candidates {
+    for (name, cmd_joined, cwd) in candidates {
         let cmd_lower = cmd_joined.to_ascii_lowercase();
         if is_gemini_cli_process(name, &cmd_lower) {
             let mut found_uuid = false;
             for m in UUID_RE.find_iter(cmd_joined) {
-                result.insert(m.as_str().to_lowercase());
+                confirmed.insert(m.as_str().to_lowercase());
                 found_uuid = true;
             }
             if !found_uuid {
@@ -342,7 +364,7 @@ pub fn live_gemini(roots: &Roots) -> HashSet<String> {
                 continue;
             };
             let sid_lower = conv.session_id.to_lowercase();
-            if result.contains(&sid_lower) {
+            if confirmed.contains(&sid_lower) {
                 continue;
             }
             let resolved_dir =
@@ -366,12 +388,59 @@ pub fn live_gemini(roots: &Roots) -> HashSet<String> {
             }
         }
         for (_, sid) in newest_by_cwd.into_values() {
-            result.insert(sid);
+            inferred.insert(sid);
         }
         if let Some((_, sid)) = newest_very_recent {
-            result.insert(sid);
+            inferred.insert(sid);
         }
     }
 
-    result
+    (confirmed, inferred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_directory_process_without_uuid_is_only_a_hint_for_codex_and_gemini() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            claude: tmp.path().join("claude"),
+            codex: tmp.path().join("codex"),
+            gemini: tmp.path().join("gemini"),
+            sqlite_home: None,
+        };
+        let cwd = crate::gemini::restore_display_dir(tmp.path().to_str().unwrap());
+        let recent = "11111111-1234-4321-8000-0123456789ab";
+        let resumed = "22222222-1234-4321-8000-0123456789ab";
+        storage::write_new(
+            &roots.codex.join("sessions/rollout.jsonl"),
+            &[serde_json::json!({"type":"session_meta","payload":{"id":recent,"cwd":cwd}})],
+        )
+        .unwrap();
+        storage::write_new(
+            &roots.gemini.join("tmp/demo/chats/session-demo.jsonl"),
+            &[serde_json::json!({"sessionId":recent,"directories":[cwd]})],
+        )
+        .unwrap();
+
+        for cli in ["codex", "gemini"] {
+            let processes = [
+                (cli.into(), cli.into(), Some(cwd.clone())),
+                (
+                    cli.into(),
+                    format!("{cli} --resume {resumed}"),
+                    Some(cwd.clone()),
+                ),
+            ];
+            let (confirmed, inferred) = if cli == "codex" {
+                codex_activity_from(&roots, &processes)
+            } else {
+                gemini_activity_from(&roots, &processes)
+            };
+            assert_eq!(confirmed, HashSet::from([resumed.to_owned()]), "{cli}");
+            assert_eq!(inferred, HashSet::from([recent.to_owned()]), "{cli}");
+        }
+    }
 }

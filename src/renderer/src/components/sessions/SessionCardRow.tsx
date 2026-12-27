@@ -194,7 +194,10 @@ export const SessionCardRow = memo(function SessionCardRow({
                 已打开
               </span>
             ) : (
-              <span className="font-mono text-[10.5px] leading-none tabular-nums text-[var(--sm-faint)]">
+              <span
+                title={session.possiblyRunning ? '检测到近期活动，暂时无法确认这条会话是否还在运行。' : undefined}
+                className="font-mono text-[10.5px] leading-none tabular-nums text-[var(--sm-faint)]"
+              >
                 {formatCompactTime(session.lastActiveAt ?? session.createdAt)}
               </span>
             )}

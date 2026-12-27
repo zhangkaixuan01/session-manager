@@ -1,6 +1,6 @@
 use super::cache::{content_revision, Cache, CachedFile};
+use super::live::{codex_activity, gemini_activity, live};
 use super::{basename, candidate, editable_title, mtime, session_excerpt, session_file_id, text};
-use super::{live, live_codex, live_gemini};
 use crate::db;
 use crate::model::{Provider, Result, Session};
 use crate::storage::{self, Roots};
@@ -83,10 +83,10 @@ pub(crate) fn scan_checked(
     } else {
         HashMap::new()
     };
-    let running = match provider {
-        Provider::Claude => live(roots),
-        Provider::Codex => live_codex(roots),
-        Provider::Gemini => live_gemini(roots),
+    let (running, possible) = match provider {
+        Provider::Claude => (live(roots), HashSet::new()),
+        Provider::Codex => codex_activity(roots),
+        Provider::Gemini => gemini_activity(roots),
     };
     let paths = session_files(roots, provider, issues);
     let seen_roots = roots.session_roots(provider);
@@ -172,8 +172,10 @@ pub(crate) fn scan_checked(
                         .map(|d| session_excerpt(&basename(d), 160));
                 }
             }
-            session.running = running.contains(&session.session_id)
-                || running.contains(&session.session_id.to_lowercase());
+            let session_id = session.session_id.to_ascii_lowercase();
+            session.running =
+                running.contains(&session.session_id) || running.contains(&session_id);
+            session.possibly_running = !session.running && possible.contains(&session_id);
             if provider == Provider::Codex {
                 if let Some(title) = overrides
                     .get(&session.session_id)
@@ -476,6 +478,7 @@ fn scan_record(
             .components()
             .any(|c| c.as_os_str() == "archived_sessions"),
         running: false,
+        possibly_running: false,
     }))
 }
 

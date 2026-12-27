@@ -38,6 +38,8 @@ export interface SessionMeta {
   archived: boolean
   /** 会话正在运行 */
   running: boolean
+  /** 仅有近期文件活动等间接证据，远程恢复仍须避开该会话。 */
+  possiblyRunning?: boolean
 }
 
 export interface PreviewMessage {

@@ -53,9 +53,10 @@ export function RenameDialog({
             名称未保存，请重试。
           </p>
         )}
-        {running && (
+        {(running || session.possiblyRunning) && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-500 dark:text-amber-300">
-            该会话正在运行，CLI 退出时可能写入新内容；如被覆盖可结束后再次修改。
+            {running ? '该会话正在运行。' : 'CLI 可能仍在使用这条会话。'}
+            如果标题被覆盖，请在退出 CLI 后再次修改。
           </div>
         )}
         <div className="space-y-1.5">

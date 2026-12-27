@@ -77,7 +77,7 @@ export function recentSessions(
         requiresBindingReview(pane)
       )
         continue
-    } else if (session.running || !installed.includes(providerId)) continue
+    } else if (session.running || session.possiblyRunning || !installed.includes(providerId)) continue
     const project = labels.get(cwd)!
     const savedTitle = sharedSessionTitle(session.title ?? '')
     const title =

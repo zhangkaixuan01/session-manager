@@ -142,6 +142,7 @@ pub(crate) fn scan_with_location(
         resume_command: Provider::Gemini.command(&conv.session_id),
         archived: false,
         running: false,
+        possibly_running: false,
     }))
 }
 
