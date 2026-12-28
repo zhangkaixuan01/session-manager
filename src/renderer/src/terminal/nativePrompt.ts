@@ -1,5 +1,7 @@
 import type { Terminal } from '@xterm/xterm'
+import type { PaneAgentKind } from '@shared/types'
 import { detectNeedsInputPrompt } from './agentStatus'
+import { emptyNativeEditorAt } from './nativeEditor'
 
 const marker = /^\s*[│┃╭]?\s*[›❯>»](?:\s+|$)/u
 const selectedOption = /^\s*[│┃╭]?\s*[›❯>»●]\s*\d+[.)、]\s*/u
@@ -25,6 +27,64 @@ export interface NativePrompt {
   rows: string[]
   wrapped: boolean[]
   top: number
+  emptyRow?: number
+  recoveredRow?: number
+}
+
+const normalized = (s: string) => s.replace(/\s+/gu, ' ').trim()
+
+// A CLI can indent hard-wrapped continuations even inside a word. Only
+// consume a space at a boundary when the original task contains one there.
+function echoEnd(rows: string[], start: number, limit: number, task: string) {
+  if (!rows[start] || !marker.test(rows[start]) || selectedOption.test(rows[start])) return -1
+  let offset = 0
+  for (let i = start; i <= limit; i++) {
+    const part = normalized(i === start ? rows[i].replace(marker, '') : rows[i])
+    if (i !== start && task[offset] === ' ') offset++
+    if (!task.startsWith(part, offset)) return -1
+    offset += part.length
+    if (offset === task.length) return i
+  }
+  return -1
+}
+
+// After a redraw ConPTY can leave the cursor in the footer or mark the
+// editor as a continuation of a full-width separator. Only recover the
+// last visible editor of a settled turn, never a prompt from history.
+function recoveredEditor(term: Terminal, kind: PaneAgentKind, rows: string[], top: number) {
+  const cursor = term.buffer.active.cursorY - top
+  const last = Math.max(cursor, rows.findLastIndex((s) => s.trim()))
+  for (let i = last; i >= Math.max(0, last - 6); i--) {
+    const line = rows[i]
+    if (looksInteractive(line) || question.test(line)) return
+    if (!marker.test(line)) continue
+    if (i > cursor + 6 || rows.slice(cursor, i).some((s) => !/^[\s─]*$/u.test(s))) return
+    return emptyNativeEditorAt(term, kind, top + i, true) ? top + i : undefined
+  }
+}
+
+// With a parked cursor we cannot use its position to delimit the paste.
+// Require the exact echo in the same editor, followed by its boundary.
+function recoveredEcho(rows: string[], start: number, before: NativePrompt, task: string) {
+  const end = echoEnd(rows, start, rows.length - 1, task)
+  if (end < 0) return -1
+  const old = start - before.top
+  const previous = before.rows[old]
+  if (rows[start][0] !== previous[0] || rows[start] === previous) return -1
+  // In a compact Codex window the footer itself can be the next line.
+  // An extra draft line must not be mistaken for part of that footer.
+  const boundary = (before.rows[old + 1] ?? '').trim()
+  if (boundary !== (rows[end + 1] ?? '').trim()) return -1
+  if (rows.slice(end + 1).some((s) => marker.test(s) || looksInteractive(s) || question.test(s))) {
+    return -1
+  }
+  return end
+}
+
+interface Inspection {
+  settledKind?: PaneAgentKind
+  before?: NativePrompt
+  paste?: string
 }
 
 // xterm renders a mixture of scrollback, a live editor and modal controls.
@@ -33,52 +93,57 @@ export interface NativePrompt {
 // The only exception is a verified echo of this exact paste in the editor.
 export function inspectNativePrompt(
   term: Terminal,
-  before?: NativePrompt,
-  paste = ''
+  { settledKind, before, paste = '' }: Inspection = {}
 ): NativePrompt {
   const b = term.buffer.active
   const top = paste ? 0 : Math.max(0, b.cursorY - 9)
-  const cursor = b.cursorY - top
+  let cursor = b.cursorY - top
   const rows: string[] = []
   const wrapped: boolean[] = []
-  for (let y = top; y < Math.min(term.rows, b.cursorY + 7); y++) {
+  const limit = settledKind ? term.rows : Math.min(term.rows, b.cursorY + 7)
+  for (let y = top; y < limit; y++) {
     const row = b.getLine(b.baseY + y)
     rows.push(row?.translateToString(true) ?? '')
     wrapped.push(!!row?.isWrapped)
   }
   let start = cursor
   while (start > 0 && wrapped[start]) start--
-  const normalized = (s: string) => s.replace(/\s+/gu, ' ').trim()
-  // Hard line breaks in a pasted message need not be xterm soft wraps.
-  // Only span multiple lines if their combined text matches the pasted task.
+  // A multi-line paste can scroll the editor up. Prefer the ordinary
+  // cursor-terminated echo before considering a parked cursor.
+  const task = normalized(paste)
   let echo = false
-  if (before && paste) {
-    const task = normalized(paste)
+  let recoveredRow = before?.recoveredRow
+  if (before && task && recoveredRow === undefined) {
     for (let y = start; y >= 0; y--) {
-      if (!marker.test(rows[y]) || selectedOption.test(rows[y])) continue
-      // A CLI can indent hard-wrapped continuations even inside a word.
-      // Match one row at a time. Only consume a space at a row boundary
-      // when the original task contains one there.
-      let offset = 0
-      for (let i = y; i <= cursor; i++) {
-        const part = normalized(i === y ? rows[i].replace(marker, '') : rows[i])
-        if (i !== y && task[offset] === ' ') offset++
-        if (!task.startsWith(part, offset)) {
-          offset = -1
-          break
-        }
-        offset += part.length
-      }
-      if (offset === task.length) {
+      if (echoEnd(rows, y, cursor, task) === cursor) {
         start = y
         echo = true
         break
       }
     }
   }
+  // If the cursor moved away during paste, only the editor verified
+  // before writing is a candidate. Never look for a new one in history.
+  if (settledKind && !marker.test(rows[start]) && recoveredRow === undefined) {
+    recoveredRow = before ? before.emptyRow : recoveredEditor(term, settledKind, rows, top)
+  }
+  const emptyRow =
+    settledKind && paste && !before && emptyNativeEditorAt(term, settledKind, b.cursorY, true)
+      ? b.cursorY
+      : undefined
+  if (recoveredRow !== undefined) {
+    start = cursor = recoveredRow - top
+    wrapped[start] = false
+    if (before) {
+      const end = recoveredEcho(rows, start, before, task)
+      if (end < 0) return { editor: false, blocked: false, rows, wrapped, top }
+      cursor = end
+      echo = true
+    }
+  }
   const line = rows[start] ?? ''
   const editor = marker.test(line) && !selectedOption.test(line)
-  const visible = { editor, rows, wrapped, top }
+  const visible = { editor, rows, wrapped, top, emptyRow, recoveredRow }
   // Read logical lines. A soft wrap may split either a word or a space
   // trimmed by translateToString(true). Hard breaks remain independent.
   let nearest = true
@@ -92,6 +157,9 @@ export function inspectNativePrompt(
     if (parts.every((s) => !s.trim())) continue
     const variants = parts.length === 1 ? parts : [parts.join(''), parts.join(' ')]
     if (editor && last < start) {
+      // A separator framing a recovered editor is not an answer. Check
+      // the nearest content above it for a pending confirmation.
+      if (nearest && recoveredRow !== undefined && parts.every((s) => /^[\s─]*$/u.test(s))) continue
       if (nearest && variants.some((s) => question.test(s))) return { ...visible, blocked: true }
       nearest = false
       if (

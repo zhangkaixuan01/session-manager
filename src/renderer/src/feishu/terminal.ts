@@ -76,6 +76,29 @@ export function needsAttention(p: Pane) {
   )
 }
 
+function settledKind(p: Pane) {
+  return p.turnSeq && p.settledDoneTurnSeq === p.turnSeq ? p.agentKind : undefined
+}
+
+// A final redraw and a follow-up can arrive in the same event loop turn.
+// Wait for the parser, not the next animation frame of a hidden window.
+// This is only a read barrier. The caller still checks the live pane again.
+export function waitForRedraw(p: Pane) {
+  const target = targets.get(p.id)
+  if (!target?.activity.outputPending) return
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      parsed.dispose()
+      resolve()
+    }
+    const timer = setTimeout(finish, 450)
+    const parsed = target.term.onWriteParsed(() => {
+      if (!target.activity.outputPending) finish()
+    })
+  })
+}
+
 export function unavailable(p: Pane): string | null {
   if (p.agentKind === 'shell' || p.status === 'exited') return '已退出'
   if (needsAttention(p)) return '待本机确认'
@@ -91,14 +114,15 @@ export function unavailable(p: Pane): string | null {
     if (phase === 'idle') return null
     return phase === 'working' ? '运行中' : '未就绪'
   }
-  const prompt = inspectNativePrompt(term)
+  const prompt = inspectNativePrompt(term, { settledKind: settledKind(p) })
   if (prompt.blocked) return '待本机确认'
   if (paneInfo(p)?.interrupted?.seq === a.turnSeq) return '请在本机检查输入'
   if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind))
     return '本机正在输入'
   if ((p.turnSeq ?? 0) > 0 && (p.settledDoneTurnSeq ?? 0) < (p.turnSeq ?? 0)) return '等待本轮结束'
-  if (a.outputPending || !term.modes.bracketedPasteMode || !prompt.editor)
-    return '等待输入提示'
+  if (a.outputPending) return '等待终端刷新'
+  if (!term.modes.bracketedPasteMode) return '等待粘贴模式'
+  if (!prompt.editor) return '等待输入提示'
   return null
 }
 
@@ -262,7 +286,9 @@ export async function submit(
   }
   const before = a.turnSeq
   const decisionEpoch = a.decisionEpoch
-  const editor = inspectNativePrompt(target.term, undefined, text)
+  const inspection = { settledKind: settledKind(p), paste: text }
+  const editor = inspectNativePrompt(target.term, inspection)
+  if (!editor.editor || editor.blocked) throw Error('终端状态已变化，未发送。请核对输入提示。')
   target.pending = true
   try {
     await invoke('feishu_input', { ...args, text, onPrompt: new Channel() })
@@ -275,11 +301,12 @@ export async function submit(
   // Keep the paste and Enter separate for TUIs with paste detection. Recheck
   // the incarnation and abort if local typing, exit or a permission prompt intervened.
   await new Promise((r) => setTimeout(r, 260))
+  if (a.outputPending && targets.get(p.id) === target) await waitForRedraw(p)
   target.pending = false
   const current = latestRef.current.pane
   const after =
     !a.disposed && targets.get(p.id) === target
-      ? inspectNativePrompt(target.term, editor, text)
+      ? inspectNativePrompt(target.term, { ...inspection, before: editor })
       : undefined
   if (
     !live() ||

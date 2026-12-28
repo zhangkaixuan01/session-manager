@@ -18,7 +18,7 @@ import {
   type Card
 } from './cards'
 import { samePane, Replies, Feedback, type ReactTo } from './replies'
-import { escapePane, submit, unavailable, validPrompt } from './terminal'
+import { escapePane, submit, unavailable, validPrompt, waitForRedraw } from './terminal'
 import type { TodoPort } from './todos'
 import { Launcher, type Launch } from './launch'
 import { Receipts, type Send } from './delivery'
@@ -74,6 +74,25 @@ export interface Request {
   text: string
   todo?: TodoItem
   todoVersion?: symbol
+}
+
+function retryHint(state: string) {
+  switch (state) {
+    case '正在启动':
+      return '已为首条任务预留此会话。请等首条完成后再重试，或重选会话。'
+    case '待你回答':
+      return '点「待处理」回答后重试。'
+    case '待本机确认':
+      return '请先在电脑上处理确认。'
+    case '等待终端刷新':
+      return '终端还在刷新。稍后发「#」查看状态，空闲后再重试。'
+    case '等待粘贴模式':
+      return '终端尚未开启安全粘贴。请在电脑上检查 CLI 是否已就绪。'
+    case '等待输入提示':
+      return '未识别到输入框。请在电脑上切回该窗格，确认已回到对话输入框后重试。'
+    default:
+      return '可改发其他会话，或等空闲后重试。'
+  }
 }
 
 export class Bot {
@@ -545,18 +564,37 @@ export class Bot {
       !!p.boundSessionId
     )
   }
-  private route(
+  private async route(
     snapshot: Pane,
     request?: Request,
     options: { previewOnly?: boolean; page?: number; refresh?: () => Card } = {}
-  ): Card | Promise<Card> {
-    const p = this.targets.resolve(snapshot)
+  ): Promise<Card> {
+    let p = this.targets.resolve(snapshot)
+    let state = this.state(p)
+    if (request && p.turnSeq && state === '等待终端刷新') {
+      const selection = this.targets.epoch
+      const disconnected = this.disconnectedAt
+      const deadline = Date.now() + 1000
+      await waitForRedraw(p)
+      if (
+        !this.live() ||
+        !this.online ||
+        exitInProgress() ||
+        Date.now() > deadline ||
+        disconnected !== this.disconnectedAt ||
+        selection !== this.targets.epoch
+      ) {
+        this.feedback.set(request.receipt, 'failed')
+        throw Error('等待刷新超时或会话已变化，未发送。请重新核对。')
+      }
+      p = this.targets.resolve(snapshot)
+      state = this.state(p)
+    }
     if (request) {
       this.validate(request)
       if (snapshot.turnSeq !== p.turnSeq || snapshot.boundSessionId !== p.boundSessionId)
         return this.verify(request, '会话已进入另一轮或关联已改变，未发送。请重新核对。')
     }
-    const state = this.state(p)
     if (!this.targets.canShare(p)) throw Error('会话关联已改变，需在本机重新核对。任务未发送。')
     if (state === '仅查看' || (!capabilities(p).writable && !this.queue.starting(p))) {
       if (p.agentKind === 'shell') throw Error('普通终端不能接收飞书任务。')
@@ -593,15 +631,7 @@ export class Bot {
       source,
       destination,
       short(request.label ?? request.text, 120),
-      offered
-        ? '启动后会发来预览。'
-        : state === '正在启动'
-          ? '已为首条任务预留此会话。请等首条完成后再重试，或重选会话。'
-          : state === '待你回答'
-            ? '点「待处理」回答后重试。'
-            : state === '待本机确认'
-              ? '请先在电脑上处理确认。'
-              : '可改发其他会话，或等空闲后重试。',
+      offered ? '启动后会发来预览。' : retryHint(state),
       [button('仅重试到 ' + this.targets.number(p), () => this.retry(p, request))],
       [
         ...(!this.queue.starting(p) ? [button('保留到空闲', () => this.hold(p, request))] : []),

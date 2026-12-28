@@ -1231,6 +1231,74 @@ for (const engine of Object.keys(engines)) {
   })
 }
 
+// Exercise xterm's real wrap flags, cursor addressing and paste echo. Changing
+// only the title/OSC between turns leaves the first editor intact forever.
+for (const engine of ['codex', 'claude']) {
+  for (const platform of ['win', 'mac']) {
+    test('term-feishu-local-' + engine + '-redraw-' + platform, async (p) => {
+      const { send, pane, id } = await localAgent(p, engine)
+      await p.evaluate((kind) => {
+        const s = state
+        const codex = kind === 'codex'
+        const bar = '─'.repeat(s.lastLaunch.cols)
+        const padding = ' '.repeat(s.lastLaunch.cols)
+        const marker = codex ? '› ' : '❯\u00a0'
+        const hint = codex ? '\x1b[2mAsk Codex to do anything\x1b[0m' : ''
+        const footer = codex ? '  ? for shortcuts' : '  manual mode on'
+        s.redraw = (mode, text = '') => {
+          s.mode = mode
+          // A full-width redraw without CRLF marks the next row as
+          // wrapped. The footer can also be the last addressed line.
+          s.output(
+            '\x1b[2J\x1b[H' + marker + '之前的任务\r\n上一轮回复\r\n' +
+            (codex ? padding : bar) + (mode === 'wrap' ? '' : '\r\n') +
+            marker + (text || hint) + '\r\n' + (codex ? '' : bar) +
+            '\r\n' + footer + (mode === 'wrap' ? '\x1b[4;3H' : '')
+          )
+        }
+        const api = window.__TAURI_INTERNALS__
+        const invoke = api.invoke
+        api.invoke = async (cmd, args) => {
+          if (cmd === 'feishu_input' && args.text && s.mode) s.redraw(s.mode, args.text)
+          return invoke(cmd, args)
+        }
+      }, engine)
+      const turns = ['第一轮', '第二轮', '第三轮']
+      for (const [i, text] of turns.entries()) {
+        await p.evaluate(([i, text]) => {
+          if (i === 2) state.redraw('footer')
+          state.bot('text', text)
+        }, [i, text])
+        await p.waitForFunction((n) => state.sent.length === n, 2 * (i + 1))
+        await p.evaluate(([text, kind]) => {
+          state.detect = {
+            providerId: kind, sessionId: 'demo-' + kind, sourcePath: '/demo/reply.jsonl', title: '测试'
+          }
+          state.reply = [
+            { role: 'user', text, ts: Date.now() },
+            { role: 'assistant', text: '已收到' + text }
+          ]
+          state.agentStatus('working')
+        }, [text, engine])
+        await workingIcon(pane).waitFor()
+        await p.evaluate((i) => {
+          state.redraw(i === 0 ? 'wrap' : 'footer')
+          state.agentStatus('done')
+        }, i)
+        await p.waitForFunction((text) => state.messages.at(-1)?.includes?.('已收到' + text), text)
+        assert.match(await send('text', '#'), /· 空闲/)
+      }
+      await p.evaluate(() => {
+        state.output('\r\n› 1. Yes, allow once')
+        state.bot('text', '不能替我确认')
+      })
+      await p.waitForFunction(() => state.messages.at(-1)?.header?.title.content === '未发送 · 待本机确认')
+      assert.deepEqual(await p.evaluate(() => state.sent.map((s) => [s.paneId, s.text])),
+        turns.flatMap((text) => [[id, text], [id, null]]))
+    })
+  }
+}
+
 test('term-feishu-local-codex-real-local-turn', async (p) => {
   const { send, pane } = await localAgent(p)
   const input = pane.locator('.xterm-helper-textarea')

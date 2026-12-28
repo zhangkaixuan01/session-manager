@@ -1,6 +1,7 @@
 import type { Terminal } from '@xterm/xterm'
 import type { PaneAgentKind } from '@shared/types'
 import { isCursorNavigation } from '../agentStatus'
+import { emptyNativeEditorAt } from '../nativeEditor'
 
 // Backspace, line/word deletion, navigation and forward delete.
 const EDIT_KEYS = new Set(['\x7f', '\b', '\x15', '\x17', '\x0b', '\x1b[3~'])
@@ -63,25 +64,10 @@ export class TerminalDraft {
 
   emptyEditor(term: Terminal, kind: PaneAgentKind) {
     const b = term.buffer.active
-    const row = b.baseY + b.cursorY
-    const line = b.getLine(row)
-    if (!line || line.isWrapped) return false
-    const text = line.translateToString(true)
-    const cursor = line.getCell(b.cursorX)
-    if (kind === 'codex') {
-      return b.cursorX === 2 && !!cursor?.isDim() && text === '› Ask Codex to do anything'
-    }
-    // Never interpret one blank line in a multi-line draft as an empty editor.
-    const rule = (y: number) => /^─{3,}$/u.test(b.getLine(y)?.translateToString(true).trim() ?? '')
-    if (!cursor || !rule(row - 1) || !rule(row + 1)) return false
-    if (kind === 'claude') {
-      // Opening the desktop review dialog blurs xterm. Claude removes the
-      // inverse cursor cell on blur, leaving just the marker and NBSP.
-      return b.cursorX === 2 && (cursor.isInverse() ? /^❯[ \u00a0] $/u.test(text) : text === '❯\u00a0')
-    }
-    if (kind === 'gemini') {
-      return !!cursor.isInverse() && b.cursorX === 3 && text === ' >   Type your message or @path/to/file'
-    }
-    return false
+    return (
+      b.cursorX === (kind === 'gemini' ? 3 : 2) &&
+      !b.getLine(b.baseY + b.cursorY)?.isWrapped &&
+      emptyNativeEditorAt(term, kind, b.cursorY)
+    )
   }
 }

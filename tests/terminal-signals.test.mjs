@@ -230,6 +230,164 @@ test('native submit never presses Enter while xterm still has queued output', as
   assert.deepEqual(writes, ['你好'])
 })
 
+function afterRedraw(t, onPaste = () => {}) {
+  const env = fixture(t, onPaste)
+  const { lines, current, term, activity } = env
+  activity.advanceTurn()
+  current.onStatusChange('demo', 'idle', null, false, 'done', 1)
+  lines.splice(0, lines.length, '❯ first', 'answer', '────────', '❯\u00a0', '────────', '  manual mode on')
+  term.buffer.active.cursorY = 5
+  return env
+}
+
+test('a parked cursor never recovers an old prompt, menu or draft as an empty editor', async (t) => {
+  const { lines, term, current, activity, writes, send } = afterRedraw(t)
+  const pane = current.pane
+  assert.equal(unavailable(pane), null)
+  assert.equal(unavailable({ ...pane, turnSeq: 0, settledDoneTurnSeq: 0 }), '等待输入提示')
+  assert.equal(unavailable({ ...pane, settledDoneTurnSeq: 0 }), '等待本轮结束')
+  assert.equal(unavailable({ ...pane, agentKind: 'codex', launchKind: 'codex' }), '等待输入提示')
+  for (const line of ['❯ 草稿', '❯ 1. Yes', '❯\u00a0下一行', '> ', 'Trust this folder?']) {
+    lines[3] = line
+    await assert.rejects(send(), /未发送/)
+  }
+  lines[3] = '❯\u00a0'
+  lines[4] = '  草稿的下一行'
+  await assert.rejects(send(), /未发送/)
+  lines[4] = '────────'
+  lines[5] = 'Press Enter to continue'
+  await assert.rejects(send(), /未发送/)
+  lines[5] = '  manual mode on'
+  term.modes.bracketedPasteMode = false
+  assert.equal(unavailable(pane), '等待粘贴模式')
+  await assert.rejects(send(), /未发送/)
+  term.modes.bracketedPasteMode = true
+  activity.outputPending = true
+  assert.equal(unavailable(pane), '等待终端刷新')
+  await assert.rejects(send(), /未发送/)
+  activity.outputPending = false
+  term.input('x')
+  activity.lastUserInputAt = 0
+  assert.equal(unavailable(pane), '本机正在输入')
+  await assert.rejects(send(), /未发送/)
+  assert.deepEqual(writes, [])
+})
+
+test('a plain Codex placeholder needs the footer and cannot override a local edit', async (t) => {
+  const { current, term, lines, activity, send, writes } = afterRedraw(t)
+  const pane = current.pane
+  pane.agentKind = pane.launchKind = 'codex'
+  const b = term.buffer.active
+  const original = b.getLine
+  b.getLine = (y) => y === 3 ? { ...original(y), getCell: () => ({ isDim: () => false }) } : original(y)
+  lines.splice(2, 4, '', '› Ask Codex to do anything', '', '')
+  assert.equal(unavailable(pane), '等待输入提示')
+  lines[5] = '  ? for shortcuts'
+  assert.equal(unavailable(pane), null)
+  lines[3] = '› unfinished'
+  await assert.rejects(send(), /未发送/)
+  lines[3] = '› Ask Codex to do anything'
+  term.input('\x1b[A')
+  term.parsed()
+  activity.lastUserInputAt = 0
+  assert.equal(unavailable(pane), '本机正在输入')
+  await assert.rejects(send(), /未发送/)
+  assert.deepEqual(writes, [])
+})
+
+test('a recovered Claude editor cannot hide a question behind its separator', async (t) => {
+  const { lines, send, writes } = afterRedraw(t)
+  lines[1] = 'Press Enter to continue'
+  await assert.rejects(send(), /未发送/)
+  assert.deepEqual(writes, [])
+})
+
+for (const extra of [false, true]) {
+  test('a recovered compact Codex editor checks the line before its footer, extra=' + extra, async (t) => {
+    const { current, lines, send, writes } = afterRedraw(t, (rows) => {
+      rows[3] = '› 你好'
+      if (extra) rows.splice(4, 0, '  其他文字')
+    })
+    current.pane.agentKind = current.pane.launchKind = 'codex'
+    lines.splice(2, 4, '', '› Ask Codex to do anything', '  ? for shortcuts', '')
+    if (extra) {
+      await assert.rejects(send(), /未按回车/)
+      assert.deepEqual(writes, ['你好'])
+    } else {
+      const { delivery } = await send()
+      delivery.close()
+      assert.deepEqual(writes, ['你好', null])
+    }
+  })
+}
+
+for (const [name, change] of [
+  ['no echo', () => {}],
+  ['partial echo', (lines) => { lines[3] = '❯ 你' }],
+  ['old echo', (lines) => { lines[0] = '❯ 你好' }],
+  ['different prompt', (lines) => { lines[3] = '> 你好' }],
+  ['extra draft line', (lines) => lines.splice(3, 1, '❯ 你好', '  其他文字')],
+  ['new menu', (lines) => lines.splice(3, 3, '❯ 你好', '────────', '› 1. Yes')],
+  ['new question', (lines) => lines.splice(1, 3, 'Trust this folder?', '────────', '❯ 你好')]
+]) {
+  test('a parked cursor withholds Enter after ' + name, async (t) => {
+    const { send, writes, current } = afterRedraw(t, change)
+    await assert.rejects(send(), /未按回车/)
+    assert.deepEqual(writes, ['你好'])
+    assert.equal(paneInfo(current.pane)?.interrupted?.stage, 'pasted')
+    assert.match(unavailable(current.pane), /请在本机检查输入|待本机确认/)
+  })
+}
+
+test('a parked cursor accepts only the matching multiline echo at the recovered editor', async (t) => {
+  const { send, writes, term } = afterRedraw(t, (lines) => {
+    lines.splice(3, 1, '❯ 检查文案', '  Allow once')
+    term.buffer.active.cursorY++
+  })
+  const text = '检查文案\nAllow once'
+  const { delivery } = await send(text)
+  delivery.close()
+  assert.deepEqual(writes, [text, null])
+})
+
+test('a redraw can park the cursor after the paste but before Enter', async (t) => {
+  const { send, writes, term } = afterRedraw(t, (lines) => {
+    lines[3] = '❯ 你好'
+    term.buffer.active.cursorY = 5
+  })
+  term.buffer.active.cursorY = 3
+  const { delivery } = await send()
+  delivery.close()
+  assert.deepEqual(writes, ['你好', null])
+})
+
+test('a normal multiline paste can scroll the editor up on a later turn', async (t) => {
+  const { send, writes, term } = afterRedraw(t, (lines) => {
+    lines.splice(0, 6, 'answer', '────────', '❯ 检查文案', '  Allow once', '────────', '  manual mode on')
+  })
+  term.buffer.active.cursorY = 3
+  const text = '检查文案\nAllow once'
+  const { delivery } = await send(text)
+  delivery.close()
+  assert.deepEqual(writes, [text, null])
+})
+
+test('a late redraw completes before Enter, with local typing still protected', async (t) => {
+  const { send, writes, activity, term } = fixture(t, () => {
+    activity.outputPending = true
+  })
+  term.onWriteParsed = (cb) => {
+    queueMicrotask(() => {
+      term.input('x')
+      activity.outputPending = false
+      cb()
+    })
+    return { dispose() {} }
+  }
+  await assert.rejects(send(), /未按回车/)
+  assert.deepEqual(writes, ['你好'])
+})
+
 test('a bare input prompt immediately after a trust question is not a safe editor', (t) => {
   const { current, lines } = fixture(t)
   lines[0] = 'Trust this folder?'

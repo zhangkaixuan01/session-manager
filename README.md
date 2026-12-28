@@ -22,15 +22,15 @@
 
 **只用一个 CLI 也能上手。** Session Manager 会读取已有的本地会话。要新建或继续对话，请在电脑上安装并登录对应的 CLI，沿用它的账号、额度和权限。
 
-| 平台 | [v1.3.0](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.0) | 安装方式 |
+| 平台 | [v1.3.1](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.1) | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [下载安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.0/session-manager-1.3.0-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
-| Windows x64 | [下载便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.0/session-manager-portable-1.3.0.exe) | 直接运行，需要系统已安装 WebView2 |
-| macOS · Apple Silicon | [下载 DMG](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.0/Session.Manager_1.3.0_aarch64.dmg) | 打开镜像，将应用拖入「应用程序」 |
+| Windows x64 | [下载安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.1/session-manager-1.3.1-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
+| Windows x64 | [下载便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.1/session-manager-portable-1.3.1.exe) | 直接运行，需要系统已安装 WebView2 |
+| macOS · Apple Silicon | [下载 DMG](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.1/Session.Manager_1.3.1_aarch64.dmg) | 打开镜像，将应用拖入「应用程序」 |
 
 应用本身无需另装 Node.js 或 Rust。macOS 包使用 ad-hoc 签名，未经 Apple 公证。首次打开如被拦截，请先核实下载来源和校验值，再到「系统设置 → 隐私与安全性」查看打开选项。Intel Mac 可[从源码构建](#本地开发)。
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.0/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.1/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 ## 使用
 
