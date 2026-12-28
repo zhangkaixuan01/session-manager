@@ -76,8 +76,17 @@ export function needsAttention(p: Pane) {
   )
 }
 
-function settledKind(p: Pane) {
-  return p.turnSeq && p.settledDoneTurnSeq === p.turnSeq ? p.agentKind : undefined
+// A restored PTY starts at turn zero even if its transcript contains many
+// messages. A background CLI may not re-address the editor until focus-in.
+function editorRecovery(p: Pane, target: Target) {
+  const turn = p.turnSeq ?? 0
+  if (p.status !== 'idle' || target.activity.turnSeq !== turn) return
+  if (turn > 0) {
+    if (p.settledDoneTurnSeq === turn) return { kind: p.agentKind, initial: false }
+    return
+  }
+  if (!target.activity.spawned || (p.agentKind !== 'codex' && p.agentKind !== 'claude')) return
+  return { kind: p.agentKind, initial: true }
 }
 
 // A final redraw and a follow-up can arrive in the same event loop turn.
@@ -114,7 +123,7 @@ export function unavailable(p: Pane): string | null {
     if (phase === 'idle') return null
     return phase === 'working' ? '运行中' : '未就绪'
   }
-  const prompt = inspectNativePrompt(term, { settledKind: settledKind(p) })
+  const prompt = inspectNativePrompt(term, { recovery: editorRecovery(p, target) })
   if (prompt.blocked) return '待本机确认'
   if (paneInfo(p)?.interrupted?.seq === a.turnSeq) return '请在本机检查输入'
   if (Date.now() - a.lastUserInputAt < 1000 || a.draft.present(term, p.agentKind))
@@ -286,7 +295,7 @@ export async function submit(
   }
   const before = a.turnSeq
   const decisionEpoch = a.decisionEpoch
-  const inspection = { settledKind: settledKind(p), paste: text }
+  const inspection = { recovery: editorRecovery(p, target), paste: text }
   const editor = inspectNativePrompt(target.term, inspection)
   if (!editor.editor || editor.blocked) throw Error('终端状态已变化，未发送。请核对输入提示。')
   target.pending = true

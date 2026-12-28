@@ -4,7 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit'
 import type { TerminalPaneModel } from '@shared/types'
 import { api } from '../../api'
 import type { LivePaneRef, PaneRect } from './paneTypes'
-import { DARK_XTERM_THEME, LIGHT_XTERM_THEME, FONT_FAMILY } from './xtermView'
+import { DARK_XTERM_THEME, LIGHT_XTERM_THEME } from './xtermView'
 
 export function useTerminalViewport({
   pane,
@@ -79,15 +79,14 @@ export function useTerminalViewport({
     return () => cardEl.removeEventListener('wheel', onWheel, { capture: true })
   }, [])
 
-  // Dynamic xterm theme & fontSize sync without restarting terminal
+  // xterm selects the appropriate atlas on font/theme changes. WebGL shares
+  // it across matching terminals, so clearing it here would invalidate the
+  // glyph positions cached by other panes without notifying their renderers.
   useEffect(() => {
     const term = termRef.current
     if (!term) return
-    term.options.fontFamily = FONT_FAMILY
     term.options.fontSize = fontSize
-    term.options.lineHeight = 1.32
     term.options.theme = useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME
-    term.clearTextureAtlas()
     try {
       fitRef.current?.fit()
       if (term.cols !== lastPtySizeRef.current.cols || term.rows !== lastPtySizeRef.current.rows) {
@@ -100,9 +99,10 @@ export function useTerminalViewport({
   }, [pane.id, useDarkSurface, fontSize])
 
   // Refit xterm whenever bounding rect or visibility changes (32ms throttled during continuous splitter drag; deduplicated cols/rows)
+  const repaintOnShow = useRef(false)
   useEffect(() => {
     if (!visible) {
-      termRef.current?.clearTextureAtlas()
+      repaintOnShow.current = true
       return
     }
     if (!rect || rect.width < 40 || rect.height < 40) return
@@ -114,6 +114,12 @@ export function useTerminalViewport({
       if (!fit || !term) return
       try {
         fit.fit()
+        // Restoring a hidden pane can leave cols/rows unchanged. Repaint
+        // only its viewport even when fit() did not trigger a resize.
+        if (repaintOnShow.current) {
+          term.refresh(0, term.rows - 1)
+          repaintOnShow.current = false
+        }
         if (
           term.cols !== lastPtySizeRef.current.cols ||
           term.rows !== lastPtySizeRef.current.rows

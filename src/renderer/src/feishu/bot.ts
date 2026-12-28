@@ -89,7 +89,7 @@ function retryHint(state: string) {
     case '等待粘贴模式':
       return '终端尚未开启安全粘贴。请在电脑上检查 CLI 是否已就绪。'
     case '等待输入提示':
-      return '未识别到输入框。请在电脑上切回该窗格，确认已回到对话输入框后重试。'
+      return '暂未识别到对话输入框。稍后重试，或点「保留到空闲」。若一直未就绪，请检查电脑端是否在等待登录或确认。'
     default:
       return '可改发其他会话，或等空闲后重试。'
   }
@@ -571,7 +571,7 @@ export class Bot {
   ): Promise<Card> {
     let p = this.targets.resolve(snapshot)
     let state = this.state(p)
-    if (request && p.turnSeq && state === '等待终端刷新') {
+    if (request && state === '等待终端刷新') {
       const selection = this.targets.epoch
       const disconnected = this.disconnectedAt
       const deadline = Date.now() + 1000

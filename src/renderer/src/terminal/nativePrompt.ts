@@ -5,6 +5,7 @@ import { emptyNativeEditorAt } from './nativeEditor'
 
 const marker = /^\s*[│┃╭]?\s*[›❯>»](?:\s+|$)/u
 const selectedOption = /^\s*[│┃╭]?\s*[›❯>»●]\s*\d+[.)、]\s*/u
+const numberedOption = /^\s*[│┃╭]?\s*\d+[.)、]\s*/u
 const trust =
   /trust (?:the |this )?(?:folder|directory|workspace|files)|esc to cancel|confirm you trust|是否信任/i
 // A bare input cursor can belong to a yes/no dialog. Check the question
@@ -48,18 +49,26 @@ function echoEnd(rows: string[], start: number, limit: number, task: string) {
   return -1
 }
 
-// After a redraw ConPTY can leave the cursor in the footer or mark the
-// editor as a continuation of a full-width separator. Only recover the
-// last visible editor of a settled turn, never a prompt from history.
-function recoveredEditor(term: Terminal, kind: PaneAgentKind, rows: string[], top: number) {
+interface EditorRecovery {
+  kind: PaneAgentKind
+  initial: boolean
+}
+
+// ConPTY can leave the cursor in the footer or mark the editor as a
+// continuation of a full-width separator. Check only the last visible
+// candidate and stop at a dialog, a draft or an unrecognized marker.
+function recoveredEditor(term: Terminal, recovery: EditorRecovery, rows: string[], top: number) {
   const cursor = term.buffer.active.cursorY - top
-  const last = Math.max(cursor, rows.findLastIndex((s) => s.trim()))
+  const last = rows.findLastIndex((s) => s.trim())
   for (let i = last; i >= Math.max(0, last - 6); i--) {
     const line = rows[i]
     if (looksInteractive(line) || question.test(line)) return
     if (!marker.test(line)) continue
-    if (i > cursor + 6 || rows.slice(cursor, i).some((s) => !/^[\s─]*$/u.test(s))) return
-    return emptyNativeEditorAt(term, kind, top + i, true) ? top + i : undefined
+    if (rows.slice(cursor, i).some((s) => !/^[\s─]*$/u.test(s))) return
+    // A cursor parked in blank padding is not evidence of a live editor.
+    // Require the CLI's own footer there, as on a freshly restored pane.
+    const check = recovery.initial || Math.abs(i - cursor) > 6 ? 'footer' : 'settled'
+    return emptyNativeEditorAt(term, recovery.kind, top + i, check) ? top + i : undefined
   }
 }
 
@@ -82,7 +91,7 @@ function recoveredEcho(rows: string[], start: number, before: NativePrompt, task
 }
 
 interface Inspection {
-  settledKind?: PaneAgentKind
+  recovery?: EditorRecovery
   before?: NativePrompt
   paste?: string
 }
@@ -93,14 +102,14 @@ interface Inspection {
 // The only exception is a verified echo of this exact paste in the editor.
 export function inspectNativePrompt(
   term: Terminal,
-  { settledKind, before, paste = '' }: Inspection = {}
+  { recovery, before, paste = '' }: Inspection = {}
 ): NativePrompt {
   const b = term.buffer.active
-  const top = paste ? 0 : Math.max(0, b.cursorY - 9)
+  const top = paste || recovery ? 0 : Math.max(0, b.cursorY - 9)
   let cursor = b.cursorY - top
   const rows: string[] = []
   const wrapped: boolean[] = []
-  const limit = settledKind ? term.rows : Math.min(term.rows, b.cursorY + 7)
+  const limit = recovery ? term.rows : Math.min(term.rows, b.cursorY + 7)
   for (let y = top; y < limit; y++) {
     const row = b.getLine(b.baseY + y)
     rows.push(row?.translateToString(true) ?? '')
@@ -124,11 +133,14 @@ export function inspectNativePrompt(
   }
   // If the cursor moved away during paste, only the editor verified
   // before writing is a candidate. Never look for a new one in history.
-  if (settledKind && !marker.test(rows[start]) && recoveredRow === undefined) {
-    recoveredRow = before ? before.emptyRow : recoveredEditor(term, settledKind, rows, top)
+  if (recovery && !marker.test(rows[start]) && recoveredRow === undefined) {
+    recoveredRow = before ? before.emptyRow : recoveredEditor(term, recovery, rows, top)
   }
   const emptyRow =
-    settledKind && paste && !before && emptyNativeEditorAt(term, settledKind, b.cursorY, true)
+    recovery &&
+    paste &&
+    !before &&
+    emptyNativeEditorAt(term, recovery.kind, b.cursorY, recovery.initial ? 'footer' : 'settled')
       ? b.cursorY
       : undefined
   if (recoveredRow !== undefined) {
@@ -157,11 +169,17 @@ export function inspectNativePrompt(
     if (parts.every((s) => !s.trim())) continue
     const variants = parts.length === 1 ? parts : [parts.join(''), parts.join(' ')]
     if (editor && last < start) {
-      // A separator framing a recovered editor is not an answer. Check
-      // the nearest content above it for a pending confirmation.
-      if (nearest && recoveredRow !== undefined && parts.every((s) => /^[\s─]*$/u.test(s))) continue
-      if (nearest && variants.some((s) => question.test(s))) return { ...visible, blocked: true }
-      nearest = false
+      if (nearest) {
+        if (variants.some((s) => question.test(s))) return { ...visible, blocked: true }
+        if (recoveredRow !== undefined) {
+          // Walk the adjacent option list past unselected choices. Stop at
+          // ordinary transcript text so an older menu stays in history.
+          if (variants.some((s) => selectedOption.test(s) || trust.test(s)))
+            return { ...visible, blocked: true }
+          if (parts.every((s) => /^[\s─]*$/u.test(s)) || numberedOption.test(parts[0])) continue
+        }
+        nearest = false
+      }
       if (
         !before ||
         parts.every((text, i) => {

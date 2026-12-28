@@ -1,19 +1,21 @@
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { before, after, test as runTest } from 'node:test'
+import { after, test as runTest } from 'node:test'
 const root = path.resolve('dist/web')
-let browser
-before(async () => {
-  browser = await chromium.launch({
-    channel: process.env.CI ? undefined : 'chrome',
-    args: ['--disable-webgl']
-  })
+const browsers = new Map()
+after(async () => {
+  for (const browser of browsers.values()) await browser.close()
 })
-after(async () => browser?.close())
-export function test(name, run) {
+export function test(name, run, { webgl = false } = {}) {
   runTest(name, async (t) => {
-    const { page, errors } = await setup(browser, name)
+    if (!browsers.has(webgl)) {
+      browsers.set(webgl, await chromium.launch({
+        channel: process.env.CI ? undefined : 'chrome',
+        args: webgl ? ['--use-angle=swiftshader'] : ['--disable-webgl']
+      }))
+    }
+    const { page, errors } = await setup(browsers.get(webgl), name)
     t.after(() => page.close())
     await run(page)
     assert.deepEqual(errors, [])

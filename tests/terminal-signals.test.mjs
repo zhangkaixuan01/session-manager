@@ -273,6 +273,93 @@ test('a parked cursor never recovers an old prompt, menu or draft as an empty ed
   assert.deepEqual(writes, [])
 })
 
+test('a narrow background Codex hint needs the real clipping column and an editor footer', async (t) => {
+  const { current, term, lines, activity, send, writes } = fixture(t, (rows) => {
+    rows[1] = '› 你好'
+  })
+  const pane = current.pane
+  pane.agentKind = pane.launchKind = 'codex'
+  activity.spawned = true
+  term.cols = 25
+  term.buffer.active.cursorY = 4
+  lines.splice(0, lines.length, '历史', '› Ask Codex to do anythi', '', '  model', '  ← for agents  ⚠ 1 · f2')
+  assert.equal(unavailable(pane), null)
+  term.cols = 60
+  assert.equal(unavailable(pane), '等待输入提示')
+  term.cols = 25
+  lines[4] = ''
+  assert.equal(unavailable(pane), '等待输入提示')
+  lines[4] = '  ← for agents'
+  lines[2] = '  未完成的下一行'
+  await assert.rejects(send(), /未发送/)
+  lines[2] = ''
+  const { delivery } = await send()
+  delivery.close()
+  assert.deepEqual(writes, ['你好', null])
+})
+
+test('an inactive Claude pane recovers only its current frame, including before the first turn', async (t) => {
+  const { term, lines, current, activity, send, writes } = fixture(t)
+  activity.spawned = true
+  const pane = current.pane
+  lines.splice(0, lines.length, '历史', '────────', '❯\u00a0', '────────', '  manual mode on')
+  term.buffer.active.cursorY = 4
+  assert.equal(unavailable(pane), null)
+  for (const footer of ['', '历史回复', 'Press Enter to continue', '› 1. Yes, allow once']) {
+    lines[4] = footer
+    await assert.rejects(send(), /未发送/)
+  }
+  lines[4] = '  manual mode on'
+  for (const above of ['Trust this folder?', '› 1. Yes, allow once', '是否信任此目录？']) {
+    lines[0] = above
+    await assert.rejects(send(), /未发送/)
+  }
+  lines[0] = '历史'
+  term.input('x')
+  activity.lastUserInputAt = 0
+  assert.equal(unavailable(pane), '本机正在输入')
+  assert.deepEqual(writes, [])
+})
+
+test('a recovered first editor needs the complete echo before Enter', async (t) => {
+  const { term, lines, activity, send, writes } = fixture(t, (rows) => {
+    rows[1] = '❯ 你'
+  })
+  activity.spawned = true
+  lines.splice(0, lines.length, '────────', '❯\u00a0', '────────', '  ? for shortcuts')
+  term.buffer.active.cursorY = 3
+  await assert.rejects(send(), /未按回车/)
+  assert.deepEqual(writes, ['你好'])
+})
+
+test('a second menu choice cannot mask the selected confirmation above an inactive editor', async (t) => {
+  const { term, lines, activity, send, writes } = fixture(t)
+  activity.spawned = true
+  lines.splice(0, lines.length,
+    'Do you want to proceed?', '❯ 1. Yes, allow once', '  2. No',
+    '────────', '❯\u00a0', '────────', '  manual mode on'
+  )
+  term.buffer.active.cursorY = 6
+  await assert.rejects(send(), /未发送/)
+  assert.deepEqual(writes, [])
+})
+
+test('blank padding after a completed turn needs a live footer even for a dim Codex hint', async (t) => {
+  const { current, lines, term, send, writes } = afterRedraw(t, (rows) => {
+    rows[1] = '› 你好'
+  })
+  const pane = current.pane
+  pane.agentKind = pane.launchKind = 'codex'
+  term.buffer.active.cursorY = 13
+  lines.splice(0, lines.length, '历史', '› Ask Codex to do anything', '', '历史')
+  assert.equal(unavailable(pane), '等待输入提示')
+  lines[3] = '  ← for agents'
+  assert.equal(unavailable(pane), null)
+  const { delivery } = await send()
+  delivery.close()
+  assert.deepEqual(writes, ['你好', null])
+})
+
 test('a plain Codex placeholder needs the footer and cannot override a local edit', async (t) => {
   const { current, term, lines, activity, send, writes } = afterRedraw(t)
   const pane = current.pane

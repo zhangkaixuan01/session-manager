@@ -1027,7 +1027,7 @@ const engines = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI' }
 // its status. Slow CI workers need not render that change within 100 ms.
 const workingIcon = (pane) => pane.locator('span.animate-pulse[title$=" · /demo"]')
 async function localAgent(p, engine = 'codex') {
-  const { send, click } = await connect(p)
+  const { send, click, open } = await connect(p)
   const previous = await p.evaluate(() => state.lastLaunch?.paneId)
   await p.locator('[title="选择新建终端或 AI 会话类型"]').click()
   await p.getByText('新建 ' + engines[engine], { exact: true }).click()
@@ -1082,7 +1082,58 @@ async function localAgent(p, engine = 'codex') {
   )
   await send('text', '会话')
   assert.match(await click('选择'), new RegExp(engine, 'i'))
-  return { send, id, pane }
+  return { send, id, pane, open }
+}
+
+// Switch the Feishu destination while the desktop keyboard stays in another
+// pane. A focus report makes Codex re-address the editor, masking the bug.
+for (const engine of ['codex', 'claude']) {
+  test('term-feishu-background-first-' + engine + '-win', async (p) => {
+    const { send, pane, id, open } = await localAgent(p, engine)
+    const number = (await send('text', '#')).match(/#\d+/)[0]
+    await pane.locator('.xterm-helper-textarea').focus()
+    await p.evaluate(() => state.output('\x1b[?1004h'))
+    await p.waitForFunction(() => state.inputs.includes('\x1b[I'))
+    const second = await open('电脑端工作窗口')
+    const other = p.locator('[data-pane-card-id="' + second + '"]')
+    await other.getByTitle(/临时最大化当前窗格/).click()
+    await pane.locator('.xterm-screen').waitFor({ state: 'hidden' })
+    await other.locator('.xterm-screen').click()
+    await p.waitForFunction(() => state.inputs.includes('\x1b[O'))
+    assert.match(await send('text', '#'), /电脑端工作窗口/)
+    await p.evaluate(([kind, target]) => {
+      const output = (text) => state.channels[target].onmessage({ type: 'output', text })
+      const codex = kind === 'codex'
+      const rule = codex ? '' : '─'.repeat(25)
+      const marker = codex ? '› ' : '❯\u00a0'
+      const hint = codex ? 'Ask Codex to do anything' : ''
+      const footer = codex ? '  ← for agents' : '  manual mode on'
+      const redraw = (text) => output(
+        '\x1b[2J\x1b[H' + rule + '\r\n' + marker + text + '\r\n' + rule + '\r\n' + footer
+      )
+      redraw(hint)
+      output('\x1b[5n')
+      const api = window.__TAURI_INTERNALS__
+      const invoke = api.invoke
+      api.invoke = async (cmd, args) => {
+        if (cmd === 'feishu_input' && args.paneId === target && args.text) redraw(args.text)
+        return invoke(cmd, args)
+      }
+    }, [engine, id])
+    await p.waitForFunction(() => state.inputs.includes('\x1b[0n'))
+    const keys = await p.evaluate(() => state.inputs.slice())
+    assert.match(await send('text', number), /已切换会话/)
+    assert.match(await send('text', '#'), /· 空闲/)
+    await p.evaluate(() => state.bot('text', '后台第一条'))
+    await p.waitForFunction(() => state.sent.length === 2)
+    assert.deepEqual(await p.evaluate(() => state.sent.map((s) => [s.paneId, s.text])),
+      [[id, '后台第一条'], [id, null]])
+    assert.equal(await other.locator('.xterm-helper-textarea').evaluate(
+      (el) => document.activeElement === el
+    ), true)
+    assert.equal(await pane.locator('.xterm-screen').isVisible(), false)
+    assert.deepEqual(await p.evaluate(() => state.inputs), keys)
+  })
 }
 
 test('term-feishu-local-codex-first-message', async (p) => {
@@ -1265,6 +1316,7 @@ for (const engine of ['codex', 'claude']) {
       }, engine)
       const turns = ['第一轮', '第二轮', '第三轮']
       for (const [i, text] of turns.entries()) {
+        if (i === 1) await p.locator('[data-pane-card-id="a"] .xterm-screen').click()
         await p.evaluate(([i, text]) => {
           if (i === 2) state.redraw('footer')
           state.bot('text', text)

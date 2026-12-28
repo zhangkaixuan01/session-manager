@@ -58,7 +58,7 @@ export const LIGHT_XTERM_THEME = {
   brightWhite: '#09090b'
 }
 
-export const FONT_FAMILY =
+const FONT_FAMILY =
   '"Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco, "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace'
 
 export function mountXterm(
