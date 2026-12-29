@@ -1,6 +1,5 @@
-import { TITLE_LIMIT, titleBytes, conversionTargetsFor } from '../../utils'
+import { TITLE_LIMIT, titleBytes, conversionTargetsFor, isImeComposing } from '../../utils'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Terminal } from '@xterm/xterm'
 import type { ProviderAvailability, TerminalPaneModel } from '@shared/types'
 import { api } from '../../api'
 
@@ -13,7 +12,7 @@ export function usePaneControls({
   onCloseConfirmed,
   onRenamePane,
   onToast,
-  termRef,
+  focusInput,
   canSessionForkOrConvert,
   showInlineClose,
   showInlineSplitActions
@@ -26,7 +25,7 @@ export function usePaneControls({
   onCloseConfirmed: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
-  termRef: React.RefObject<Terminal | null>
+  focusInput: () => void
   canSessionForkOrConvert: boolean
   showInlineClose: boolean
   showInlineSplitActions: boolean
@@ -75,9 +74,9 @@ export function usePaneControls({
       // that new field would silently submit and close it.
       if (renameInputRef.current || searchInputRef.current) return
       if (document.activeElement === document.body || document.activeElement === previous)
-        termRef.current?.focus()
+        focusInput()
     })
-  }, [termRef])
+  }, [focusInput])
 
   const startInlineRename = useCallback(() => {
     if (Date.now() < suppressTitleClickUntilRef.current) return
@@ -133,9 +132,13 @@ export function usePaneControls({
     }
   }, [pane.cwd])
 
-  // Dismiss portal menus on outside pointerdown or window resize
-  useEffect(() => {
+  // Register before paint so even an immediate Escape stays out of the PTY.
+  useLayoutEffect(() => {
     if (!moreMenuPos && !ctxMenu) return
+    const closeImmediate = () => {
+      setMoreMenuPos(null)
+      setCtxMenu(null)
+    }
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null
       if (
@@ -146,20 +149,25 @@ export function usePaneControls({
       ) {
         return
       }
-      setMoreMenuPos(null)
-      setCtxMenu(null)
+      closeImmediate()
     }
-    const closeImmediate = () => {
-      setMoreMenuPos(null)
-      setCtxMenu(null)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented || isImeComposing(ev)) return
+      if (document.querySelector('dialog[open]')) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      closeImmediate()
+      restoreTerminalFocus()
     }
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('resize', closeImmediate)
     return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('resize', closeImmediate)
     }
-  }, [moreMenuPos, ctxMenu])
+  }, [moreMenuPos, ctxMenu, restoreTerminalFocus])
 
   const submitRename = useCallback(
     (refocus = true) => {

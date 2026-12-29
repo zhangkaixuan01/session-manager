@@ -16,6 +16,7 @@ export function useTerminalViewport({
   fontSize,
   useDarkSurface,
   cardRef,
+  focusInput,
   termRef,
   fitRef,
   lastPtySizeRef,
@@ -35,6 +36,7 @@ export function useTerminalViewport({
   fontSize: number
   useDarkSurface: boolean
   cardRef: React.RefObject<HTMLDivElement | null>
+  focusInput: () => void
   termRef: React.RefObject<Terminal | null>
   fitRef: React.RefObject<FitAddon | null>
   lastPtySizeRef: React.RefObject<{ cols: number; rows: number }>
@@ -167,8 +169,8 @@ export function useTerminalViewport({
     if (!explicit && previous !== document.body && !cardRef.current?.contains(previous)) return
     const frame = requestAnimationFrame(() => {
       if (document.activeElement === previous || document.activeElement === document.body)
-        termRef.current?.focus()
+        focusInput()
     })
     return () => cancelAnimationFrame(frame)
-  }, [canBoot, hasValidRect, isFocused, visible, focusSeq, renaming, searchOpen, pane.incarnation])
+  }, [canBoot, hasValidRect, isFocused, visible, focusSeq, renaming, searchOpen, pane.incarnation, focusInput])
 }

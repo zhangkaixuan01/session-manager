@@ -1964,3 +1964,23 @@ test('term-feishu-titles-win', async (p) => {
   await p.getByPlaceholder('搜索标题、对话内容或目录…').focus()
   assert.notEqual(await color(), active)
 })
+
+test('term-feishu-composer-focus', async (p) => {
+  const { send } = await protocolPane(p, 'Codex')
+  const field = p.getByLabel('联动会话输入')
+  const number = (await send('text', '#')).match(/#\d+/)[0]
+  await field.fill('保留本机草稿')
+  await p.locator('[data-pane-card-id=a] .xterm-screen').click()
+  await p.keyboard.press('Meta+k')
+  const box = p.getByRole('combobox')
+  await box.fill(number)
+  await box.press('Enter')
+  await p.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '联动会话输入')
+  const target = p.locator('[data-pane-card-id]').filter({ has: field })
+  await target.getByTitle('更多终端与会话操作').click()
+  await p.keyboard.press('Escape')
+  await p.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '联动会话输入')
+  assert.equal(await field.inputValue(), '保留本机草稿')
+  assert.equal(await p.evaluate(() => state.sent.length), 0)
+  assert.equal(await p.evaluate(() => state.local), undefined)
+})

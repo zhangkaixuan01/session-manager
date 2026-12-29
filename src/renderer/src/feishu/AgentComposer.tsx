@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { AgentPrompt } from '@shared/types'
 import type { AgentSession } from './agentSession'
 import { handlePaneShortcut } from '../terminal/pane/paneShortcuts'
@@ -73,15 +73,22 @@ function Prompt({ agent, id, content }: { agent: AgentSession; id: string; conte
   )
 }
 
-export function AgentComposer({ agent, latestRef }: { agent: AgentSession; latestRef: LivePaneRef }) {
+export function AgentComposer({
+  agent,
+  latestRef,
+  field
+}: {
+  agent: AgentSession
+  latestRef: LivePaneRef
+  field: React.RefObject<HTMLTextAreaElement | null>
+}) {
   const { draft, phase, prompt } = useSyncExternalStore(agent.subscribe, agent.snapshot)
-  const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     agent.focus = () => field.current?.focus()
     return () => {
       agent.focus = undefined
     }
-  }, [agent])
+  }, [agent, field])
   const busy = phase === 'working'
   return (
     <div className="max-h-[75%] shrink-0 overflow-auto border-t border-[var(--sm-border)] px-3 py-2 text-xs">

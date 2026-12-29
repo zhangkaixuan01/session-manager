@@ -43,6 +43,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
   const hostRef = useRef<HTMLDivElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const focusInput = useCallback(() => (composerRef.current ?? termRef.current)?.focus(), [])
   const fitRef = useRef<FitAddon | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
   const lastPtySizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 })
@@ -67,7 +69,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     onCloseConfirmed,
     onRenamePane,
     onToast,
-    termRef,
+    focusInput,
     canSessionForkOrConvert,
     showInlineClose,
     showInlineSplitActions
@@ -158,6 +160,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     fontSize,
     useDarkSurface,
     cardRef,
+    focusInput,
     termRef,
     fitRef,
     lastPtySizeRef,
@@ -382,7 +385,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
         </div>
       )}
       {agent && pane.status !== 'exited' && (
-        <AgentComposer key={pane.incarnation} agent={agent} latestRef={latestRef} />
+        <AgentComposer key={pane.incarnation} agent={agent} latestRef={latestRef} field={composerRef} />
       )}
     </div>
   )
