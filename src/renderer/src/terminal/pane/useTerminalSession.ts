@@ -164,7 +164,6 @@ export function useTerminalSession({
       }
       const cols = Math.max(20, term.cols || 90)
       const rows = Math.max(6, term.rows || 26)
-      lastPtySizeRef.current = { cols, rows }
       activity.spawned = true
       activity.bootedAt = Date.now()
       const currentPane = latestRef.current.pane
@@ -338,6 +337,9 @@ export function useTerminalSession({
         .then((res) => {
           if (activity.disposed || activity.phase !== 'starting') return
           activity.phase = 'running'
+          // A resize before registration is a no-op in the PTY backend.
+          // Start from the actual launch size, then apply any intervening fit.
+          lastPtySizeRef.current = { cols, rows }
           if (res.remoteGeneration) {
             activity.agent?.attach(res.remoteGeneration)
             unregisterRemote = registerTarget(events, res.remoteGeneration, res.remotePrompts)
@@ -356,7 +358,7 @@ export function useTerminalSession({
               term.rows !== lastPtySizeRef.current.rows
             ) {
               lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
-              void api.ptyResize(pane.id, term.cols, term.rows)
+              void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
             }
           } catch {
             // ignore

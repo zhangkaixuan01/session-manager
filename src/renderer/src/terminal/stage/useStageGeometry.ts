@@ -142,11 +142,14 @@ export function useStageGeometry({
     const next: Record<string, PaneRect> = {}
     for (const [paneId, el] of slotElsRef.current.entries()) {
       const box = el.getBoundingClientRect()
+      // 按边界取整，避免多层分屏缩放后相邻窗格覆盖分隔线或多出空隙。
+      const left = Math.round(box.left - stageBox.left)
+      const top = Math.round(box.top - stageBox.top)
       next[paneId] = {
-        left: Math.round(box.left - stageBox.left),
-        top: Math.round(box.top - stageBox.top),
-        width: Math.max(0, Math.round(box.width)),
-        height: Math.max(0, Math.round(box.height))
+        left,
+        top,
+        width: Math.max(0, Math.round(box.right - stageBox.left) - left),
+        height: Math.max(0, Math.round(box.bottom - stageBox.top) - top)
       }
     }
     setRects((prev) => {

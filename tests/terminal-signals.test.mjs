@@ -273,6 +273,137 @@ test('a parked cursor never recovers an old prompt, menu or draft as an empty ed
   assert.deepEqual(writes, [])
 })
 
+// ConPTY can fill the entire row with spaces, flag the next row as wrapped
+// and retain cells to the right of the viewport after narrowing the pane.
+function codexFrame(t, cols, paste = (lines, text) => { lines[2] = '› ' + text }) {
+  const env = fixture(t, paste)
+  const { term, current, activity, lines } = env
+  current.pane.agentKind = current.pane.launchKind = 'codex'
+  activity.spawned = true
+  term.cols = cols
+  const b = term.buffer.active
+  b.cursorY = 2
+  const bar = '─'.repeat(cols)
+  const hint = '› Ask Codex to do anything'.slice(0, cols - 1).padEnd(cols)
+  lines.splice(0, lines.length, '历史', bar, hint, bar, '  model · demo', '  ← for agents')
+  const original = b.getLine
+  b.getLine = (y) => lines[y] === undefined ? undefined : {
+    ...original(y),
+    isWrapped: y >= 1,
+    translateToString: (_, from, to) => lines[y].slice(from, to)
+  }
+  return env
+}
+
+for (const cols of [65, 24, 21]) {
+  test('Windows Codex accepts a wrapped framed editor at ' + cols + ' columns', async (t) => {
+    const { term, lines, current, send, writes } = codexFrame(t, cols)
+    if (cols === 21) {
+      lines[2] += '─'.repeat(20)
+      lines[3] += 'thing'
+    }
+    assert.equal(unavailable(current.pane), null)
+    term.buffer.active.cursorY = 5
+    assert.equal(unavailable(current.pane), null)
+    term.buffer.active.cursorY = 2
+    const { delivery } = await send()
+    delivery.close()
+    assert.deepEqual(writes, ['你好', null])
+  })
+}
+
+test('a Windows Codex frame never authorizes a menu, draft, broken border or missing echo', async (t) => {
+  const { lines, send, writes } = codexFrame(t, 60, () => {})
+  for (const [y, value] of [
+    [0, '› 1. Yes, allow once'],
+    [0, 'Trust this folder?'],
+    [1, '上一条消息'],
+    [2, '› 私人草稿'],
+    [3, '  第二行草稿'],
+    [5, '']
+  ]) {
+    const old = lines[y]
+    lines[y] = value
+    await assert.rejects(send(), /未发送/)
+    lines[y] = old
+  }
+  assert.deepEqual(writes, [])
+  await assert.rejects(send(), /未按回车/)
+  assert.deepEqual(writes, ['你好'])
+})
+
+for (const mode of ['valid', 'no echo', 'lost boundary', 'approval', 'draft']) {
+  test('an unwrapped Codex frame uses the same input checks: ' + mode, async (t) => {
+    const { term, lines, send, writes } = codexFrame(t, 58, (rows, text) => {
+      if (mode !== 'no echo') rows[2] = '› ' + text
+      if (mode === 'lost boundary') rows[3] = '  additional text'
+    })
+    const buffer = term.buffer.active
+    const original = buffer.getLine
+    buffer.getLine = (y) => {
+      const line = original(y)
+      return line && { ...line, isWrapped: false }
+    }
+    if (mode === 'approval') lines[0] = '› 1. Yes, allow once'
+    if (mode === 'draft') lines[2] = '› 本机草稿'
+    if (mode === 'valid') {
+      const { delivery } = await send()
+      delivery.close()
+      assert.deepEqual(writes, ['你好', null])
+    } else if (mode === 'approval' || mode === 'draft') {
+      await assert.rejects(send(), /未发送/)
+      assert.deepEqual(writes, [])
+    } else {
+      await assert.rejects(send(), /未按回车/)
+      assert.deepEqual(writes, ['你好'])
+    }
+  })
+}
+
+test('clearing a local edit in a wrapped Codex frame needs the dim placeholder', (t) => {
+  const { term, activity, current } = codexFrame(t, 60)
+  const b = term.buffer.active
+  const original = b.getLine
+  let dim = false
+  b.getLine = (y) => y === 2 ? { ...original(y), getCell: () => ({ isDim: () => dim }) } : original(y)
+  term.input('a')
+  term.input('\x7f')
+  term.parsed()
+  activity.lastUserInputAt = 0
+  assert.equal(unavailable(current.pane), '本机正在输入')
+  dim = true
+  assert.equal(unavailable(current.pane), null)
+})
+
+test('Codex can grow its framed editor upwards to echo a wrapped paste', async (t) => {
+  const { send, writes } = codexFrame(t, 24, (lines) => {
+    lines.splice(0, 3, '─'.repeat(24), '› 这条测试消息超过一行', '  还有下一行')
+  })
+  const text = '这条测试消息超过一行还有下一行'
+  const { delivery } = await send(text)
+  delivery.close()
+  assert.deepEqual(writes, [text, null])
+})
+
+for (const [name, change] of [
+  ['missing text', (rows) => { rows[2] = '  还有下一' }],
+  ['additional text', (rows) => { rows[2] += '别的内容' }],
+  ['missing upper rule', (rows) => { rows[0] = '历史' }],
+  ['moved lower rule', (rows) => rows.splice(3, 0, '')],
+  ['cursor in footer', (_, b) => { b.cursorY = 5 }],
+  ['new approval', (rows) => { rows[4] = '› 1. Yes, allow once' }]
+]) {
+  test('framed Codex withholds Enter on ' + name, async (t) => {
+    const { send, writes, term } = codexFrame(t, 24, (lines) => {
+      lines.splice(0, 3, '─'.repeat(24), '› 核对第一行', '  还有下一行')
+      change(lines, term.buffer.active)
+    })
+    const text = '核对第一行\n还有下一行'
+    await assert.rejects(send(text), /未按回车/)
+    assert.deepEqual(writes, [text])
+  })
+}
+
 test('a narrow background Codex hint needs the real clipping column and an editor footer', async (t) => {
   const { current, term, lines, activity, send, writes } = fixture(t, (rows) => {
     rows[1] = '› 你好'

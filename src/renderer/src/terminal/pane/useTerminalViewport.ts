@@ -8,6 +8,7 @@ import { DARK_XTERM_THEME, LIGHT_XTERM_THEME } from './xtermView'
 
 export function useTerminalViewport({
   pane,
+  starting,
   rect,
   visible,
   isFocused,
@@ -26,6 +27,7 @@ export function useTerminalViewport({
   latestRef
 }: {
   pane: TerminalPaneModel
+  starting: boolean
   rect: PaneRect | null
   visible: boolean
   isFocused: boolean
@@ -79,6 +81,13 @@ export function useTerminalViewport({
     return () => cardEl.removeEventListener('wheel', onWheel, { capture: true })
   }, [])
 
+  const syncSize = (term: Terminal) => {
+    const { cols, rows } = lastPtySizeRef.current
+    if (!cols || (term.cols === cols && term.rows === rows)) return
+    lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
+    void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
+  }
+
   // xterm selects the appropriate atlas on font/theme changes. WebGL shares
   // it across matching terminals, so clearing it here would invalidate the
   // glyph positions cached by other panes without notifying their renderers.
@@ -89,23 +98,21 @@ export function useTerminalViewport({
     term.options.theme = useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME
     try {
       fitRef.current?.fit()
-      if (term.cols !== lastPtySizeRef.current.cols || term.rows !== lastPtySizeRef.current.rows) {
-        lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
-        void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
-      }
+      syncSize(term)
     } catch {
       // ignore transient resize error
     }
   }, [pane.id, useDarkSurface, fontSize])
 
   // Refit xterm whenever bounding rect or visibility changes (32ms throttled during continuous splitter drag; deduplicated cols/rows)
+  // Removing the startup banner changes the usable height within the same rect.
   const repaintOnShow = useRef(false)
   useEffect(() => {
     if (!visible) {
       repaintOnShow.current = true
       return
     }
-    if (!rect || rect.width < 40 || rect.height < 40) return
+    if (!hasValidRect) return
 
     const applyFit = () => {
       resizeThrottleRef.current.lastFitAt = performance.now()
@@ -120,13 +127,7 @@ export function useTerminalViewport({
           term.refresh(0, term.rows - 1)
           repaintOnShow.current = false
         }
-        if (
-          term.cols !== lastPtySizeRef.current.cols ||
-          term.rows !== lastPtySizeRef.current.rows
-        ) {
-          lastPtySizeRef.current = { cols: term.cols, rows: term.rows }
-          void api.ptyResize(pane.id, term.cols, term.rows).catch(() => {})
-        }
+        syncSize(term)
       } catch {
         // ignore transient layout resize error
       }
@@ -153,7 +154,7 @@ export function useTerminalViewport({
         resizeThrottleRef.current.timer = null
       }
     }
-  }, [pane.id, rect?.width, rect?.height, visible])
+  }, [pane.id, rect?.width, rect?.height, visible, hasValidRect, starting])
 
   // PTY readiness is independent of keyboard focus. Cancel a queued request
   // if the user moves to another control before the next paint.

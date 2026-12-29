@@ -1,5 +1,5 @@
-//! App bot post messages. Keep the wire grammar deliberately smaller than
-//! Feishu's rich text grammar: only text spans, no interactive elements.
+//! Static bot replies. Never forward arbitrary post elements, active
+//! mentions, image references or link targets supplied by a model.
 use serde_json::Value;
 
 pub(super) fn select<'a>(
@@ -38,6 +38,67 @@ fn span(value: &Value) -> bool {
     })
 }
 
+// Keep in sync with safeMarkdown in richReply.ts. An md element occupies
+// its own paragraph. Only inline code or a complete small table needs it.
+fn display_markdown(text: &str) -> bool {
+    if text.contains(['<', '>', '[', ']', '&', '@', '\\'])
+        || text.contains("://")
+        || text.to_ascii_lowercase().contains("www.")
+        || text.chars().any(|c| c.is_control() && c != '\n')
+    {
+        return false;
+    }
+    let paired = |line: &str| line.matches('`').count().is_multiple_of(2);
+    if !text.contains('\n') {
+        return !text.contains('|') && text.contains('`') && paired(text);
+    }
+    let mut lines = text.split('\n');
+    let header = lines.next().unwrap_or_default();
+    let columns = header.matches('|').count().saturating_sub(1);
+    let valid_row = |line: &str| {
+        line.starts_with('|')
+            && line.ends_with('|')
+            && line.matches('|').count() == columns + 1
+            && paired(line)
+    };
+    if !(2..=3).contains(&columns) || !valid_row(header) {
+        return false;
+    }
+    let Some(divider) = lines.next().filter(|s| valid_row(s)) else {
+        return false;
+    };
+    let valid_alignment = divider[1..divider.len() - 1].split('|').all(|cell| {
+        let marks = cell.trim().trim_matches(':');
+        !marks.is_empty() && marks.bytes().all(|b| b == b'-')
+    });
+    valid_alignment && lines.next().is_some_and(valid_row) && lines.all(valid_row)
+}
+
+fn paragraph(parts: &[Value]) -> bool {
+    let [block] = parts else {
+        return !parts.is_empty() && parts.iter().all(span);
+    };
+    let Some(text) = block["text"].as_str().filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    let Some(fields) = block.as_object() else {
+        return false;
+    };
+    match block["tag"].as_str() {
+        Some("md") => fields.len() == 2 && display_markdown(text),
+        Some("code_block") => {
+            fields.len() == 2
+                || (fields.len() == 3
+                    && block["language"].as_str().is_some_and(|lang| {
+                        !lang.is_empty()
+                            && lang.len() <= 16
+                            && lang.bytes().all(|c| c.is_ascii_lowercase())
+                    }))
+        }
+        _ => span(block),
+    }
+}
+
 fn encode(post: &Value) -> Option<String> {
     let locale = post.get("zh_cn")?;
     let lines = locale.get("content")?.as_array()?;
@@ -46,7 +107,7 @@ fn encode(post: &Value) -> Option<String> {
     }
     for line in lines {
         let parts = line.as_array()?;
-        if parts.is_empty() || !parts.iter().all(span) {
+        if !paragraph(parts) {
             return None;
         }
     }
@@ -86,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_native_text_with_optional_bold_and_italic() {
+    fn accepts_native_text_with_optional_bold_and_italic() {
         let post = json!({"zh_cn":{"content":[
             [{"tag":"text","text":"结果","style":["bold"]},{"tag":"text","text":" 普通文字"}],
             [{"tag":"text","text":"第二段","style":["italic","bold"]}]
@@ -103,8 +164,56 @@ mod tests {
     }
 
     #[test]
+    fn accepts_display_blocks_only_in_their_own_paragraphs() {
+        let code = json!({"tag":"code_block","language":"rust","text":"if a < b {\n    // **literal**\n}"});
+        let table = json!({"tag":"md","text":"| 项目 | 结果 |\n| --- | ---: |\n| `app` | 42 |"});
+        let post = json!({"zh_cn":{"content":[
+            [{"tag":"text","text":"来源","style":["bold"]}],
+            [{"tag":"md","text":"运行 `pnpm test`"}],
+            [table], [code], [{"tag":"code_block","text":"| **raw** |"}]
+        ]}});
+        assert_eq!(
+            serde_json::from_str::<Value>(&encode(&post).unwrap()).unwrap(),
+            post
+        );
+        for block in [code, table] {
+            assert!(
+                encode(&json!({"zh_cn":{"content":[[block,{"tag":"text","text":"x"}]]}})).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_active_markdown_and_extra_block_fields() {
+        for body in [
+            "`ok` <at user_id=\"all\">all</at>",
+            "`ok` ![pic](img_fake)",
+            "`ok` [link](javascript:example)",
+            "`ok` https://example.invalid",
+            "`ok` WWW.example.invalid",
+            "`ok` &lt;at&gt;",
+            "`ok`\n# heading",
+            "| A | B |\n| --- | --- |\n| 1 | @all |",
+            "| A | B |\n| --- | --- |\n| 1 |",
+            "| A | B |\n| --- | --- |",
+            "`unfinished",
+        ] {
+            assert!(encode(&message(json!({"tag":"md","text":body}))).is_none());
+        }
+        for block in [
+            json!({"tag":"md","text":"`name`","href":"file:///example"}),
+            json!({"tag":"code_block","text":"abc","language":"<at>"}),
+            json!({"tag":"code_block","text":"abc","style":["bold"]}),
+            json!({"tag":"code_block","text":"abc","language":"go","href":"test"}),
+            json!({"tag":"code_block","text":""}),
+        ] {
+            assert!(encode(&message(block)).is_none());
+        }
+    }
+
+    #[test]
     fn never_sends_a_partial_or_extended_post() {
-        for tag in ["at", "a", "md", "img", "media", "emotion", "code_block"] {
+        for tag in ["at", "a", "md", "img", "media", "emotion"] {
             let post = json!({"zh_cn":{"content":[[{"tag":"text","text":"保留"}],[{"tag":tag,"text":"非法"}]]}});
             assert_eq!(select(None, Some(&post)), (None, None));
         }

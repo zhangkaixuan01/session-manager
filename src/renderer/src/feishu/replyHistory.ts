@@ -1,10 +1,9 @@
 import type { TerminalPaneModel as Pane, TodoItem } from '@shared/types'
 import { button, card, message, type Card } from './cards'
 import { DeliveryAttempt } from './deliveryAttempt'
-import { readableReply } from './richReply'
+import { readableReply, SHORT_REPLY } from './richReply'
 import type { Feedback, Turn } from './replies'
 
-const SHORT_REPLY = 1800
 const PAGE = 900
 const KEEP_MS = 60 * 60_000
 const MAX_RESULTS = 50

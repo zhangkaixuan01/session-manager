@@ -6,8 +6,8 @@ import { baseName, formatPastedPath } from '../../utils'
 import { pasteIntoPane } from '../terminalRuntime'
 import { resolvePaneMoveZone } from '../splitTree'
 
-// Geometry snapshots can include hidden panes while a compact tab strip,
-// menu or dialog is above them. Only a visibly hit pane can receive a drop.
+// A maximized pane, menu or dialog can cover slots in the saved geometry.
+// Only a visibly hit pane can receive a drop.
 function paneAt(stage: HTMLElement | null, x: number, y: number) {
   const card = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-pane-card-id]')
   return card && stage?.contains(card) ? card : null

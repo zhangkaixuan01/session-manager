@@ -153,15 +153,23 @@ test('term-many', async (p) => {
   await p.waitForFunction(
     () => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === 'test-7'
   )
-  const tabs = p.getByRole('group', { name: '窄屏窗格切换' })
-  const area = await tabs.boundingBox()
-  const last = await tabs.locator('[aria-pressed=true]').boundingBox()
-  assert.ok(last.x >= area.x && last.x + last.width <= area.x + area.width + 1)
+  const visible = p.locator('[data-pane-card-id]:visible')
+  assert.equal(await visible.count(), 8)
+  assert.equal(await p.locator('[data-terminal-stage] [role=separator]:visible').count(), 7)
+  await p.waitForFunction(() => state.sizes['test-7']?.cols === 10)
+  const last = p.locator('[data-pane-card-id=test-7]')
+  assert.ok(await last.locator('.sm-xterm-host').evaluate((el) => el.scrollWidth > el.clientWidth))
+  await last.getByTitle('更多终端与会话操作').click()
+  await p.getByText('最大化当前窗格', { exact: true }).click()
+  await last.getByTitle(/还原分屏网格/).waitFor()
+  assert.equal(await visible.count(), 1)
+  await last.getByTitle(/还原分屏网格/).click()
+  await p.waitForFunction(() => state.sizes['test-7']?.cols === 10)
   await p.evaluate(() => state.activate('test-0'))
   await p.waitForFunction(
     () => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === 'test-0'
   )
-  assert.equal(await tabs.evaluate((el) => el.scrollLeft), 0)
+  assert.equal(await visible.count(), 8)
   assert.equal(await p.evaluate(() => state.starts), 8)
 })
 

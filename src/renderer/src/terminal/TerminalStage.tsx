@@ -1,6 +1,5 @@
-import { ProviderLogo } from '../components/ProviderLogo'
-import { sessionKey, baseName } from '../utils'
-import { lazy, Suspense, memo, useMemo, useRef, useLayoutEffect } from 'react'
+import { sessionKey } from '../utils'
+import { lazy, Suspense, memo, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRightLeft, Bell, CheckCircle2 } from 'lucide-react'
 import type {
@@ -167,31 +166,6 @@ export const TerminalStage = memo(function TerminalStage({
     [leafIdSet, panes]
   )
 
-  // Keep xterm hosts mounted when the split would no longer fit.
-  const compact =
-    !zoomedPaneId &&
-    paneList.length > 1 &&
-    leafIds.some((id) => {
-      const r = rects[id]
-      return r && (r.width < 224 || r.height < 108)
-    })
-  const compactId = compact ? (activePaneId ?? leafIds[0]) : null
-  const compactRect = useMemo(
-    () => ({ ...zoomedRect, top: 32, height: Math.max(0, zoomedRect.height - 32) }),
-    [zoomedRect]
-  )
-
-  const tabs = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const strip = tabs.current
-    const current = strip?.querySelector<HTMLElement>('[aria-pressed=true]')
-    if (!strip || !current) return
-    const left = current.offsetLeft
-    if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 4)
-    else if (left + current.offsetWidth > strip.scrollLeft + strip.clientWidth)
-      strip.scrollLeft = left + current.offsetWidth - strip.clientWidth
-  }, [compactId, compactRect.width, leafIds, focusPulse])
-
   const allClaimedSessionIds = useMemo(
     () =>
       paneList
@@ -212,7 +186,7 @@ export const TerminalStage = memo(function TerminalStage({
     handleStartPaneHeaderDrag
   } = usePaneDrag({
     panes,
-    zoomedPaneId: compactId ?? zoomedPaneId,
+    zoomedPaneId,
     isMac,
     onFocusPane,
     onMoveOrSwapPane,
@@ -251,7 +225,7 @@ export const TerminalStage = memo(function TerminalStage({
         <>
           {/* 1. 递归布局骨架层（0 额外留白、不浪费任何终端像素的一体化 1px 细线网格） */}
           <div
-            style={{ visibility: compact || zoomedPaneId ? 'hidden' : 'visible' }}
+            style={{ visibility: zoomedPaneId ? 'hidden' : 'visible' }}
             className="h-full w-full bg-[var(--sm-surface)]"
           >
             <SplitSkeletonNode
@@ -262,62 +236,10 @@ export const TerminalStage = memo(function TerminalStage({
           </div>
 
           {/* 2. 扁平终端实例挂载层（key=pane.id 恒定不变，任何拆分/归拢/关闭/放大永不卸载 xterm） */}
-          {compact && (
-            <div
-              role="group"
-              ref={tabs}
-              aria-label="窄屏窗格切换"
-              className="absolute inset-x-0 top-0 z-20 flex h-8 items-center gap-1 overflow-x-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1"
-            >
-              {leafIds.map((id) => {
-                const pane = panes[id]
-                if (!pane) return null
-                const label = pane.customTitle || baseName(pane.cwd) || '终端'
-                const status =
-                  pane.attention === 'needs-input'
-                    ? '待确认'
-                    : pane.attention === 'error'
-                      ? '失败'
-                      : pane.attention === 'unverified'
-                        ? '待核对'
-                        : ''
-                const suffix = label.length > 10 ? Array.from(label).slice(-4).join('') : ''
-                return (
-                  <button
-                    key={id}
-                    aria-pressed={id === compactId}
-                    title={label + ' · ' + pane.cwd}
-                    aria-label={label + (status ? ' · ' + status : '')}
-                    onClick={() => onFocusPane(id)}
-                    className="flex h-6 min-w-24 max-w-44 items-center gap-1 truncate rounded px-2 text-xs hover:bg-[var(--sm-hover)] aria-pressed:bg-[var(--sm-surface)] aria-pressed:font-semibold"
-                  >
-                    {pane.agentKind !== 'shell' && (
-                      <ProviderLogo provider={pane.agentKind} size={13} />
-                    )}
-                    <span className="flex min-w-0 gap-0">
-                      <span className="truncate">
-                        {suffix ? label.slice(0, -suffix.length) : label}
-                      </span>
-                      {suffix && <span className="shrink-0">{suffix}</span>}
-                    </span>
-                    {status && (
-                      <span className="shrink-0 text-[10px] text-amber-700 dark:text-amber-300">
-                        {status}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )}
           {paneList.map((pane) => {
             const isZoomed = zoomedPaneId === pane.id
-            const visible = compact ? compactId === pane.id : zoomedPaneId === null || isZoomed
-            const effectiveRect: PaneRect | null = compact
-              ? compactRect
-              : isZoomed
-                ? zoomedRect
-                : (rects[pane.id] ?? null)
+            const visible = zoomedPaneId === null || isZoomed
+            const effectiveRect: PaneRect | null = isZoomed ? zoomedRect : (rects[pane.id] ?? null)
             const isPaneDropHere = Boolean(paneDragSource && paneDropTarget?.paneId === pane.id)
             const dropZone =
               sessionDrag && hoveredDropTarget?.paneId === pane.id
@@ -378,31 +300,30 @@ export const TerminalStage = memo(function TerminalStage({
           })}
 
           {/* 3. 零空间同项目外包边框叠层：仅在 >=2 个同项目终端相邻时沿组外圈绘制柔和彩色细框，不占 1px 布局空间 */}
-          {!compact &&
-            projectGroupBoxes.map((box, idx) => {
-              const hasFocused = activePaneId !== null && box.paneIds.includes(activePaneId)
-              const borderColor = useDarkSurface
-                ? hasFocused
-                  ? box.palette.darkActive
-                  : box.palette.darkIdle
-                : hasFocused
-                  ? box.palette.lightActive
-                  : box.palette.lightIdle
+          {projectGroupBoxes.map((box, idx) => {
+            const hasFocused = activePaneId !== null && box.paneIds.includes(activePaneId)
+            const borderColor = useDarkSurface
+              ? hasFocused
+                ? box.palette.darkActive
+                : box.palette.darkIdle
+              : hasFocused
+                ? box.palette.lightActive
+                : box.palette.lightIdle
 
-              return (
-                <div
-                  key={`${box.projectKey}:${idx}`}
-                  style={{
-                    left: `${box.left + 1}px`,
-                    top: `${box.top + 1}px`,
-                    width: `${Math.max(0, box.width - 2)}px`,
-                    height: `${Math.max(0, box.height - 2)}px`,
-                    borderColor
-                  }}
-                  className="pointer-events-none absolute z-20 rounded-[7px] border-[2.5px] transition-colors duration-150"
-                />
-              )
-            })}
+            return (
+              <div
+                key={`${box.projectKey}:${idx}`}
+                style={{
+                  left: `${box.left + 1}px`,
+                  top: `${box.top + 1}px`,
+                  width: `${Math.max(0, box.width - 2)}px`,
+                  height: `${Math.max(0, box.height - 2)}px`,
+                  borderColor
+                }}
+                className="pointer-events-none absolute z-20 rounded-[7px] border-[2.5px] transition-colors duration-150"
+              />
+            )
+          })}
 
           {/* 4. 多开并发「注意力雷达」悬浮跳转胶囊：仅当存在后台待确认或未读完成窗格时浮现，平时 0 占用 */}
           {(attentionNeedsInputCount + attentionDoneCount + attentionUnverifiedCount + attentionErrorCount > 0) &&

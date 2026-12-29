@@ -35,7 +35,7 @@ import { capabilities, NotEnqueuedError } from './terminal'
 import { TodoCards } from './todoCards'
 import { NoticeDelivery } from './noticeDelivery'
 import { DispatchQueue } from './dispatchQueue'
-import { richReply } from './richReply'
+import { readableReply, renderReply } from './richReply'
 import { interruptProblem } from './prompts'
 import type { PendingNotice } from '../terminal/desktopNotice'
 
@@ -195,9 +195,10 @@ export class Bot {
             navigation('待我处理', () => this.picker.list(undefined, 0, true))
           ])
         }
+        const format = wholeAnswer && config.preview
         if (todo && succeeded && this.todos.canComplete(todo, turn.id)) {
           return {
-            ...card(status + ' · ' + source, text, destination, [
+            ...card(status + ' · ' + source, format ? readableReply(text) : text, destination, [
               this.todos.completion(todo, turn.id)
             ]),
             preserve: true,
@@ -205,9 +206,9 @@ export class Bot {
           }
         }
         const heading = status === '已回复' ? source : status + ' · ' + source
-        const reply = message(heading, text, destination)
-        if (wholeAnswer && config.preview) reply.post = richReply(heading, text, destination)
-        return reply
+        if (!format) return message(heading, text, destination)
+        const { post, fallback } = renderReply(heading, text, destination)
+        return { ...message(heading, fallback, destination), post }
       },
       async (info, uuid, pane, valid, taskId) => {
         if (!this.live() || !this.online || !valid()) return false

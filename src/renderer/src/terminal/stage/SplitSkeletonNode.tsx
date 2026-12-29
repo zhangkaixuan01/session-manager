@@ -25,7 +25,11 @@ export function SplitSkeletonNode({
       ref={containerRef}
       className={`flex h-full w-full min-h-0 min-w-0 ${isHorizontal ? 'flex-row' : 'flex-col'}`}
     >
-      <div className="min-h-0 min-w-0 overflow-hidden" style={{ flex: `${ratio} 1 0%` }}>
+      {/* 扣除分隔线后只计算第一块，第二块填满余量，避免嵌套分屏累积舍入误差。 */}
+      <div
+        className="min-h-0 min-w-0 overflow-hidden"
+        style={{ flex: `0 0 calc((100% - 1px) * ${ratio})` }}
+      >
         <SplitSkeletonNode
           node={node.first}
           onRegisterSlot={onRegisterSlot}
@@ -41,7 +45,7 @@ export function SplitSkeletonNode({
         onRatioChange={(next) => onSetSplitRatio(node.id, next)}
       />
 
-      <div className="min-h-0 min-w-0 overflow-hidden" style={{ flex: `${1 - ratio} 1 0%` }}>
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
         <SplitSkeletonNode
           node={node.second}
           onRegisterSlot={onRegisterSlot}

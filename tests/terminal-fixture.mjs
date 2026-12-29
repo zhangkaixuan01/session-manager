@@ -39,6 +39,7 @@ async function setup(browser, scenario) {
       writes: [],
       todos: [],
       starts: 0,
+      sizes: {},
       inputs: [],
       detection: [],
       channels: {},
@@ -119,6 +120,21 @@ async function setup(browser, scenario) {
         boundSourcePath: '/demo/' + i
       }))
       localStorage.setItem(key, JSON.stringify(snapshot))
+    }
+    if (s === 'term-project-grid-win') {
+      const leaf = (index) => ({ type: 'leaf', paneId: 'grid-' + index })
+      const split = (id, ratio, first, second, direction = 'horizontal') =>
+        ({ type: 'split', id, direction, ratio, first, second })
+      const top = split('top', 0.58, split('tl', 0.6, leaf(0), leaf(1)), split('tr', 0.45, leaf(2), leaf(3)))
+      const bottom = split('bottom', 0.32, leaf(4), split('br', 0.5, leaf(5), leaf(6)))
+      const panes = Array.from({ length: 7 }, (_, i) => ({
+        id: 'grid-' + i, cwd: 'D:\\work', launchKind: 'codex', agentKind: 'codex',
+        customTitle: '任务 ' + (i + 1), fontSize: i === 2 ? 15 : 13.5
+      }))
+      localStorage.setItem('sm-terminal-workspace-v1', JSON.stringify({
+        panes, layout: split('rows', 0.47, top, bottom, 'vertical'),
+        activePaneId: 'grid-1', selectedDir: 'D:\\work-b'
+      }))
     }
     if (s === 'term-compact') {
       localStorage.setItem('sm-drawer-width-v1', '450')
@@ -282,7 +298,8 @@ async function setup(browser, scenario) {
               gemini: true
             }
           }
-        if (cmd === 'load_doc_workspace' && s === 'term-compact') return { width: 700, tabs: [] }
+        if (cmd === 'load_doc_workspace' && (s === 'term-compact' || s === 'term-project-grid-win'))
+          return { width: 700, tabs: [] }
         if (cmd === 'load_todos' || cmd === 'list_project_docs') return []
         if (cmd === 'cancel_session_search') {
           state.cancelledSearch = a
@@ -461,6 +478,10 @@ async function setup(browser, scenario) {
           if (s === 'term-fail' && state.starts === 1) throw Error('spawn failed')
           state.channels[a.args.paneId] = a.onEvent
           return { effectiveCwd: a.args.cwd, shellLabel: 'zsh', cwdFallback: false }
+        }
+        if (cmd === 'pty_resize') {
+          state.sizes[a.paneId] = { cols: a.cols, rows: a.rows }
+          return
         }
         if (cmd === 'pty_write') {
           state.inputs.push(a.data)

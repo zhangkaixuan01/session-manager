@@ -66,7 +66,6 @@ export class TerminalDraft {
     const b = term.buffer.active
     return (
       b.cursorX === (kind === 'gemini' ? 3 : 2) &&
-      !b.getLine(b.baseY + b.cursorY)?.isWrapped &&
       emptyNativeEditorAt(term, kind, b.cursorY)
     )
   }

@@ -16,7 +16,8 @@ const [
   { publishPaneInfo, forgetPaneInfo },
   { Targets },
   { SessionPicker },
-  { registerTarget, shareProjects }
+  { registerTarget, shareProjects },
+  { addDailyTodo, getLocalDateKey }
 ] = await Promise.all([
   server.ssrLoadModule('/src/renderer/src/feishu/bot.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/launch.ts'),
@@ -25,7 +26,8 @@ const [
   server.ssrLoadModule('/src/renderer/src/feishu/paneInfo.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/targets.ts'),
   server.ssrLoadModule('/src/renderer/src/feishu/sessionPicker.ts'),
-  server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts')
+  server.ssrLoadModule('/src/renderer/src/feishu/terminal.ts'),
+  server.ssrLoadModule('/src/renderer/src/components/todos/todoModel.ts')
 ]).finally(() => server.close())
 
 const a = '/private/team-a/site'
@@ -46,7 +48,7 @@ async function completedTurn(t, result, skipFirst = false, todo = undefined) {
     'test',
     { projects, preview: true, shareTodos: true },
     data,
-    () => null,
+    () => todo?.activeDate ? { read: () => [todo] } : null,
     () => true,
     async (payload) => {
       sent.push(payload)
@@ -61,6 +63,7 @@ async function completedTurn(t, result, skipFirst = false, todo = undefined) {
   })
   const settled = t.mock.method(bot.todos, 'settled')
   bot.connectionChanged(true)
+  if (todo?.activeDate) bot.todos.dispatched(todo, '#1', () => true, 'T1')
   bot.replies.track({
     pane,
     todo,
@@ -115,6 +118,47 @@ test('only intact answers are formatted on initial delivery and result cards', a
       assert.equal((await command('结果 T1')).fallback.includes(body), truncated)
     })
   }
+})
+
+test('a wide table remains readable on delivery, retry, task lookup and todo review', async (t) => {
+  const body = [
+    '检查 `api`',
+    '| 项目 | 分支 | 领先 | 落后 | 备注 |',
+    '|---|---|---|---|---|',
+    '| `api` | `release/test` | 1 | 0 | 已核对 |',
+    '| `web` | `main` | 0 | 2 | 待确认 |'
+  ].join('\n')
+  const { first, command, todoExcerpt } = await completedTurn(t, { body, failed: false }, true, {
+    id: 'test-table'
+  })
+  const retry = await command('补发 T1')
+  const result = await command('结果 T1')
+  for (const reply of [first, retry]) {
+    assert.equal(reply.card, null)
+    assert.deepEqual(reply.post.zh_cn.content[1], [{ tag: 'md', text: '检查 `api`' }])
+    assert.deepEqual(reply.post.zh_cn.content.slice(1), first.post.zh_cn.content.slice(1))
+  }
+  for (const text of [first.fallback, retry.fallback, result.fallback, todoExcerpt]) {
+    assert.doesNotMatch(text, /[|`]|---/)
+    assert.match(text, /项目　api[\s\S]+分支　release\/test[\s\S]+项目　web[\s\S]+待确认/)
+  }
+  assert.doesNotMatch(JSON.stringify(result.card), /"tag":"(?:md|markdown|lark_md)"/)
+})
+
+test('an actionable todo keeps the final record even when repeating labels would exceed its limit', async (t) => {
+  const body = [
+    '项目 | 通过 | 失败',
+    '---|---|---',
+    ...Array.from({ length: 100 }, (_, i) => 'app' + i + ' | 8 | 0')
+  ].join('\n')
+  const [todo] = addDailyTodo([], '核对统计', getLocalDateKey(), 1)
+  const { first, todoExcerpt } = await completedTurn(t, { body, failed: false }, false, todo)
+  assert.ok(first.card)
+  assert.equal(first.post, undefined)
+  assert.match(first.fallback, /标记完成/)
+  assert.ok(first.fallback.includes(todoExcerpt))
+  assert.ok(Array.from(todoExcerpt).length <= 1800)
+  assert.match(todoExcerpt, /^项目 · 通过 · 失败\napp0 · 8 · 0[\s\S]*app99 · 8 · 0$/)
 })
 
 test('result cards retain the terminal failure when delivery is pending', async (t) => {

@@ -121,8 +121,8 @@ export function PaneHeader({
           window.addEventListener('pointercancel', clearWatch)
           onStartHeaderDrag(pane.id, e)
         }}
-        className={`relative flex h-[30px] shrink-0 select-none items-center gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)]/55 text-[12.5px] ${
-          paneWidth < 180 ? 'px-2' : 'px-3'
+        className={`relative flex h-[30px] shrink-0 select-none items-center border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)]/55 text-[12.5px] ${
+          paneWidth < 120 ? 'gap-0.5 px-1' : paneWidth < 180 ? 'gap-1.5 px-2' : 'gap-1.5 px-3'
         } ${canZoom && !isZoomed && !renaming ? 'cursor-grab active:cursor-grabbing' : ''} ${
           isDraggingSelf ? 'opacity-50' : ''
         }`}

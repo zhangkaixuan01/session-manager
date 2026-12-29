@@ -17,6 +17,7 @@ import {
   type Card,
   type Row
 } from './cards'
+import { SHORT_REPLY } from './richReply'
 import { requireToday, sameTodo, type TodoPort } from './todos'
 
 type View = { section: 'today' | 'done' | 'yesterday'; page: number; returnPage?: number }
@@ -114,7 +115,7 @@ export class TodoCards {
     // Tracking ends before the shareable excerpt is available. Retries never
     // extend the lifetime or attach an older task's result to a new dispatch.
     job.outcome ??= { status, text: '', complete, until: Date.now() + 3600000 }
-    if (text && !job.outcome.text) job.outcome.text = short(text, 1800)
+    if (text && !job.outcome.text) job.outcome.text = short(text, SHORT_REPLY)
     // Bound retained excerpts, keeping in-flight tasks visible.
     if (this.assignments.size > 50) {
       for (const item of this.assignments.values()) {

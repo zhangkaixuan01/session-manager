@@ -1136,6 +1136,56 @@ for (const engine of ['codex', 'claude']) {
   })
 }
 
+test('term-feishu-claude-to-wrapped-codex-win', async (p) => {
+  const { send, open, id } = await localAgent(p)
+  const number = (await send('text', '#')).match(/#\d+/)[0]
+  const other = await open('另一个会话')
+  await p.evaluate(() => state.bot('text', '第一轮'))
+  await p.waitForFunction(() => state.sent.length === 2)
+  await p.evaluate(() => {
+    state.detect = {
+      providerId: 'claude', sessionId: 'other', sourcePath: '/demo/other.jsonl', title: '另一个会话'
+    }
+    state.reply = [
+      { role: 'user', text: '第一轮', ts: Date.now() },
+      { role: 'assistant', text: '收到第一轮' }
+    ]
+    state.output('\x1b]7501;state=working:app=claude\x07')
+  })
+  await workingIcon(p.locator('[data-pane-card-id="' + other + '"]')).waitFor()
+  await p.evaluate(() => state.output('\x1b]7501;state=done:app=claude\x07'))
+  await p.waitForFunction(() => state.messages.at(-1)?.includes?.('收到第一轮'))
+  // Ask xterm for the right edge after splitting. A full-width rule followed
+  // by the prompt without CRLF reproduces ConPTY's isWrapped flag.
+  await p.evaluate((target) => {
+    state.codex = (text) => state.channels[target].onmessage({ type: 'output', text })
+    state.codex('\x1b[H\x1b[999C\x1b[6n')
+  }, id)
+  await p.waitForFunction(() => state.inputs.some((s) => /^\x1b\[1;\d+R$/.test(s)))
+  await p.evaluate((target) => {
+    const cols = Number(state.inputs.find((s) => /^\x1b\[1;\d+R$/.test(s)).slice(4, -1))
+    const bar = '─'.repeat(cols)
+    const draw = (body) => state.codex(
+      '\x1b[2J\x1b[H' + bar + '› ' + body + '\r\n' + bar +
+      '\r\n  model · demo\r\n  ← for agents\x1b[2;3H'
+    )
+    draw('\x1b[2m' + 'Ask Codex to do anything'.padEnd(cols - 2) + '\x1b[0m')
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    api.invoke = (cmd, args) => {
+      if (cmd === 'feishu_input' && args.paneId === target && args.text) draw(args.text)
+      return invoke(cmd, args)
+    }
+  }, id)
+  assert.match(await send('text', number), /已切换会话/)
+  assert.match(await send('text', '#'), /Codex · 空闲/)
+  await p.evaluate(() => state.bot('text', '你好'))
+  await p.waitForFunction(() => state.sent.length === 4)
+  assert.deepEqual(await p.evaluate(() => state.sent.map((s) => [s.paneId, s.text])), [
+    [other, '第一轮'], [other, null], [id, '你好'], [id, null]
+  ])
+})
+
 test('term-feishu-local-codex-first-message', async (p) => {
   const { send, id, pane } = await localAgent(p)
   await p.evaluate(() => state.output('\x1b[8$p\x1b[?1007$p'))

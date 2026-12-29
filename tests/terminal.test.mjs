@@ -5,6 +5,21 @@ const wait = (p) => p.waitForTimeout(470)
 const savedPanes = (p) =>
   p.evaluate(() => JSON.parse(localStorage.getItem('sm-terminal-workspace-v1')).panes)
 const pane = (p) => p.locator('[data-pane-card-id=a]')
+test('term-late-resize', async (p) => {
+  await p.waitForFunction(() => !!state.boot)
+  const screen = pane(p).locator('.xterm-screen')
+  const initial = await screen.boundingBox()
+  await p.setViewportSize({ width: 970, height: 580 })
+  await p.waitForFunction((width) =>
+    document.querySelector('.xterm-screen').clientWidth < width - 200, initial.width)
+  // The backend cannot apply a resize until it has registered the PTY.
+  assert.deepEqual(await p.evaluate(() => state.sizes), {})
+  await p.evaluate(() => state.boot())
+  await p.waitForFunction(() => state.sizes.a?.cols < state.lastLaunch.cols)
+  await p.getByText(/终端启动中/).waitFor({ state: 'hidden' })
+  assert.equal(await p.evaluate(() => state.starts), 1)
+})
+
 test('term-fail', async (p) => {
   await p.waitForFunction(() => state.starts === 1)
   await p.getByText('重新启动 (Enter)').waitFor()
@@ -87,6 +102,17 @@ test('term-split', async (p) => {
   await wait(p)
   assert.equal((await layout()).direction, 'vertical')
   assert.equal((await layout()).ratio, 0.65)
+  await p.setViewportSize({ width: 1100, height: 500 })
+  const divider = p.locator('[data-terminal-stage] [role=separator]')
+  await divider.hover()
+  await p.mouse.down()
+  const top = await pane(p).boundingBox()
+  await p.mouse.move(top.x + top.width / 2, top.y + 72, { steps: 5 })
+  await p.mouse.up()
+  await p.waitForFunction(() => state.sizes.a?.rows === 2)
+  assert.ok((await pane(p).boundingBox()).height < 108)
+  assert.equal(await p.locator('[data-pane-card-id]:visible').count(), 2)
+  assert.ok(await divider.isVisible())
 })
 test('preview', async (p) => {
   await p.getByText('title-v1', { exact: true }).first().click()
@@ -227,15 +253,98 @@ test('term-compact', async (p) => {
   await term.press('Meta+Shift+Enter')
   await p.getByPlaceholder('添加今日待办…').waitFor()
   await p.setViewportSize({ width: 900, height: 560 })
-  const switcher = p.getByRole('group', { name: '窄屏窗格切换' })
-  await switcher.getByText('pane b').click()
-  await pane(p).waitFor({ state: 'hidden' })
-  assert.ok((await p.locator('[data-pane-card-id=b]').boundingBox()).width >= 310)
+  const second = p.locator('[data-pane-card-id=b]')
+  await p.waitForFunction(() => {
+    const a = document.querySelector('[data-pane-card-id=a]')
+    return a.offsetWidth < 224 && a.checkVisibility({ visibilityProperty: true })
+  })
+  await second.locator('.xterm-screen').click()
+  await p.waitForFunction(
+    () => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === 'b'
+  )
+  assert.ok(await pane(p).isVisible())
+  assert.equal(await p.locator('[data-terminal-stage] [role=separator]:visible').count(), 1)
   await p.setViewportSize({ width: 1560, height: 860 })
-  await switcher.waitFor({ state: 'hidden' })
   await pane(p).waitFor()
+  await second.waitFor()
   assert.equal(await p.evaluate(() => state.starts), 2)
   assert.equal(await p.evaluate(() => localStorage.getItem('sm-drawer-width-v1')), '450')
+})
+test('term-project-grid-win', async (p) => {
+  await p.setViewportSize({ width: 2560, height: 1380 })
+  await p.waitForFunction(() => state.starts === 7)
+  await p.getByTitle(/文档与待办/).first().click()
+  await p.getByPlaceholder('添加今日待办…').waitFor()
+
+  // Compare the original seven panes relative to their own project, even after adding a sibling.
+  const checkGrid = async (count) => {
+    await p.waitForFunction((n) => {
+      const slots = [...document.querySelectorAll('[data-pane-slot]')]
+      return slots.length === n && slots.every((slot) => {
+        const card = document.querySelector('[data-pane-card-id="' + slot.dataset.paneSlot + '"]')
+        if (!card?.checkVisibility({ visibilityProperty: true })) return false
+        const box = card.getBoundingClientRect()
+        const target = slot.getBoundingClientRect()
+        return ['x', 'y', 'width', 'height'].every((k) => Math.abs(box[k] - target[k]) <= 1)
+      })
+    }, count)
+    const boxes = await p.locator('[data-pane-card-id]').evaluateAll((cards) =>
+      cards.map((card) => ({ id: card.dataset.paneCardId, ...card.getBoundingClientRect().toJSON() }))
+    )
+    const [a, b, c, d, e, f, g] = Array.from({ length: 7 }, (_, i) =>
+      boxes.find((box) => box.id === 'grid-' + i)
+    )
+    const width = d.right - a.left
+    const height = g.bottom - a.top
+    for (const row of [[a, b, c, d], [e, f, g]]) {
+      assert.equal(row.at(-1).right, d.right)
+      for (const box of row) assert.equal(box.y, row[0].y)
+    }
+    assert.ok(Math.abs(a.height / height - 0.47) < 0.01)
+    assert.ok(Math.abs(a.width / width - 0.58 * 0.6) < 0.01)
+    assert.ok(Math.abs(c.width / width - 0.42 * 0.45) < 0.01)
+    assert.ok(Math.abs(e.width / width - 0.32) < 0.01)
+    if (count === 8) {
+      const sibling = boxes.find((box) => !box.id.startsWith('grid-'))
+      assert.equal(sibling.x, d.right + 1)
+      assert.equal(sibling.height, height)
+    }
+    assert.equal(await p.evaluate(() => state.starts), count)
+    return width
+  }
+  const wide = await checkGrid(7)
+  await p.setViewportSize({ width: 1728, height: 810 })
+  assert.ok(await checkGrid(7) < wide)
+  await p.setViewportSize({ width: 2560, height: 1380 })
+  assert.equal(await checkGrid(7), wide)
+  await p.getByTitle('选择新建终端或 AI 会话类型').click()
+  await p.getByText('新建 Claude Code', { exact: true }).click()
+  await p.waitForFunction(() => state.starts === 8)
+  assert.equal(await p.evaluate(() => state.lastLaunch.cwd), 'D:\\work-b')
+  const left = await checkGrid(8)
+  assert.ok(left < wide)
+  await p.setViewportSize({ width: 900, height: 560 })
+  assert.ok(await checkGrid(8) < left)
+  const narrow = p.locator('[data-pane-card-id=grid-2]')
+  assert.ok((await narrow.boundingBox()).width < 40)
+  await p.waitForFunction(() => {
+    const host = document.querySelector('[data-pane-card-id=grid-2] .sm-xterm-host')
+    return host.querySelector('.xterm-screen').clientHeight <= host.clientHeight
+  })
+  await p.setViewportSize({ width: 1728, height: 810 })
+  assert.ok(await checkGrid(8) < left)
+  await p.setViewportSize({ width: 2560, height: 1380 })
+  assert.equal(await checkGrid(8), left)
+  const right = await p.locator('[data-pane-card-id]:not([data-pane-card-id^="grid-"])').boundingBox()
+  await p.mouse.move(right.x - 1, right.y + right.height / 2)
+  await p.mouse.down()
+  await p.mouse.move(right.x - 151, right.y + right.height / 2, { steps: 4 })
+  await p.mouse.up()
+  assert.ok(await checkGrid(8) < left - 140)
+  await p.waitForFunction(
+    () => JSON.parse(localStorage.getItem('sm-terminal-workspace-v1')).panes.length === 8
+  )
+  assert.equal((await savedPanes(p)).find((item) => item.id === 'grid-2').fontSize, 15)
 })
 test('term-binding', async (p) => {
   await p.waitForFunction(() => !!state.channels.a)

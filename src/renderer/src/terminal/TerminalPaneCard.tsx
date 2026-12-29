@@ -150,6 +150,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
 
   useTerminalViewport({
     pane,
+    starting,
     rect,
     visible,
     isFocused,
@@ -274,7 +275,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
         }}
       >
         <div
-          className="h-full w-full px-3 py-2"
+          className="h-full w-full"
+          style={{
+            paddingInline: Math.min(12, paneWidth * 0.05),
+            paddingBlock: Math.min(8, (rect?.height ?? 0) * 0.04)
+          }}
           onMouseDown={(e) => {
             if (!searchOpen && !ctxMenu && e.button === 0 && e.target === e.currentTarget) {
               e.preventDefault()
@@ -284,7 +289,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
         >
           <div
             ref={hostRef}
-            className="sm-xterm-host h-full w-full"
+            className="sm-xterm-host h-full w-full overflow-auto"
             style={
               {
                 '--sm-term-bg': (useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME).background,

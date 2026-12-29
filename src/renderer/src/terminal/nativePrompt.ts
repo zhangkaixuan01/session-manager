@@ -1,7 +1,7 @@
 import type { Terminal } from '@xterm/xterm'
 import type { PaneAgentKind } from '@shared/types'
 import { detectNeedsInputPrompt } from './agentStatus'
-import { emptyNativeEditorAt } from './nativeEditor'
+import { emptyNativeEditorAt, isCodexRule } from './nativeEditor'
 
 const marker = /^\s*[│┃╭]?\s*[›❯>»](?:\s+|$)/u
 const selectedOption = /^\s*[│┃╭]?\s*[›❯>»●]\s*\d+[.)、]\s*/u
@@ -72,22 +72,38 @@ function recoveredEditor(term: Terminal, recovery: EditorRecovery, rows: string[
   }
 }
 
-// With a parked cursor we cannot use its position to delimit the paste.
 // Require the exact echo in the same editor, followed by its boundary.
-function recoveredEcho(rows: string[], start: number, before: NativePrompt, task: string) {
-  const end = echoEnd(rows, start, rows.length - 1, task)
-  if (end < 0) return -1
-  const old = start - before.top
+function recoveredEcho(
+  rows: string[],
+  row: number,
+  before: NativePrompt,
+  task: string,
+  codex?: Terminal
+) {
+  const old = row - before.top
   const previous = before.rows[old]
-  if (rows[start][0] !== previous[0] || rows[start] === previous) return -1
+  const boundary = (before.rows[old + 1] ?? '').trim()
+  let start = row
+  const framed = codex && isCodexRule(boundary, codex.cols) && before.rows[old - 1] === boundary
+  if (framed) {
+    // Codex grows upwards when a paste wraps. Only follow the top rule
+    // if the bottom rule and the live cursor still anchor the original row.
+    if (rows[row + 1] !== boundary) return
+    const upper = rows.lastIndexOf(boundary, row - 1)
+    if (upper < 0) return
+    start = upper + 1
+    if (start !== row && (before.emptyRow !== row || codex.buffer.active.cursorY !== row)) return
+  }
+  const end = echoEnd(rows, start, framed ? row : rows.length - 1, task)
+  if (end < 0 || (framed && end !== row)) return
+  if (rows[start][0] !== previous[0] || rows[start] === previous) return
   // In a compact Codex window the footer itself can be the next line.
   // An extra draft line must not be mistaken for part of that footer.
-  const boundary = (before.rows[old + 1] ?? '').trim()
-  if (boundary !== (rows[end + 1] ?? '').trim()) return -1
+  if (boundary !== (rows[end + 1] ?? '').trim()) return
   if (rows.slice(end + 1).some((s) => marker.test(s) || looksInteractive(s) || question.test(s))) {
-    return -1
+    return
   }
-  return end
+  return { start, end }
 }
 
 interface Inspection {
@@ -112,8 +128,12 @@ export function inspectNativePrompt(
   const limit = recovery ? term.rows : Math.min(term.rows, b.cursorY + 7)
   for (let y = top; y < limit; y++) {
     const row = b.getLine(b.baseY + y)
-    rows.push(row?.translateToString(true) ?? '')
-    wrapped.push(!!row?.isWrapped)
+    // ConPTY may retain cells beyond the visible width after narrowing.
+    // A rule also ends a logical line, even if the entire frame is marked
+    // wrapped. Keep the editor itself subject to recovery and echo checks.
+    const text = row?.translateToString(true, 0, term.cols) ?? ''
+    rows.push(text)
+    wrapped.push(!!row?.isWrapped && !(recovery?.kind === 'codex' && isCodexRule(text, term.cols)))
   }
   let start = cursor
   while (start > 0 && wrapped[start]) start--
@@ -136,25 +156,38 @@ export function inspectNativePrompt(
   if (recovery && !marker.test(rows[start]) && recoveredRow === undefined) {
     recoveredRow = before ? before.emptyRow : recoveredEditor(term, recovery, rows, top)
   }
+  // ConPTY can toggle isWrapped across redraws of the very same Codex
+  // editor. With a full frame, always verify the empty input and its echo,
+  // even when the cursor appears directly on the prompt this time.
+  const directFrame =
+    !before &&
+    recovery?.kind === 'codex' &&
+    start === cursor &&
+    marker.test(rows[cursor]) &&
+    isCodexRule(rows[cursor - 1] ?? '', term.cols) &&
+    rows[cursor + 1] === rows[cursor - 1]
   const emptyRow =
     recovery &&
-    paste &&
+    (paste || directFrame) &&
     !before &&
-    emptyNativeEditorAt(term, recovery.kind, b.cursorY, recovery.initial ? 'footer' : 'settled')
+    emptyNativeEditorAt(term, recovery.kind, b.cursorY, recovery.initial && !directFrame ? 'footer' : 'settled')
       ? b.cursorY
       : undefined
+  if (directFrame) recoveredRow = emptyRow
   if (recoveredRow !== undefined) {
     start = cursor = recoveredRow - top
-    wrapped[start] = false
     if (before) {
-      const end = recoveredEcho(rows, start, before, task)
-      if (end < 0) return { editor: false, blocked: false, rows, wrapped, top }
-      cursor = end
+      const codex = recovery?.kind === 'codex' ? term : undefined
+      const match = recoveredEcho(rows, start, before, task, codex)
+      if (!match) return { editor: false, blocked: false, rows, wrapped, top }
+      start = match.start
+      cursor = match.end
       echo = true
     }
+    wrapped[start] = false
   }
   const line = rows[start] ?? ''
-  const editor = marker.test(line) && !selectedOption.test(line)
+  const editor = marker.test(line) && !selectedOption.test(line) && (!directFrame || emptyRow !== undefined)
   const visible = { editor, rows, wrapped, top, emptyRow, recoveredRow }
   // Read logical lines. A soft wrap may split either a word or a space
   // trimmed by translateToString(true). Hard breaks remain independent.

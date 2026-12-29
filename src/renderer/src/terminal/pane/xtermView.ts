@@ -61,6 +61,16 @@ export const LIGHT_XTERM_THEME = {
 const FONT_FAMILY =
   '"Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco, "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace'
 
+// Match the PTY resize minimum in pty.rs. Different grids would wrap output
+// at different columns and move the input prompt away from the cursor.
+class PaneFitAddon extends FitAddon {
+  override proposeDimensions() {
+    const size = super.proposeDimensions()
+    if (!size) return undefined
+    return { cols: Math.max(10, size.cols), rows: Math.max(2, size.rows) }
+  }
+}
+
 export function mountXterm(
   container: HTMLDivElement,
   fontSize: number,
@@ -87,7 +97,7 @@ export function mountXterm(
     term.options.windowsPty = next ?? {}
   })
 
-  const fitAddon = new FitAddon()
+  const fitAddon = new PaneFitAddon()
   const searchAddon = new SearchAddon()
   const unicodeAddon = new Unicode11Addon()
   const linksAddon = new WebLinksAddon((event, uri) => {
