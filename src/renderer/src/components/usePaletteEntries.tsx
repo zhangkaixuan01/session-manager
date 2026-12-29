@@ -21,6 +21,7 @@ import type {
   TerminalPaneModel
 } from '@shared/types'
 import { api } from '../api'
+import { useNumberedPane } from '../feishu/paneInfo'
 import { ProviderLogo } from './ProviderLogo'
 
 export type PaletteEntry =
@@ -100,6 +101,7 @@ export function usePaletteEntries({
   onToggleNotifications,
   query,
   debouncedQuery,
+  paneNumber,
   limit
 }: {
   open: boolean
@@ -122,8 +124,10 @@ export function usePaletteEntries({
   onToggleNotifications: () => void
   query: string
   debouncedQuery: string
+  paneNumber?: string
   limit: number
 }) {
+  const numberedPane = useNumberedPane(openPanes, paneNumber)
   const contentSearchQuery = useQuery({
     queryKey: ['session-content-search', 'palette', open ? debouncedQuery : ''],
     queryFn: ({ signal }) => api.searchSessionContents(debouncedQuery, 'palette', 'all', signal),
@@ -134,6 +138,18 @@ export function usePaletteEntries({
   })
 
   const result = useMemo(() => {
+    if (paneNumber) {
+      const entries: PaletteEntry[] = []
+      if (numberedPane) {
+        entries.push({
+          kind: 'pane',
+          id: `number:${paneNumber}:${numberedPane.id}:${numberedPane.incarnation}`,
+          pane: numberedPane
+        })
+      }
+      return { entries, remaining: 0 }
+    }
+
     const commands: PaletteEntry[] = [
       ...(availability.installed.claude
         ? ([
@@ -256,14 +272,13 @@ export function usePaletteEntries({
     const sortedOpenPanes = [...openPanes]
       .filter((p) => matchOpenPane(p, q))
       .sort((a, b) => {
-        const score = (p: TerminalPaneModel) =>
-          p.attention === 'needs-input'
-            ? 3
-            : p.attention === 'done' || p.unreadDone
-              ? 2
-              : p.id !== activePaneId
-                ? 1
-                : 0
+        const score = (p: TerminalPaneModel) => {
+          if (p.attention === 'needs-input') return 5
+          if (p.attention === 'error') return 4
+          if (p.attention === 'unverified') return 3
+          if (p.attention === 'done' || p.unreadDone) return 2
+          return p.id !== activePaneId ? 1 : 0
+        }
         return score(b) - score(a)
       })
       .map<PaletteEntry>((pane) => ({
@@ -347,6 +362,8 @@ export function usePaletteEntries({
       entries: [...sortedOpenPanes, ...matchedCommands, ...matchedSessions]
     }
   }, [
+    paneNumber,
+    numberedPane,
     limit,
     query,
     sessions,

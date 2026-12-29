@@ -104,7 +104,7 @@ export function AgentComposer({ agent, latestRef }: { agent: AgentSession; lates
                   ? '正在连接本机 CLI…'
                   : '请检查 CLI 登录和版本…'
           }
-          className="min-w-0 flex-1 resize-none rounded-md border border-[var(--sm-border)] bg-transparent px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
+          className="sm-agent-input min-w-0 flex-1 resize-none rounded-md border border-[var(--sm-border)] bg-transparent px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
             if (handlePaneShortcut(e.nativeEvent, latestRef.current)) return

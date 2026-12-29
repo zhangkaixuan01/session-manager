@@ -31,7 +31,7 @@ function FilterTab({
         compact ? 'px-1' : 'px-1.5'
       } ${
         active
-          ? 'bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs ring-1 ring-[var(--sm-border)]'
+          ? 'bg-[var(--sm-selected)] font-medium text-[var(--sm-accent)]'
           : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover)] hover:text-[var(--sm-fg)]'
       }`}
     >
@@ -43,7 +43,7 @@ function FilterTab({
       </span>
       <span
         className={
-          'font-mono text-[10px] tabular-nums text-[var(--sm-faint)] ' +
+          'font-mono text-[11px] tabular-nums ' +
           (provider && compact && count >= 1000 ? 'hidden @[264px]:inline' : '')
         }
       >
@@ -86,7 +86,7 @@ export function SessionFilters({
 
   return (
     <div className="@container space-y-2 border-b border-[var(--sm-border)] px-2.5 pb-2.5">
-      <div className="flex h-[28px] items-center gap-1.5 rounded-md border border-transparent bg-[var(--sm-inset)] px-2 transition-colors focus-within:border-[var(--sm-border-strong)] focus-within:bg-[var(--sm-surface)]">
+      <div className="sm-field flex h-[28px] items-center gap-1.5 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2 transition-colors">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" strokeWidth={1.75} />
         <input
           ref={searchField}

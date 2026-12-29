@@ -5,7 +5,7 @@ import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import type { SearchAddon } from '@xterm/addon-search'
 import { api } from '../api'
-import { formatPastedPath, providerDotClass } from '../utils'
+import { formatPastedPath } from '../utils'
 import type { LivePaneRef, TerminalPaneCardProps } from './pane/paneTypes'
 import { DARK_XTERM_THEME, LIGHT_XTERM_THEME } from './pane/xtermView'
 import { useTerminalSession } from './pane/useTerminalSession'
@@ -55,8 +55,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     pane.boundSessionId && pane.boundProviderId && pane.boundSourcePath
   )
   const paneWidth = rect?.width ?? 0
-  const showInlineClose = paneWidth >= 185
-  const showInlineSplitActions = paneWidth >= 295
+  const showInlineClose = paneWidth >= 210
+  const showInlineSplitActions = paneWidth >= 380
 
   const controls = usePaneControls({
     pane,
@@ -179,8 +179,6 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     }
   }, [])
 
-  const accentBar =
-    pane.agentKind === 'shell' ? 'bg-[var(--sm-fg)]/60' : providerDotClass(pane.agentKind)
   const pendingDraft = pane.status === 'exited' ? agent?.snapshot().draft : undefined
 
   return (
@@ -235,7 +233,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
       {/* 多分屏激活态顶部 2px 焦点指示线（单屏不画多余线条） */}
       {canZoom && isFocused && (
         <div
-          className={`pointer-events-none absolute inset-x-1.5 top-0 z-20 h-[2px] rounded-b-full ${accentBar}`}
+          className="pointer-events-none absolute inset-x-1.5 top-0 z-20 h-[2px] rounded-b-full bg-[var(--sm-accent)]/50"
         />
       )}
 

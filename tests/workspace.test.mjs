@@ -102,7 +102,7 @@ test('term-feishu-workspace-unverified-draft', async (p) => {
 test('term-feishu-workspace-paused', async (p) => {
   await openWorkspace(p, 'paused', 'gemini')
   assert.equal(await p.evaluate(() => state.lastLaunch.structured), false)
-  await p.getByText('未关联', { exact: true }).waitFor()
+  await p.getByText('历史未关联', { exact: true }).waitFor()
   await p.getByTitle('更多终端与会话操作').click()
   await p.getByText('管理会话关联', { exact: true }).waitFor()
   await p.waitForFunction(() => {

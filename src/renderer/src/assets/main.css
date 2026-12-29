@@ -18,8 +18,19 @@
   --sm-inset: rgba(24, 24, 27, 0.04);
   --sm-fg: #18181b;
   --sm-fg-subtle: #3f3f46;
-  --sm-muted: #61616b;
-  --sm-faint: #676771;
+  --sm-muted: #515e70;
+  --sm-accent: #205eaa;
+  --sm-selected: #e5efff;
+  --sm-heading: #f8f9fb;
+  --sm-wait: #884704;
+  --sm-wait-bg: #fdeccb;
+  --sm-ok: #116544;
+  --sm-ok-bg: #e0f5eb;
+  --sm-error: #ac2134;
+  --sm-error-bg: #fce8ec;
+  --sm-link: #066963;
+  --sm-link-bg: #dcf5f1;
+  --sm-faint: #596577;
   --sm-border: rgba(24, 24, 27, 0.075);
   --sm-border-strong: rgba(24, 24, 27, 0.13);
   --sm-hover: rgba(24, 24, 27, 0.042);
@@ -34,8 +45,19 @@
   --sm-inset: rgba(255, 255, 255, 0.045);
   --sm-fg: #ececef;
   --sm-fg-subtle: #c8cad0;
-  --sm-muted: #a0a5b1;
-  --sm-faint: #9297a4;
+  --sm-muted: #a6afbe;
+  --sm-accent: #88b6fc;
+  --sm-selected: #1b2c45;
+  --sm-heading: #15171c;
+  --sm-wait: #ffcd78;
+  --sm-wait-bg: #3a2b16;
+  --sm-ok: #77d7ab;
+  --sm-ok-bg: #15352b;
+  --sm-error: #ff9da9;
+  --sm-error-bg: #411e26;
+  --sm-link: #70decb;
+  --sm-link-bg: #123832;
+  --sm-faint: #98a1b1;
   --sm-border: rgba(255, 255, 255, 0.07);
   --sm-border-strong: rgba(255, 255, 255, 0.13);
   --sm-hover: rgba(255, 255, 255, 0.045);
@@ -43,8 +65,12 @@
 }
 
 .sm-session-list :is(button, [data-item]):focus-visible,
-button:focus-visible {
-  outline: 2px solid var(--sm-fg-subtle);
+button:focus-visible,
+[role="tab"]:focus-visible,
+[role="menuitem"]:focus-visible,
+input:not([type="checkbox"]):focus-visible,
+textarea:not(.xterm-helper-textarea):focus-visible {
+  outline: 2px solid var(--sm-accent);
   outline-offset: -2px;
 }
 
@@ -139,3 +165,55 @@ body {
   background: #ffd575;
   color: #20180b;
 }
+
+:where(button:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.sm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  color: var(--sm-fg-subtle);
+  background: var(--sm-inset);
+  white-space: nowrap;
+}
+.sm-badge[data-state="needs-input"] { color: var(--sm-wait); background: var(--sm-wait-bg); }
+.sm-badge[data-state="error"] { color: var(--sm-error); background: var(--sm-error-bg); }
+.sm-badge[data-state="done"] { color: var(--sm-ok); background: var(--sm-ok-bg); }
+.sm-badge[data-state="working"] { color: var(--sm-accent); background: var(--sm-selected); }
+
+/* Keep the active pane as a work target while typing in another editor.
+   Only the actual terminal input gets the stronger header treatment. */
+.sm-pane-titlebar {
+  background: var(--sm-heading);
+}
+[data-pane-card-id]:has(.xterm-helper-textarea:focus, .sm-agent-input:focus) > .sm-pane-titlebar {
+  background: var(--sm-selected);
+  box-shadow: inset 3px 0 var(--sm-accent);
+}
+.sm-field:focus-within {
+  border-color: var(--sm-accent);
+  background: var(--sm-surface);
+}
+.sm-field > :is(input, textarea):focus-visible { outline: none; }
+
+/* Also works in WebViews without the Custom Highlight API. */
+.sm-match {
+  border-radius: 2px;
+  background: #ffd575;
+  color: #20180b;
+}
+
+.sm-todo-input:focus-within {
+  box-shadow: inset 2px 0 var(--sm-accent);
+  background: var(--sm-inset);
+}
+.sm-todo-input textarea:focus-visible { outline: none; }

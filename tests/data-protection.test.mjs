@@ -45,6 +45,7 @@ function mockDesktop({ name, os }) {
   let tabs = [tab]
   if (name === 'same-target') tabs = [{ ...tab, unsavedDraft: 'A-local' }, untitled]
   if (name === 'big') tabs = [{ ...untitled, unsavedDraft: '文'.repeat(262145) }]
+  if (name === 'keyboard-buttons') tabs = [tab, untitled]
   if (name === 'new-save') tabs = [untitled]
   if (name === 'new-close')
     tabs = [tab, { ...untitled, id: 'untitled-before', unsavedDraft: 'before' }, untitled]
@@ -964,4 +965,31 @@ scenario('doc-tab-final-position', async (p, ed) => {
   await first.filter({ hasText: 'doc.md' }).waitFor()
   await p.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 11 })))
   await first.filter({ hasText: 'untitled' }).waitFor()
+})
+
+scenario('keyboard-buttons', async (p, ed) => {
+  await ed.waitFor()
+  const inactive = p.locator('[role=tab][aria-selected=false]')
+  await inactive.focus()
+  await p.keyboard.press('Tab')
+  await p.waitForFunction(() => {
+    const el = document.activeElement
+    return el.title === '关闭标签' && getComputedStyle(el.querySelector('svg')).opacity === '1'
+  })
+  await p.keyboard.press('Enter')
+  await inactive.waitFor({ state: 'detached' })
+  assert.equal(await ed.inputValue(), 'B-new')
+
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.fill('键盘测试')
+  await add.press('Enter')
+  await p.getByTitle('删除此条').waitFor()
+  await add.press('Tab')
+  await p.waitForFunction(() => {
+    const el = document.activeElement
+    return el.title === '删除此条' && getComputedStyle(el).opacity === '1'
+  })
+  await p.keyboard.press('Tab')
+  await p.keyboard.press('Space')
+  await p.locator('[role=checkbox][aria-checked=true]').waitFor()
 })

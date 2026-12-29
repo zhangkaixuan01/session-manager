@@ -65,7 +65,7 @@ export function TodoList({
                     e.preventDefault()
                     e.stopPropagation()
                     setDateMenuPos(null)
-                    const menuW = 176
+                    const menuW = 224
                     const estH = hasActiveTerminal ? 140 : 108
                     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
                     const y =
@@ -94,7 +94,7 @@ export function TodoList({
                         <div className="-mx-1.5 -my-[3px] grid grid-cols-[minmax(0,1fr)]">
                           <div
                             aria-hidden="true"
-                            className="invisible col-start-1 row-start-1 rounded border border-transparent px-[5px] py-[2px] text-xs leading-[18px] whitespace-pre-wrap break-words"
+                            className="invisible col-start-1 row-start-1 rounded border border-transparent px-[5px] py-[2px] text-[12.5px] leading-[18px] whitespace-pre-wrap break-words"
                           >
                             {editingText
                               ? editingText.endsWith('\n')
@@ -119,7 +119,7 @@ export function TodoList({
                                 setEditingId(null)
                               }
                             }}
-                            className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-[5px] py-[2px] text-xs leading-[18px] break-words text-[var(--sm-fg)] outline-none"
+                            className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden rounded border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-[5px] py-[2px] text-[12.5px] leading-[18px] break-words text-[var(--sm-fg)] outline-none"
                           />
                         </div>
                       ) : (
@@ -129,7 +129,7 @@ export function TodoList({
                             setEditingId(item.id)
                             setEditingText(item.text)
                           }}
-                          className={`text-xs leading-[18px] whitespace-pre-wrap break-words ${
+                          className={`text-[12.5px] leading-[18px] whitespace-pre-wrap break-words ${
                             item.completed
                               ? 'text-[var(--sm-faint)] line-through'
                               : 'text-[var(--sm-fg)]'
@@ -139,10 +139,10 @@ export function TodoList({
                           {rolledOver && (
                             <span
                               title={`创建于 ${item.createdDate}，未完成自动顺延`}
-                              className={`ml-1.5 inline-block rounded px-1 py-px align-middle text-[10px] leading-tight no-underline ${
+                              className={`ml-1.5 inline-block rounded px-1 py-px align-middle text-[11px] leading-tight no-underline ${
                                 item.completed
                                   ? 'bg-[var(--sm-inset)] text-[var(--sm-faint)]'
-                                  : 'bg-amber-500/12 text-amber-600/90 dark:text-amber-400/85'
+                                  : 'bg-[var(--sm-wait-bg)] text-[var(--sm-wait)]'
                               }`}
                             >
                               {carryoverBadgeLabel(item.createdDate, item.activeDate)}
@@ -159,7 +159,7 @@ export function TodoList({
                       type="button"
                       title="删除此条"
                       onClick={() => handleDeleteTodo(item.id)}
-                      className="flex h-4 w-4 items-center justify-center rounded text-[var(--sm-faint)] opacity-0 transition-all group-hover:opacity-100 hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+                      className="flex h-4 w-4 items-center justify-center rounded text-[var(--sm-faint)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
                     >
                       <X className="h-3 w-3" strokeWidth={1.85} />
                     </button>
@@ -172,8 +172,8 @@ export function TodoList({
                       onClick={() => handleToggleComplete(item.id)}
                       className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full transition-all ${
                         item.completed
-                          ? 'border border-emerald-500 bg-emerald-500 text-white shadow-2xs'
-                          : 'border-[1.5px] border-[var(--sm-muted)]/60 hover:border-emerald-500 hover:bg-emerald-500/10'
+                          ? 'border border-[var(--sm-ok)] bg-[var(--sm-ok)] text-[var(--sm-surface)]'
+                          : 'border-[1.5px] border-[var(--sm-muted)] hover:border-[var(--sm-ok)] hover:bg-emerald-500/10'
                       }`}
                     >
                       {item.completed && <Check className="h-2.5 w-2.5" strokeWidth={2.8} />}
@@ -223,7 +223,7 @@ export function TodoDragPreview({
                 {draggingTodo.indexLabel}.
               </span>
               <div
-                className={`min-w-0 flex-1 text-xs leading-[18px] whitespace-pre-wrap break-words ${
+                className={`min-w-0 flex-1 text-[12.5px] leading-[18px] whitespace-pre-wrap break-words ${
                   draggingTodo.completed
                     ? 'text-[var(--sm-faint)] line-through'
                     : 'text-[var(--sm-fg)]'
@@ -232,10 +232,10 @@ export function TodoDragPreview({
                 <span>{draggingTodo.text}</span>
                 {draggingTodo.rolledOverLabel && (
                   <span
-                    className={`ml-1.5 inline-block rounded px-1 py-px align-middle text-[10px] leading-tight no-underline ${
+                    className={`ml-1.5 inline-block rounded px-1 py-px align-middle text-[11px] leading-tight no-underline ${
                       draggingTodo.completed
                         ? 'bg-[var(--sm-inset)] text-[var(--sm-faint)]'
-                        : 'bg-amber-500/12 text-amber-600/90 dark:text-amber-400/85'
+                        : 'bg-[var(--sm-wait-bg)] text-[var(--sm-wait)]'
                     }`}
                   >
                     {draggingTodo.rolledOverLabel}

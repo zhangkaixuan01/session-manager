@@ -111,7 +111,7 @@ export function PaneLink({ options, width }: { options: TerminalPaneCardProps; w
       </>
     )
   }
-  if (!info.number || width < 200) return null
+  if (!info.number || width < 120) return null
   const access = capabilities(pane)
   const mode = !access.writable ? '仅查看' : access.remotePrompts ? '飞书可确认' : '本机确认'
   const label = [
@@ -128,17 +128,17 @@ export function PaneLink({ options, width }: { options: TerminalPaneCardProps; w
       title={label}
       aria-label={label}
       className={
-        'max-w-[38%] shrink-0 truncate rounded px-1 py-0.5 text-[10px] ' +
+        'max-w-[28%] shrink-0 truncate rounded px-1 py-0.5 text-[11px] font-medium leading-[14px] ' +
         (info.selected
-          ? 'bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300'
+          ? 'bg-[var(--sm-link-bg)] text-[var(--sm-link)]'
           : 'bg-[var(--sm-inset)] text-[var(--sm-muted)]')
       }
     >
-      {info.selected && '● '}
-      {width >= 360 ? '飞书 ' : ''}
+      {info.selected && width >= 170 && '● '}
+      {width >= 420 ? '飞书 ' : ''}
       {info.number}
-      {width >= 475 && info.state ? ' · ' + info.state : ''}
-      {width >= 720 && info.project ? ' · ' + info.project : ''}
+      {width >= 640 && info.state ? ' · ' + info.state : ''}
+      {width >= 800 && info.project ? ' · ' + info.project : ''}
     </span>
   )
 }

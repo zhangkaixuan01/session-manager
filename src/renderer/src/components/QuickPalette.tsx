@@ -8,8 +8,16 @@ import type {
   SessionMeta,
   TerminalPaneModel
 } from '@shared/types'
+import { feishuNumber, useFeishuNumber } from '../feishu/paneInfo'
+import { TaskBadge } from './TaskBadge'
+import { SearchMatch } from './SearchMatch'
 import { ProviderLogo } from './ProviderLogo'
 import { type PaletteEntry, usePaletteEntries } from './usePaletteEntries'
+
+function PaneNumber({ pane }: { pane: TerminalPaneModel }) {
+  const number = useFeishuNumber(pane)
+  return number ? <span className="sm-badge" title={'飞书 ' + number}>{number}</span> : null
+}
 
 export function QuickPalette({
   open,
@@ -60,6 +68,10 @@ export function QuickPalette({
 }) {
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
+  // Reserve an exact #number in the palette. A stale number must never open a
+  // historical session whose title or transcript happens to contain it.
+  const digits = query.trim().match(/^[#＃]([0-9]+)$/)?.[1]
+  const paneNumber = digits ? '#' + digits : undefined
   const [selectedId, select] = useState<string | null>(null)
   const [limit, setLimit] = useState(32)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -81,13 +93,13 @@ export function QuickPalette({
   useEffect(() => {
     if (!open) return
     const trimmed = query.trim()
-    if (trimmed.length < 2) {
+    if (paneNumber || trimmed.length < 2) {
       setDebouncedQuery('')
       return
     }
     const timer = setTimeout(() => setDebouncedQuery(trimmed), 200)
     return () => clearTimeout(timer)
-  }, [open, query])
+  }, [open, query, paneNumber])
 
   const {
     contentSearchQuery,
@@ -114,7 +126,8 @@ export function QuickPalette({
     notifications,
     onToggleNotifications,
     query,
-    debouncedQuery,
+    debouncedQuery: paneNumber ? '' : debouncedQuery,
+    paneNumber,
     limit
   })
 
@@ -157,6 +170,7 @@ export function QuickPalette({
 
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry) return
+    if (paneNumber && (entry.kind !== 'pane' || feishuNumber(entry.pane) !== paneNumber)) return
     if (entry.kind === 'command' && entry.id === more) {
       entry.run()
       return
@@ -172,7 +186,9 @@ export function QuickPalette({
   }
 
   const searching =
-    query.trim().length >= 2 && (query.trim() !== debouncedQuery || contentSearchQuery.isFetching)
+    !paneNumber &&
+    query.trim().length >= 2 &&
+    (query.trim() !== debouncedQuery || contentSearchQuery.isFetching)
 
   return (
     <dialog
@@ -200,7 +216,7 @@ export function QuickPalette({
       }}
     >
       <div className="flex max-h-[68vh] w-[36rem] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] shadow-2xl">
-        <div className="flex items-center gap-2.5 border-b border-[var(--sm-border)] px-4 py-3">
+        <div className="sm-field flex items-center gap-2.5 border-b border-[var(--sm-border)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-[var(--sm-muted)]" />
           <input
             ref={inputRef}
@@ -232,7 +248,7 @@ export function QuickPalette({
                 executeEntry(entries[activeIndex])
               }
             }}
-            placeholder="搜索已打开终端名、历史会话、对话正文或输入命令…"
+            placeholder="搜索终端、飞书 #编号、会话、正文或命令…"
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--sm-fg)] outline-none placeholder:text-[var(--sm-muted)]"
           />
           {contentSearchQuery.isFetching && query.trim().length >= 2 && (
@@ -264,7 +280,9 @@ export function QuickPalette({
         >
           {entries.length === 0 ? (
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">
-              {searching
+              {paneNumber
+                ? '当前连接没有这个飞书编号。搜索原文请使用左侧会话栏。'
+                : searching
                 ? '正在检索正文…'
                 : contentSearchQuery.isError
                   ? '正文检索失败，请重试'
@@ -290,7 +308,7 @@ export function QuickPalette({
                     onMouseMove={() => select(entry.id)}
                     onClick={() => executeEntry(entry)}
                     className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                      selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
+                      selected ? 'bg-[var(--sm-selected)]' : 'hover:bg-[var(--sm-hover)]'
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -299,38 +317,23 @@ export function QuickPalette({
                       ) : (
                         <ProviderLogo provider={p.agentKind} />
                       )}
-                      <span className="truncate font-medium text-[var(--sm-fg)]">{label}</span>
-                      {p.attention === 'needs-input' ? (
-                        <span className="shrink-0 animate-pulse rounded bg-amber-500/20 px-1.5 py-px text-[10px] font-semibold text-amber-600 dark:text-amber-300">
-                          待确认
-                        </span>
-                      ) : p.attention === 'error' ? (
-                        <span className="text-xs text-red-500">失败</span>
-                      ) : p.attention === 'unverified' ? (
-                        <span className="shrink-0 text-xs text-[var(--sm-muted)]">待核对</span>
-                      ) : p.attention === 'done' || p.unreadDone ? (
-                        <span className="shrink-0 rounded bg-emerald-500/16 px-1.5 py-px text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
-                          已完成
-                        </span>
-                      ) : p.status === 'working' ? (
-                        <span className="shrink-0 rounded bg-sky-500/14 px-1.5 py-px text-[10px] font-medium text-sky-600 dark:text-sky-300">
-                          运行中
-                        </span>
-                      ) : p.id === activePaneId ? (
-                        <span className="shrink-0 rounded bg-[var(--sm-inset)] px-1.5 py-px text-[10px] text-[var(--sm-muted)]">
-                          当前焦点
-                        </span>
+                      <PaneNumber pane={p} />
+                      <span className="truncate font-medium text-[var(--sm-fg)]" title={label}>
+                        <SearchMatch text={label} query={query} />
+                      </span>
+                      {p.attention || p.unreadDone || p.status === 'working' ? (
+                        <TaskBadge state={p.attention ?? (p.unreadDone ? 'done' : 'working')} />
                       ) : (
-                        <span className="shrink-0 rounded bg-[var(--sm-inset)] px-1.5 py-px text-[10px] text-[var(--sm-muted)]">
-                          已开窗格
+                        <span className="sm-badge">
+                          {p.id === activePaneId ? '当前焦点' : '已开窗格'}
                         </span>
                       )}
                     </div>
                     <span
                       title={p.cwd}
-                      className="max-w-60 shrink-0 truncate font-mono text-[11px] text-[var(--sm-muted)]"
+                      className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-[var(--sm-muted)]"
                     >
-                      切换至 · {dirName}
+                      切换至 · <SearchMatch text={dirName} query={query} />
                     </span>
                   </button>
                 )
@@ -350,7 +353,7 @@ export function QuickPalette({
                     onMouseMove={() => select(entry.id)}
                     onClick={() => executeEntry(entry)}
                     className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                      selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
+                      selected ? 'bg-[var(--sm-selected)]' : 'hover:bg-[var(--sm-hover)]'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 truncate">
@@ -380,17 +383,17 @@ export function QuickPalette({
                   onMouseMove={() => select(entry.id)}
                   onClick={() => executeEntry(entry)}
                   className={`cursor-pointer rounded-lg px-3 py-2 text-xs transition-colors ${
-                    selected ? 'bg-[var(--sm-hover-strong)]' : 'hover:bg-[var(--sm-hover)]'
+                    selected ? 'bg-[var(--sm-selected)]' : 'hover:bg-[var(--sm-hover)]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <ProviderLogo provider={s.providerId} />
                       <span className="truncate font-medium text-[var(--sm-fg)]">
-                        {s.title ?? '(无标题)'}
+                        <SearchMatch text={s.title ?? '(无标题)'} query={query} />
                       </span>
                       {isOpen && (
-                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-px text-[10px] text-emerald-500 dark:text-emerald-400">
+                        <span className="sm-badge">
                           终端中
                         </span>
                       )}
@@ -401,7 +404,7 @@ export function QuickPalette({
                           title={s.projectDir + ' · ' + s.sessionId}
                           className="max-w-56 truncate font-mono"
                         >
-                          {labels.get(entry.id) ?? baseName(s.projectDir || '~')}
+                          <SearchMatch text={labels.get(entry.id) ?? baseName(s.projectDir || '~')} query={query} />
                         </span>
                       )}
                       <span className="tabular-nums">
@@ -411,7 +414,7 @@ export function QuickPalette({
                   </div>
                   {entry.snippet && (
                     <div className="mt-0.5 truncate pl-6 text-[11px] text-[var(--sm-muted)]">
-                      {entry.snippet}
+                      <SearchMatch text={entry.snippet} query={query} />
                     </div>
                   )}
                 </div>

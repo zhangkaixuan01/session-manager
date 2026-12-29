@@ -7,7 +7,7 @@ import {
   useState,
   type MutableRefObject
 } from 'react'
-import type { DocOpenRequest, DocWorkspace } from '@shared/types'
+import type { DocOpenRequest, DocWorkspace, TerminalPaneModel } from '@shared/types'
 import { TodoPanel } from './TodoPanel'
 import {
   type DocTab,
@@ -32,7 +32,7 @@ interface DrawerProps {
   remoteTodos?: MutableRefObject<TodoPort | null>
   visible: boolean
   activeCwd: string
-  hasActiveTerminal: boolean
+  activePane?: TerminalPaneModel
   isMac: boolean
   externalOpenRequest?: DocOpenRequest | null
   flushRef?: MutableRefObject<(() => Promise<void>) | null>
@@ -84,7 +84,7 @@ function WorkspaceEditor({
   remoteTodos,
   visible,
   activeCwd,
-  hasActiveTerminal,
+  activePane,
   isMac,
   externalOpenRequest,
   flushRef,
@@ -93,6 +93,7 @@ function WorkspaceEditor({
   onDirtyCountChange,
   onToast
 }: DrawerProps & { initialPersisted: DocWorkspace }) {
+  const hasActiveTerminal = !!activePane && activePane.status !== 'exited'
   const {
     width,
     fontSize,
@@ -365,7 +366,7 @@ function WorkspaceEditor({
         <TodoPanel
           remoteTodos={remoteTodos}
           flushRef={todoFlushRef}
-          hasActiveTerminal={hasActiveTerminal}
+          activePane={hasActiveTerminal ? activePane : undefined}
           onSendToTerminal={(txt) => onInsertPathToTerminal(txt, true)}
           onToast={onToast}
         />

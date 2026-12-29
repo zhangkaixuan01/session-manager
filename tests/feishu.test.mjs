@@ -1025,7 +1025,7 @@ const engines = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI' }
 // PTY output, xterm's title parser and the React commit are asynchronous.
 // Observe the engine's actual working indicator before asking Feishu for
 // its status. Slow CI workers need not render that change within 100 ms.
-const workingIcon = (pane) => pane.locator('span.animate-pulse[title$=" · /demo"]')
+const workingIcon = (pane) => pane.locator('span[data-working="true"][title$=" · /demo"]')
 async function localAgent(p, engine = 'codex') {
   const { send, click, open } = await connect(p)
   const previous = await p.evaluate(() => state.lastLaunch?.paneId)
@@ -1037,7 +1037,7 @@ async function localAgent(p, engine = 'codex') {
   )
   const id = await p.evaluate(() => state.lastLaunch.paneId)
   const pane = p.locator('[data-pane-card-id="' + id + '"]')
-  await pane.getByText('未关联', { exact: true }).waitFor()
+  await pane.getByText('历史未关联', { exact: true }).waitFor()
   await p.evaluate(
     ([id, engine]) => {
       state.output = (text) => state.channels[id].onmessage({ type: 'output', text })
@@ -1291,7 +1291,7 @@ for (const engine of Object.keys(engines)) {
     await input.press('Enter')
     // Allow the three-second session detection timer to see the other file.
     await p.waitForTimeout(2250)
-    assert.equal(await pane.getByText('未关联', { exact: true }).count(), 1)
+    assert.equal(await pane.getByText('历史未关联', { exact: true }).count(), 1)
     await p.evaluate(() => {
       state.detect = null
     })
@@ -1884,4 +1884,83 @@ test('term-feishu-protocol-async-question', async (p) => {
   assert.match(await p.evaluate(() => state.messages.at(-1)), /验收 · Codex/)
   assert.match(await send('button', green), /过期|处理/)
   assert.equal(await p.evaluate(() => state.sent.length), 1)
+})
+
+test('term-feishu-number-lookup', async (p) => {
+  const { open, send } = await connect(p)
+  const first = await open('登录回调')
+  await open('报表')
+  assert.match(await send('text', '#'), /🟢 #2 报表/)
+  const box = p.getByRole('combobox')
+  await p.keyboard.press('Meta+k')
+  await box.fill('#999')
+  await box.press('Enter')
+  await p.getByText(/当前连接没有这个飞书编号/).waitFor()
+  assert.equal(await p.getByRole('option').count(), 0)
+  await box.fill('＃1')
+  assert.match(await p.getByRole('option').innerText(), /登录回调/)
+  await box.press('Enter')
+  await p.waitForFunction(
+    (id) => document.activeElement.closest('[data-pane-card-id]')?.dataset.paneCardId === id,
+    first
+  )
+  assert.match(await send('text', '#'), /🟢 #2 报表/)
+  await p.getByTitle(/文档与待办/).first().click()
+  await p.getByPlaceholder('添加今日待办…').waitFor()
+  await send('text', '待办：核对回调')
+  await p.getByText('核对回调', { exact: true }).click({ button: 'right' })
+  const insert = p.getByRole('button', { name: /填入 #1.*登录回调/ })
+  await insert.click()
+  await p.waitForFunction(() => state.inputs.join('').includes('核对回调'))
+  assert.equal(await p.evaluate(() => state.inputs.join('').includes('\r')), false)
+  assert.equal(await p.evaluate(() => state.sent.length), 0)
+  await p.getByText('管理', { exact: true }).click()
+  await p.getByRole('button', { name: '断开连接' }).click()
+  await p.getByRole('button', { name: '取消', exact: true }).click()
+  await p.keyboard.press('Meta+k')
+  await box.fill('#1')
+  await p.getByText(/当前连接没有这个飞书编号/).waitFor()
+  assert.equal(await p.getByRole('option').count(), 0)
+})
+
+test('term-feishu-titles-win', async (p) => {
+  const { send } = await connect(p)
+  await send('text', '会话')
+  await p.getByTitle(/文档与待办/).first().click()
+  await p.getByPlaceholder('添加今日待办…').waitFor()
+  const a = p.locator('[data-pane-card-id=a]')
+  const b = p.locator('[data-pane-card-id=b]')
+  await b.locator('[aria-label^="飞书 #"]').waitFor()
+  await b.locator('.xterm-screen').click()
+  const output = (status) => p.evaluate((status) => state.channels.b.onmessage({
+    type: 'output', text: '\x1b]7501;state=' + status + ':app=claude\x07'
+  }), status)
+  await output('idle')
+  await p.keyboard.type('x')
+  await p.keyboard.press('Enter')
+  await p.waitForFunction(() => state.inputs.includes('\r'))
+  await a.locator('.xterm-screen').click()
+  await output('working')
+  await output('blocked')
+  await b.locator('[data-state=needs-input]').waitFor()
+  const row = p.locator('[data-item]').filter({ hasText: '移动端导航精简' })
+  await row.hover()
+  const badge = row.locator('[data-state=needs-input]')
+  await badge.waitFor()
+  assert.ok(await badge.evaluate((el) => el.checkVisibility({ opacityProperty: true })))
+  const title = b.getByRole('button', { name: '移动端导航精简' })
+  for (const width of [1280, 1440, 1720]) {
+    await p.setViewportSize({ width, height: 810 })
+    await p.waitForFunction((w) => {
+      const b = document.querySelector('[data-pane-card-id=b]')
+      return Math.abs(b.getBoundingClientRect().right - w) < 10
+    }, width)
+    assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    assert.equal(await p.locator('[data-pane-card-id]:visible').count(), 2)
+  }
+  const header = a.locator('.sm-pane-titlebar')
+  const color = () => header.evaluate((el) => getComputedStyle(el).backgroundColor)
+  const active = await color()
+  await p.getByPlaceholder('搜索标题、对话内容或目录…').focus()
+  assert.notEqual(await color(), active)
 })

@@ -54,6 +54,7 @@ async function setup(browser, scenario) {
         'term-collision',
         'term-split',
         'term-compact',
+        'term-feishu-titles-win',
         'term-palette',
         'term-palette-win'
       ].includes(s)
@@ -135,6 +136,22 @@ async function setup(browser, scenario) {
         panes, layout: split('rows', 0.47, top, bottom, 'vertical'),
         activePaneId: 'grid-1', selectedDir: 'D:\\work-b'
       }))
+    }
+    if (s === 'term-feishu-titles-win') {
+      const key = 'sm-terminal-workspace-v1'
+      const snapshot = JSON.parse(localStorage.getItem(key))
+      state.history = snapshot.panes.map((pane, i) => {
+        const title = i ? '移动端导航精简' : '登录回调与过期校验'
+        const sourcePath = '/demo/' + pane.id + '.jsonl'
+        Object.assign(pane, {
+          customTitle: title, boundSessionId: pane.id, boundProviderId: 'claude', boundSourcePath: sourcePath
+        })
+        return {
+          providerId: 'claude', sessionId: pane.id, title, sourcePath, projectDir: '/demo',
+          lastActiveAt: Date.now(), running: false, archived: false
+        }
+      })
+      localStorage.setItem(key, JSON.stringify(snapshot))
     }
     if (s === 'term-compact') {
       localStorage.setItem('sm-drawer-width-v1', '450')
@@ -255,6 +272,12 @@ async function setup(browser, scenario) {
             state.controls.push(a)
             if(state.rejectDecision && a.action.kind==='answer')throw Error('stale')
             return
+          }
+          if (s === 'term-feishu-titles-win') {
+            if (cmd === 'resolve_git_branch') return 'feature/mobile-navigation'
+            if (cmd === 'load_doc_workspace') return { width: 340, tabs: [] }
+            if (cmd === 'list_sessions')
+              return { sessions: a.providerId === 'claude' ? state.history : [], issues: { count: 0, first: null } }
           }
           if (cmd === 'list_sessions' && s === 'term-feishu-history') {
             return {sessions:a.providerId==='claude' ? [{providerId:'claude',sessionId:'old-claude',sourcePath:'/demo/old.jsonl',projectDir:'/demo',title:'恢复原记录',lastActiveAt:Date.now(),running:false,archived:false}]:[],issues:{count:0,first:null}}

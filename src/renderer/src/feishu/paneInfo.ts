@@ -79,3 +79,19 @@ export function useProjectShared(cwd: string) {
 export function usePromptsShared() {
   return useSyncExternalStore(subscribe, promptsShared)
 }
+
+// Desktop lookup is read-only. Never allocate a bot number or change the chat target here.
+export function feishuNumber(p: Pane) {
+  if (p.status === 'exited' || p.agentKind === 'shell' || !projectShared(p.cwd)) return
+  return paneInfo(p)?.number
+}
+
+export function useFeishuNumber(p?: Pane) {
+  return useSyncExternalStore(subscribe, () => p && feishuNumber(p))
+}
+
+export function useNumberedPane(panes: Pane[], number?: string) {
+  return useSyncExternalStore(subscribe, () =>
+    number ? panes.find((p) => feishuNumber(p) === number) : undefined
+  )
+}

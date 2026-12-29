@@ -246,7 +246,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '1.3.3'}
+        version={appInfoQuery.data?.version ?? '1.3.4'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -284,7 +284,7 @@ export default function App() {
               (workspace.activePaneId && workspace.panes[workspace.activePaneId]?.cwd) ||
               workspace.selectedDir
             }
-            hasActiveTerminal={Boolean(workspace.activePaneId)}
+            activePane={activePaneId ? workspace.panes[activePaneId] : undefined}
             isMac={isMac}
             externalOpenRequest={docOpenRequest}
             remoteTodos={feishu.port}

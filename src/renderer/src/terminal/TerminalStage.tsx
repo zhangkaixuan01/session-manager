@@ -320,7 +320,7 @@ export const TerminalStage = memo(function TerminalStage({
                   height: `${Math.max(0, box.height - 2)}px`,
                   borderColor
                 }}
-                className="pointer-events-none absolute z-20 rounded-[7px] border-[2.5px] transition-colors duration-150"
+                className="pointer-events-none absolute z-20 rounded-md border opacity-55 transition-colors duration-150"
               />
             )
           })}
@@ -332,16 +332,16 @@ export const TerminalStage = memo(function TerminalStage({
                 type="button"
                 onClick={onJumpAttention}
                 title={`一键跳转到待处理终端 (${isMac ? '⌘⇧U / ⌥U' : 'Alt+U'})`}
-                className={`absolute right-3 bottom-3 z-30 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 ${
+                className={`absolute right-3 bottom-3 z-30 inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-sm transition-colors hover:border-current ${
                   attentionErrorCount > 0
-                    ? 'border-red-500/45 bg-[var(--sm-surface-elevated)] text-red-500'
+                    ? 'border-[var(--sm-error)]/40 bg-[var(--sm-surface-elevated)] text-[var(--sm-error)]'
                     : attentionNeedsInputCount > 0 || attentionUnverifiedCount > 0
-                      ? 'border-amber-500/45 bg-[var(--sm-surface-elevated)]/95 text-amber-600 dark:text-amber-300'
-                      : 'border-emerald-500/35 bg-[var(--sm-surface-elevated)]/95 text-emerald-600 dark:text-emerald-300'
+                      ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] text-[var(--sm-wait)]'
+                      : 'border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] text-[var(--sm-ok)]'
                 }`}
               >
                 {attentionNeedsInputCount + attentionErrorCount + attentionUnverifiedCount > 0 ? (
-                  <Bell className="h-3.5 w-3.5 animate-pulse" />
+                  <Bell className="h-3.5 w-3.5" />
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5" />
                 )}

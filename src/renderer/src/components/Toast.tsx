@@ -53,9 +53,9 @@ const ICONS = {
 }
 
 const ICON_CLS = {
-  success: 'text-emerald-500',
-  error: 'text-red-500',
-  info: 'text-sky-500'
+  success: 'text-[var(--sm-ok)]',
+  error: 'text-[var(--sm-error)]',
+  info: 'text-[var(--sm-accent)]'
 }
 
 export function ToastStack({
@@ -74,7 +74,7 @@ export function ToastStack({
           <div
             key={t.id}
             role="status"
-            className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-xl backdrop-blur"
+            className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-md backdrop-blur"
           >
             <Icon className={`h-3.5 w-3.5 shrink-0 ${ICON_CLS[t.kind]}`} />
             <button
@@ -88,7 +88,7 @@ export function ToastStack({
             {t.action && (
               <button
                 type="button"
-                className="shrink-0 underline"
+                className="shrink-0 text-[var(--sm-accent)] underline underline-offset-2"
                 onClick={() => {
                   dismiss(t.id)
                   t.action?.run()

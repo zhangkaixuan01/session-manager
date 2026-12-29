@@ -123,17 +123,18 @@ export function DocumentTabs({
                 }
               }}
               onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
                   setActiveTabId(tab.id)
                   focusTabEditor(tab.domKey)
                 }
               }}
-              className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-[11.5px] leading-none transition-colors ${
+              className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-xs leading-none transition-colors ${
                 isBeingDragged
                   ? 'border-dashed border-[var(--sm-border-strong)] bg-[var(--sm-inset)] text-[var(--sm-muted)] opacity-55'
                   : active
-                    ? 'border-[var(--sm-border-strong)] bg-[var(--sm-surface)] font-medium text-[var(--sm-fg)] shadow-2xs'
+                    ? 'border-transparent bg-[var(--sm-selected)] font-medium text-[var(--sm-accent)]'
                     : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
               }`}
             >
@@ -147,16 +148,16 @@ export function DocumentTabs({
                   e.stopPropagation()
                   requestCloseTab(tab.id)
                 }}
-                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+                className="group/close flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
               >
                 {dirty ? (
                   <>
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 group-hover:hidden" />
-                    <X className="hidden h-3 w-3 group-hover:block" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 group-hover/close:hidden group-focus-visible/close:hidden" />
+                    <X className="hidden h-3 w-3 group-hover/close:block group-focus-visible/close:block" />
                   </>
                 ) : (
                   <X
-                    className={`h-3 w-3 ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70'}`}
+                    className={`h-3 w-3 ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 group-focus-visible/close:opacity-100'}`}
                   />
                 )}
               </button>

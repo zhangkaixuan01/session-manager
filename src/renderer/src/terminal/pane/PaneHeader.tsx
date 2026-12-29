@@ -2,8 +2,6 @@ import type { TerminalPaneCardProps } from './paneTypes'
 import type { PaneControls } from './usePaneControls'
 import { baseName, TITLE_LIMIT, titleBytes, isImeComposing, providerLabel } from '../../utils'
 import {
-  Bell,
-  CheckCircle2,
   Columns2,
   GitBranch,
   Maximize2,
@@ -14,6 +12,7 @@ import {
   SquareTerminal,
   X
 } from 'lucide-react'
+import { TaskBadge } from '../../components/TaskBadge'
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { PaneLink } from '../../feishu/PaneLink'
 import { canEditBinding } from '../paneIdentity'
@@ -92,8 +91,10 @@ export function PaneHeader({
   } = controls
   const dirShort = pane.cwd ? baseName(pane.cwd) : '~'
   const showLeadIcon = paneWidth >= 135
-  const showRenameHint = paneWidth >= 235
-  const showDirSuffix = paneWidth >= 345
+  const showRenameHint = paneWidth >= 460
+  const showDirSuffix = paneWidth >= 450
+  const attention = pane.attention ?? (pane.unreadDone ? 'done' : null)
+  const detail = [pane.cwd, gitBranch && 'Git 分支 · ' + gitBranch].filter(Boolean).join(' · ')
   const moreMenuOpen = controls.moreMenuPos !== null
   return (
     <>
@@ -121,8 +122,8 @@ export function PaneHeader({
           window.addEventListener('pointercancel', clearWatch)
           onStartHeaderDrag(pane.id, e)
         }}
-        className={`relative flex h-[30px] shrink-0 select-none items-center border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)]/55 text-[12.5px] ${
-          paneWidth < 120 ? 'gap-0.5 px-1' : paneWidth < 180 ? 'gap-1.5 px-2' : 'gap-1.5 px-3'
+        className={`sm-pane-titlebar relative flex h-[30px] shrink-0 select-none items-center border-b border-[var(--sm-border)] text-[13px] ${
+          paneWidth < 120 ? 'gap-0.5 px-0.5' : paneWidth < 420 ? 'gap-1 px-1.5' : 'gap-1.5 px-3'
         } ${canZoom && !isZoomed && !renaming ? 'cursor-grab active:cursor-grabbing' : ''} ${
           isDraggingSelf ? 'opacity-50' : ''
         }`}
@@ -130,7 +131,8 @@ export function PaneHeader({
         {/* 终端 / Agent 类型图标（超窄屏 <135px 自动让位给任务标题） */}
         {showLeadIcon && (
           <span
-            className={`flex shrink-0 items-center ${pane.status === 'working' ? 'animate-pulse' : ''}`}
+            className="relative flex shrink-0 items-center"
+            data-working={pane.status === 'working' || undefined}
             title={
               pane.agentKind === 'shell'
                 ? pane.cwd
@@ -146,12 +148,19 @@ export function PaneHeader({
             ) : (
               <ProviderLogo provider={pane.agentKind} size={16} />
             )}
+            {pane.status === 'working' && (
+              <span
+                className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-[var(--sm-accent)] ring-1 ring-[var(--sm-heading)]"
+                aria-label="运行中"
+                title="运行中"
+              />
+            )}
           </span>
         )}
 
         {!renaming && <PaneLink options={options} width={paneWidth} />}
         {!renaming && pane.structured && pane.boundSessionId && !pane.boundSourcePath &&
-          !pane.historyDeleted && paneWidth >= 420 && (
+          !pane.historyDeleted && paneWidth >= 520 && (
             <span
               title={`已记录会话 ${pane.boundSessionId}。等待本机历史文件可用后再同步标题和转换。`}
               className="shrink-0 text-[10px] text-[var(--sm-muted)]"
@@ -163,10 +172,10 @@ export function PaneHeader({
           <button
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => options.onEditBinding(pane.id)}
-            title="管理会话关联"
-            className="shrink-0 rounded border border-[var(--sm-border)] px-1 py-0.5 text-[10px] text-[var(--sm-muted)] hover:bg-[var(--sm-hover)]"
+            title="管理会话关联 · 关联本机历史记录，与飞书配对分开管理"
+            className="shrink-0 rounded border border-[var(--sm-border)] px-1 py-0.5 text-[11px] text-[var(--sm-muted)] hover:bg-[var(--sm-hover)]"
           >
-            {pane.detectionPaused ? '识别已暂停' : '未关联'}
+            {pane.detectionPaused ? '识别已暂停' : '历史未关联'}
           </button>
         )}
         {/* 会话命名区：始终占据最高优先级弹性宽度，确保窄分屏也能看清任务名 */}
@@ -235,7 +244,7 @@ export function PaneHeader({
               <button
                 type="button"
                 onClick={startInlineRename}
-                title={`${pane.customTitle} · ${pane.cwd}（点击修改名称 / F2）`}
+                title={`${pane.customTitle} · ${detail}（点击修改名称 / F2）`}
                 className={`min-w-0 truncate font-semibold tracking-[-0.01em] hover:underline ${
                   isFocused ? 'text-[var(--sm-fg)]' : 'text-[var(--sm-fg)]/88'
                 }`}
@@ -244,7 +253,7 @@ export function PaneHeader({
               </button>
               {showDirSuffix && (
                 <span
-                  className="shrink-0 truncate font-mono text-[11px] text-[var(--sm-muted)]"
+                  className="max-w-[min(24%,96px)] truncate font-mono text-[11px] text-[var(--sm-muted)]"
                   title={pane.cwd}
                 >
                   · {dirShort}
@@ -255,7 +264,7 @@ export function PaneHeader({
             <button
               type="button"
               onClick={startInlineRename}
-              title={`目录：${pane.cwd}\n点击为该任务命名 (F2)`}
+              title={`目录：${detail}\n点击为该任务命名 (F2)`}
               className={`flex min-w-0 items-center gap-1.5 truncate transition-colors hover:text-[var(--sm-fg)] ${
                 isFocused
                   ? 'font-semibold text-[var(--sm-fg)]'
@@ -272,42 +281,18 @@ export function PaneHeader({
             </button>
           )}
 
-          {gitBranch && !renaming && paneWidth >= (pane.customTitle ? 390 : 280) && (
+          {gitBranch && !renaming && paneWidth >= (pane.customTitle ? 520 : 450) && (
             <span
               title={`Git 分支：${gitBranch}`}
-              className="inline-flex max-w-[120px] shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-[var(--sm-muted)]"
+              className="inline-flex min-w-0 max-w-[min(24%,120px)] items-center gap-0.5 font-mono text-[11px] text-[var(--sm-muted)]"
             >
               <GitBranch className="h-2.5 w-2.5 shrink-0 opacity-75" />
               <span className="truncate">{gitBranch}</span>
             </span>
           )}
 
-          {/* 多开并发注意力雷达徽章：区分「待确认」(amber 呼吸) 与「已完成」(emerald) */}
-          {!isFocused && pane.attention === 'needs-input' ? (
-            <span
-              title="该终端正在等待你的确认或输入"
-              className="inline-flex shrink-0 animate-pulse items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300"
-            >
-              <Bell className="h-2.5 w-2.5" />
-              {paneWidth >= 210 && <span>待确认</span>}
-            </span>
-          ) : !isFocused && pane.attention === 'error' ? (
-            <span className="shrink-0 text-xs text-red-500">失败</span>
-          ) : !isFocused && pane.attention === 'unverified' ? (
-            <span title="已空闲，结果待核对" className="shrink-0 text-xs text-[var(--sm-fg-subtle)]">
-              待核对
-            </span>
-          ) : (
-            !isFocused &&
-            (pane.attention === 'done' || pane.unreadDone) && (
-              <span
-                title="后台任务已完成"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300"
-              >
-                <CheckCircle2 className="h-2.5 w-2.5" />
-                {paneWidth >= 230 && <span>已完成</span>}
-              </span>
-            )
+          {!isFocused && !renaming && attention && paneWidth >= 96 && (
+            <TaskBadge state={attention} compact={paneWidth < 300} withIcon />
           )}
         </div>
 

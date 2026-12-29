@@ -245,7 +245,7 @@ export function SessionToolbar({
               }
             }}
             title={`新建默认目录：${selectedDir || '~'}\n点击切换默认目录`}
-            className="inline-flex h-[24px] max-w-full min-w-0 items-center gap-1 rounded-md bg-[var(--sm-inset)] px-1.5 text-[11px] text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            className="inline-flex h-[24px] max-w-full min-w-0 items-center gap-1 rounded-md bg-[var(--sm-inset)] px-1.5 text-[11px] text-[var(--sm-fg-subtle)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
           >
             <FolderOpen className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
             <span className="truncate font-mono">{dirLabels.get(selectedDir) || '~'}</span>

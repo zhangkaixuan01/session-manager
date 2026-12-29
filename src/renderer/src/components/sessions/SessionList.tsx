@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
 import { historyKey, projectRootFromCwd, sessionKey, type groupByProject } from '../../utils'
+import { SearchMatch } from '../SearchMatch'
 import { SessionCardRow } from './SessionCardRow'
 import { directoryLabels } from '../paletteLabels'
 import type { SessionDrawerProps } from './drawerTypes'
@@ -212,7 +213,7 @@ export function SessionList({
               onFocus={() => setFocused(row.key)}
             >
               {g && (
-                <div className="group/grp flex h-[26px] items-center gap-1 rounded px-1.5 text-[11.5px] hover:bg-[var(--sm-hover)]">
+                <div className="group/grp flex h-[26px] items-center gap-1 rounded bg-[var(--sm-inset)] px-1.5 text-xs hover:bg-[var(--sm-hover-strong)]">
                   <button
                     type="button"
                     aria-expanded={!folded}
@@ -228,12 +229,12 @@ export function SessionList({
                       <ChevronDown className="h-3 w-3 shrink-0 text-[var(--sm-faint)]" />
                     )}
                     <span className="truncate font-medium text-[var(--sm-fg-subtle)]">
-                      {projectLabels.get(g.dir) ?? g.label}
+                      <SearchMatch text={projectLabels.get(g.dir) ?? g.label} query={keyword} />
                     </span>
                     {g.needsInputCount > 0 ? (
                       <span
                         title={`组内有 ${g.needsInputCount} 个终端正在等待你的确认`}
-                        className="ml-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500"
+                        className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
                       />
                     ) : g.runningCount > 0 ? (
                       <span
@@ -253,7 +254,7 @@ export function SessionList({
                       <Plus className="h-3 w-3" />
                     </button>
                   )}
-                  <span className="w-5 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--sm-faint)]">
+                  <span className="w-5 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--sm-faint)]">
                     {g.count}
                   </span>
                 </div>
@@ -262,6 +263,7 @@ export function SessionList({
                 <SessionCardRow
                   tabIndex={tabIndex}
                   rowKey={row.key}
+                  keyword={keyword}
                   session={s}
                   showProjectName={!grouped}
                   projectLabel={projectLabels.get(projectRootFromCwd(s.projectDir))}

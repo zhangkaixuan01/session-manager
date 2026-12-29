@@ -38,17 +38,6 @@ export function providerToLaunchKind(provider: ProviderId): PtyLaunchKind {
   return provider
 }
 
-export function providerDotClass(provider: ProviderId): string {
-  switch (provider) {
-    case 'claude':
-      return 'bg-[#c66a4b]'
-    case 'codex':
-      return 'bg-[#1d8f6e]'
-    case 'gemini':
-      return 'bg-[#3b82f6]'
-  }
-}
-
 /** 计算某个源会话可转换的目标引擎列表（仅展示本机已安装的目标 CLI；若处于无 CLI 的纯预览环境则回退为可见引擎） */
 export function conversionTargetsFor(
   source: ProviderId,

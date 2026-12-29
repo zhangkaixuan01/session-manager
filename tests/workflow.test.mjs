@@ -112,6 +112,9 @@ test('term-local-title', async (p) => {
 
 test('long-hit', async (p) => {
   await row(p).waitFor()
+  const match = p.locator('.sm-session-list mark').first()
+  await search(p).fill('CoDeX')
+  assert.equal(await match.textContent(), 'codex')
   await p.evaluate(() => (state.hit = true))
   await search(p).fill('库存调整')
   await row(p).click()

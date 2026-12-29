@@ -379,7 +379,7 @@ test('term-feishu-routing-once-and-busy-readonly', async (p) => {
   await p.evaluate(() =>
     state.channels.a.onmessage({ type: 'output', text: '\x1b]7501;state=working:app=claude\x07' })
   )
-  await p.locator('[data-pane-card-id="a"] .animate-pulse').first().waitFor({ state: 'attached' })
+  await p.locator('[data-pane-card-id="a"] [data-working="true"]').first().waitFor({ state: 'attached' })
   const list = await send('##')
   const row = list.card.body.elements.find((r) => JSON.stringify(r).includes('pane a'))
   assert.match(JSON.stringify(row), /运行中/)

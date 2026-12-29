@@ -12,7 +12,9 @@ import {
 } from 'lucide-react'
 import { useRemoteTodos, type TodoPort } from '../feishu/todos'
 import { api } from '../api'
-import { isImeComposing } from '../utils'
+import type { TerminalPaneModel } from '@shared/types'
+import { useFeishuNumber } from '../feishu/paneInfo'
+import { baseName, isImeComposing, providerLabel } from '../utils'
 import type { SnapshotFlusher } from './useSnapshotWriter'
 import { type CalendarPosition, TodoCalendar } from './todos/TodoCalendar'
 import { shiftDateKey, formatDateHeaderLabel, parseYmFromDateKey } from './todos/todoModel'
@@ -24,13 +26,13 @@ import { TodoList, TodoDragPreview } from './todos/TodoList'
 export const TodoPanel = memo(function TodoPanel({
   remoteTodos,
   flushRef,
-  hasActiveTerminal = false,
+  activePane,
   onSendToTerminal,
   onToast
 }: {
   remoteTodos?: MutableRefObject<TodoPort | null>
   flushRef?: MutableRefObject<SnapshotFlusher | null>
-  hasActiveTerminal?: boolean
+  activePane?: TerminalPaneModel
   onSendToTerminal?: (text: string) => void
   onToast?: (kind: 'success' | 'error' | 'info', text: string) => void
 }) {
@@ -63,6 +65,11 @@ export const TodoPanel = memo(function TodoPanel({
     x: number
     y: number
   } | null>(null)
+
+  const targetNumber = useFeishuNumber(todoCtxMenu ? activePane : undefined)
+  const targetName = activePane && (activePane.customTitle || baseName(activePane.cwd) || '~')
+  // A menu opened for the previous process must not write to a replacement.
+  useEffect(() => setTodoCtxMenu(null), [activePane?.id, activePane?.incarnation])
 
   const dateBtnRef = useRef<HTMLButtonElement | null>(null)
 
@@ -311,7 +318,7 @@ export const TodoPanel = memo(function TodoPanel({
 
       {/* 2. 今日快速添加输入框（回车直接入列并保持焦点连续添加，长文本自动换行增高） */}
       {isToday ? (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--sm-border)] px-3 py-1.5">
+        <div className="sm-todo-input flex shrink-0 items-start gap-2 border-b border-[var(--sm-border)] px-3 py-1.5">
           <Plus
             className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]"
             strokeWidth={1.9}
@@ -369,7 +376,7 @@ export const TodoPanel = memo(function TodoPanel({
       )}
 
       <TodoList
-        hasActiveTerminal={hasActiveTerminal}
+        hasActiveTerminal={!!activePane}
         setDateMenuPos={setDateMenuPos}
         setTodoCtxMenu={setTodoCtxMenu}
         isToday={isToday}
@@ -415,9 +422,9 @@ export const TodoPanel = memo(function TodoPanel({
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{ left: `${todoCtxMenu.x}px`, top: `${todoCtxMenu.y}px` }}
-              className="fixed z-50 w-[176px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl select-none"
+              className="fixed z-50 w-[224px] max-w-[calc(100vw-16px)] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl select-none"
             >
-              {hasActiveTerminal && onSendToTerminal && (
+              {activePane && onSendToTerminal && (
                 <button
                   type="button"
                   onClick={() => {
@@ -425,10 +432,12 @@ export const TodoPanel = memo(function TodoPanel({
                     setTodoCtxMenu(null)
                     onSendToTerminal(txt)
                   }}
+                  title={`填入 ${targetName} · ${activePane.agentKind === 'shell' ? '终端' : providerLabel(activePane.agentKind)} · ${activePane.cwd}`}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--sm-hover-strong)]"
                 >
                   <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" />
-                  <span>发送到焦点终端</span>
+                  <span className="shrink-0">填入{targetNumber ? ' ' + targetNumber : ''}</span>
+                  <span className="truncate font-medium text-[var(--sm-accent)]">{targetName}</span>
                 </button>
               )}
               <button

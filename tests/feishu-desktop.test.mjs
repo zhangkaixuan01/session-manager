@@ -169,7 +169,7 @@ test('term-feishu-desktop-binding', async (p) => {
   })
   await p.getByTitle('刷新会话列表').click()
   const binding = p.getByRole('dialog', { name: '管理会话关联' })
-  await pane.getByText('未关联', { exact: true }).click()
+  await pane.getByText('历史未关联', { exact: true }).click()
   await binding.getByText(/Codex · 历史记录0/).click()
   await binding.getByText('确认关联', { exact: true }).click()
   const alert = pane.getByText('重新关联', { exact: true })
