@@ -49,7 +49,7 @@ async function setup(browser, scenario) {
       renames: []
     }
     window.state = state
-    if (s.startsWith('term')) {
+    if (s.startsWith('term') && !(s === 'term-collapse-reload' && localStorage.getItem('sm-terminal-workspace-v1'))) {
       const two = [
         'term-collision',
         'term-split',
@@ -58,14 +58,15 @@ async function setup(browser, scenario) {
         'term-palette',
         'term-palette-win'
       ].includes(s)
-      const agent = s.startsWith('term-feishu') ? 'claude' : 'codex'
+      const agent = s.startsWith('term-feishu') || s === 'term-copy-claude' ? 'claude'
+        : s === 'term-copy-gemini' ? 'gemini' : 'codex'
       const pane = (id) => ({
         id,
         cwd: '/demo',
         launchKind: agent,
         agentKind: agent,
         customTitle: 'pane ' + id,
-        ...(two || s === 'term-controls'
+        ...(two || s === 'term-controls' || s === 'term-copy-unbound'
           ? {}
           : {
               boundProviderId: agent,
@@ -97,7 +98,7 @@ async function setup(browser, scenario) {
     if (s === 'term-feishu-empty' || s === 'term-feishu-single' || s === 'term-feishu-launch-send' || s === 'term-feishu-history') {
       localStorage.setItem('sm-terminal-workspace-v1',JSON.stringify({panes:[],layout:null,activePaneId:null,selectedDir:'/demo'}))
     }
-    if (s === 'term-many' || s === 'term-feishu-current-pages') {
+    if (s === 'term-many' || s === 'term-collapse-many-win' || s === 'term-feishu-current-pages') {
       const key = 'sm-terminal-workspace-v1'
       const snapshot = JSON.parse(localStorage.getItem(key))
       const layout = (first, last) =>
@@ -342,6 +343,21 @@ async function setup(browser, scenario) {
           }
         }
         if (cmd === 'convert_session') {
+          if (s.startsWith('term-copy-')) {
+            const args = a.args
+            ;(state.copies ??= []).push(args)
+            if (s === 'term-copy-slow') await new Promise((resolve) => (state.convert = resolve))
+            if (s === 'term-copy-failure') throw Error('源会话已变化')
+            return {
+              ok: true,
+              newSessionId: s === 'term-copy-conflict' ? args.sessionId : 'copy-id',
+              newSourcePath: '/demo/copy.jsonl',
+              projectDir: '/demo',
+              targetProvider: args.targetProvider,
+              newTitle: args.title + ' · 副本',
+              warnings: []
+            }
+          }
           if (s === 'stale-conversion') {
             state.conversionArgs = a.args
             if (a.args.contentRevision !== 'updated') throw Error('源会话已变化，请刷新列表并重新选择')
@@ -363,6 +379,7 @@ async function setup(browser, scenario) {
             'more',
             'rename',
             'term-background',
+            'term-collapse-reload',
             'missing-cli',
             'long-hit',
             'history-identity',
@@ -498,9 +515,14 @@ async function setup(browser, scenario) {
             ;(state.resume ??= []).push(a.args.resumeSessionId)
             if (state.starts === 1) throw Error('launch failed')
           }
-          if (s === 'term-fail' && state.starts === 1) throw Error('spawn failed')
+          if ((s === 'term-fail' && state.starts === 1) || (s === 'term-copy-launch' && state.starts === 2))
+            throw Error('spawn failed')
           state.channels[a.args.paneId] = a.onEvent
           return { effectiveCwd: a.args.cwd, shellLabel: 'zsh', cwdFallback: false }
+        }
+        if (cmd === 'pty_kill') {
+          ;(state.kills ??= []).push(a.paneId)
+          return
         }
         if (cmd === 'pty_resize') {
           state.sizes[a.paneId] = { cols: a.cols, rows: a.rows }

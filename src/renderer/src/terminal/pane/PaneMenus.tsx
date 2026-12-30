@@ -7,9 +7,11 @@ import {
   ArrowRightLeft,
   Link2,
   Columns2,
+  CopyPlus,
   Eraser,
   Maximize2,
   Minimize2,
+  Minus,
   Pencil,
   Rows2,
   Search,
@@ -20,12 +22,16 @@ import { conversionTargetsFor, providerShortLabel } from '../../utils'
 function MenuRow({
   icon,
   label,
+  title,
+  disabledReason,
   shortcut,
   danger,
   onClick
 }: {
   icon?: React.ReactNode
   label: string
+  title?: string
+  disabledReason?: string
   shortcut?: string
   danger?: boolean
   onClick: () => void
@@ -33,17 +39,22 @@ function MenuRow({
   return (
     <button
       type="button"
+      title={title}
+      disabled={!!disabledReason}
       onClick={onClick}
       className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors ${
-        danger
-          ? 'text-red-500 hover:bg-red-500/15 dark:text-red-400'
-          : 'hover:bg-[var(--sm-hover-strong)]'
+        disabledReason
+          ? 'cursor-not-allowed opacity-50'
+          : danger
+            ? 'text-red-500 hover:bg-red-500/15 dark:text-red-400'
+            : 'hover:bg-[var(--sm-hover-strong)]'
       }`}
     >
       <span className="flex items-center gap-2 truncate">
         {icon && <span className="opacity-70">{icon}</span>}
         <span className="truncate">{label}</span>
       </span>
+      {disabledReason && <span aria-hidden className="shrink-0 text-[11px]">{disabledReason}</span>}
       {shortcut && <span className="shrink-0 font-mono text-[10px] opacity-50">{shortcut}</span>}
     </button>
   )
@@ -82,7 +93,7 @@ export function PaneMenus({
     onEqualize,
     onGroupByProject,
     onRenamePane,
-    onConvertCrossEngine
+    onCreatePaneCopy
   } = options
   const {
     setSearchOpen,
@@ -97,6 +108,25 @@ export function PaneMenus({
     startInlineRename
   } = controls
   const mod = isMac ? '⌘' : 'Ctrl+'
+  const copyUnavailable = pane.historyDeleted
+    ? { reason: '已删除', hint: '会话记录已删除' }
+    : !canSessionForkOrConvert
+      ? { reason: '未关联', hint: '请先完成一轮对话，或在「管理会话关联」中关联已有记录' }
+      : pane.status === 'working' || pane.attention === 'needs-input'
+        ? { reason: '任务中', hint: '请等当前任务结束后再复制' }
+        : null
+  const collapseItem = (
+    <MenuRow
+      icon={<Minus className="h-3.5 w-3.5" />}
+      label="折叠窗格"
+      onClick={() => {
+        setMoreMenuPos(null)
+        setCtxMenu(null)
+        setSearchOpen(false)
+        options.onCollapse(pane.id)
+      }}
+    />
+  )
   return (
     <>
       {/* 顶栏 ··· 菜单与右键菜单均通过 Portal 渲染在视口顶层，突破窄分屏 overflow-hidden 遮挡 */}
@@ -199,7 +229,7 @@ export function PaneMenus({
                         label={`转为 ${providerShortLabel(tp)} 打开`}
                         onClick={() => {
                           setMoreMenuPos(null)
-                          onConvertCrossEngine(pane, 'horizontal', tp)
+                          onCreatePaneCopy(pane, 'horizontal', tp)
                         }}
                       />
                     ))}
@@ -207,6 +237,7 @@ export function PaneMenus({
                 )
               })()}
             <div className="my-1 border-t border-[var(--sm-border)]" />
+            {collapseItem}
             {canZoom && (
               <>
                 {hasScatteredProjects && (
@@ -269,7 +300,7 @@ export function PaneMenus({
             ref={ctxMenuElRef}
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
-            className="fixed z-50 w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             <MenuRow
               label="复制选中内容"
@@ -288,6 +319,19 @@ export function PaneMenus({
               }}
             />
             <div className="my-1 border-t border-[var(--sm-border)]" />
+            {(pane.agentKind !== 'shell' || pane.boundProviderId) && (
+              <MenuRow
+                icon={<CopyPlus className="h-3.5 w-3.5" />}
+                label="复制当前会话"
+                disabledReason={copyUnavailable?.reason}
+                title={copyUnavailable?.hint ?? '用同一 CLI 在右侧打开独立副本，保留已保存的对话，共用项目文件'}
+                onClick={() => {
+                  if (copyUnavailable || !pane.boundProviderId) return
+                  setCtxMenu(null)
+                  onCreatePaneCopy(pane, 'horizontal', pane.boundProviderId)
+                }}
+              />
+            )}
             <MenuRow
               icon={<Columns2 className="h-3.5 w-3.5" />}
               label="向右拆分终端"
@@ -306,6 +350,7 @@ export function PaneMenus({
                 onSplit(pane.id, 'vertical', 'shell')
               }}
             />
+            {collapseItem}
             <div className="my-1 border-t border-[var(--sm-border)]" />
             <MenuRow
               icon={<Search className="h-3.5 w-3.5" />}

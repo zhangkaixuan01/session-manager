@@ -44,11 +44,28 @@ impl FileArgs {
         roots: &storage::Roots,
         full: bool,
     ) -> Result<crate::model::Preview> {
+        self.read_verified(roots, full, |path| {
+            sessions::dialog(path, self.provider_id, full)
+        })
+    }
+
+    pub(crate) fn read_latest_turn(&self, roots: &storage::Roots) -> Result<crate::model::Preview> {
+        self.read_verified(roots, false, |path| {
+            sessions::latest_turn(path, self.provider_id)
+        })
+    }
+
+    fn read_verified(
+        &self,
+        roots: &storage::Roots,
+        full: bool,
+        read: impl FnOnce(&Path) -> Result<crate::model::Preview>,
+    ) -> Result<crate::model::Preview> {
         let path = roots.verify(self.provider_id, &self.source_path, None)?;
         if full {
             self.check_version(&path)?;
         }
-        let preview = sessions::dialog(&path, self.provider_id, full)?;
+        let preview = read(&path)?;
         // Some imported histories have a nonstandard filename. Prefer the
         // actual header, only falling back to a validated filename if absent.
         match preview.session_id.as_deref() {

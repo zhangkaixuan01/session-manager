@@ -14,9 +14,10 @@ import {
   equalizeSplits,
   findDirectionalNeighbor,
   moveLeaf,
+  pickReplacementFocus,
   updateSplitRatio
 } from './splitTree'
-import { confirmMatchedTurn, reducePaneStatus } from './desktopNotice'
+import { confirmMatchedTurn, reducePaneStatus, type TurnEvidence } from './desktopNotice'
 import {
   STORAGE_RECENT_DIRS_KEY,
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -130,6 +131,16 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
 
   const focusPane = useCallback(
     (paneId: string, withFlash = false) => {
+      const pane = panesRef.current[paneId]
+      if (!pane) return
+      // 侧栏、快速切换、系统通知和待处理跳转都复用原来的终端。
+      if (pane.collapsed) {
+        setPanes((prev) =>
+          prev[paneId]?.collapsed
+            ? { ...prev, [paneId]: { ...prev[paneId], collapsed: undefined } }
+            : prev
+        )
+      }
       setActivePaneIdState(paneId)
       setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
       clearPaneAttention(paneId)
@@ -138,6 +149,39 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     },
     [clearPaneAttention, triggerFlash]
   )
+
+  const collapsePane = useCallback(
+    (paneId: string) => {
+      const current = panesRef.current
+      if (!current[paneId] || current[paneId].collapsed) return
+      setPanes((prev) =>
+        prev[paneId] ? { ...prev, [paneId]: { ...prev[paneId], collapsed: true } } : prev
+      )
+      if (activePaneIdRef.current !== paneId) return
+      const next = pickReplacementFocus(layoutRef.current, paneId, current)
+      setZoomedPaneId(null)
+      if (next) focusPane(next)
+      else {
+        setActivePaneIdState(null)
+        setFocusPulse(null)
+      }
+    },
+    [focusPane]
+  )
+
+  const expandAllPanes = useCallback(() => {
+    const target = activePaneIdRef.current ?? collectLeafIds(layoutRef.current)[0]
+    if (!target) return
+    setPanes((prev) => {
+      const next = { ...prev }
+      for (const p of Object.values(prev)) {
+        if (p.collapsed) next[p.id] = { ...p, collapsed: undefined }
+      }
+      return next
+    })
+    setZoomedPaneId(null)
+    focusPane(target)
+  }, [focusPane])
 
   const { snapshotError, persistSnapshot } = useWorkspaceSnapshot({
     initialRaw: initial.raw,
@@ -176,11 +220,11 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     focusPane
   })
 
-  const confirmMatchedReply = useCallback((match: TerminalPaneModel) => {
+  const confirmMatchedReply = useCallback((match: TerminalPaneModel, evidence: TurnEvidence) => {
     setPanes((prev) => {
       const target = prev[match.id]
       if (!target) return prev
-      const updated = confirmMatchedTurn(target, match)
+      const updated = confirmMatchedTurn(target, match, evidence)
       return updated === target ? prev : { ...prev, [match.id]: updated }
     })
   }, [])
@@ -219,7 +263,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
 
   const focusNeighborPane = useCallback(
     (dir: 'left' | 'right' | 'up' | 'down') => {
-      const leaves = collectLeafIds(layoutRef.current)
+      const leaves = collectLeafIds(layoutRef.current).filter((id) => !panesRef.current[id]?.collapsed)
       if (leaves.length <= 1) return
       const currActive = activePaneIdRef.current
       const fromId = currActive && leaves.includes(currActive) ? currActive : leaves[0]
@@ -354,6 +398,8 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     adjustPaneFontSize,
     clearPaneAttention,
     focusPane,
+    collapsePane,
+    expandAllPanes,
     focusNeighborPane,
     jumpToNextAttentionPane,
     createPane,

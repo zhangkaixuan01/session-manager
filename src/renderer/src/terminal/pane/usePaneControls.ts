@@ -46,6 +46,15 @@ export function usePaneControls({
 
   const [moreMenuPos, setMoreMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const openContextMenu = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest('input, textarea:not(.xterm-helper-textarea)')) return
+    e.preventDefault()
+    setMoreMenuPos(null)
+    setCtxMenu({
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 212 - 8)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 264 - 8))
+    })
+  }
   const [busyCloseChildren, setBusyCloseChildren] = useState<string[] | null>(null)
   const moreBtnRef = useRef<HTMLDivElement | null>(null)
   const moreMenuElRef = useRef<HTMLDivElement | null>(null)
@@ -199,7 +208,7 @@ export function usePaneControls({
           ? conversionTargetsFor(pane.boundProviderId, availability).length
           : 0
       const estH =
-        136 +
+        166 +
         (!showInlineSplitActions ? 98 : 0) +
         (pane.customTitle ? 30 : 0) +
         (convertRowCount > 0 ? 10 + convertRowCount * 30 : 0) +
@@ -236,6 +245,7 @@ export function usePaneControls({
     moreMenuPos,
     setMoreMenuPos,
     ctxMenu,
+    openContextMenu,
     setCtxMenu,
     busyCloseChildren,
     setBusyCloseChildren,

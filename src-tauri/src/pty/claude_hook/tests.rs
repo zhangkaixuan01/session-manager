@@ -12,7 +12,7 @@ fn request(tool: &str, input: Value) -> Value {
 fn connect(h: &Hook, body: Value) -> TcpStream {
     let settings: Value = serde_json::from_slice(&std::fs::read(h.path()).unwrap()).unwrap();
     let url = reqwest::Url::parse(
-        settings["hooks"]["PermissionRequest"][0]["hooks"][0]["url"]
+        settings["hooks"][body["hook_event_name"].as_str().unwrap()][0]["hooks"][0]["url"]
             .as_str()
             .unwrap(),
     )
@@ -30,10 +30,14 @@ fn response(mut s: TcpStream) -> Value {
     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap()
 }
 fn arm(h: &Hook) -> impl Fn() -> Value {
+    let rx = arm_with(h, true, true);
+    move || rx.recv_timeout(Duration::from_secs(4)).unwrap()
+}
+fn arm_with(h: &Hook, preview: bool, allow_prompts: bool) -> mpsc::Receiver<Value> {
     let (tx, rx) = mpsc::channel();
     h.arm(Some(Turn {
-        preview: true,
-        allow_prompts: true,
+        preview,
+        allow_prompts,
         link: "link".into(),
         key: "turn".into(),
         events: Channel::new(move |event| {
@@ -43,7 +47,84 @@ fn arm(h: &Hook) -> impl Fn() -> Value {
             Ok(())
         }),
     }));
-    move || rx.recv_timeout(Duration::from_secs(4)).unwrap()
+    rx
+}
+
+#[test]
+fn stop_requires_a_matching_remote_submission_and_main_session() {
+    let h = Hook::start("/demo".into()).unwrap();
+    let submit = json!({"hook_event_name":"UserPromptSubmit","session_id":"S","cwd":"/demo","prompt":"one\r\ntwo"});
+    let stop = json!({"hook_event_name":"Stop","session_id":"S","cwd":"/demo","last_assistant_message":"final"});
+    let send = |v| assert_eq!(response(connect(&h, v)), json!({}));
+    h.paste("one\ntwo");
+    let rx = arm_with(&h, true, false);
+    send(stop.clone());
+    send(request("Bash", json!({"command":"printf hello"})));
+    send(submit.clone());
+    assert_eq!(rx.try_recv().unwrap()["claudeTurn"]["phase"], "started");
+    for (k, v) in [
+        ("agent_id", "child"),
+        ("session_id", "other"),
+        ("cwd", "/other"),
+    ] {
+        let mut invalid = stop.clone();
+        invalid[k] = json!(v);
+        send(invalid);
+    }
+    assert!(rx.try_recv().is_err());
+    send(stop.clone());
+    send(stop.clone());
+    assert_eq!(
+        rx.try_recv().unwrap()["claudeTurn"],
+        json!({"phase":"finished","sessionId":"S","body":"final"})
+    );
+    assert!(rx.try_recv().is_err());
+
+    for (paste, phase) in [("different", "discarded"), ("one\ntwo", "started")] {
+        h.paste(paste);
+        let rx = arm_with(&h, true, true);
+        send(submit.clone());
+        assert_eq!(rx.try_recv().unwrap()["claudeTurn"]["phase"], phase);
+        if phase == "started" {
+            send(submit.clone());
+            assert_eq!(rx.try_recv().unwrap()["claudeTurn"]["phase"], "discarded");
+        }
+        send(stop.clone());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn status_only_failure_and_local_takeover_never_share_claude_text() {
+    let h = Hook::start("/demo".into()).unwrap();
+    for (event, phase, preview) in [
+        ("Stop", "finished", false),
+        ("StopFailure", "failed", true),
+        ("Stop", "local", true),
+    ] {
+        h.paste("same");
+        let rx = arm_with(&h, preview, false);
+        response(connect(
+            &h,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":"S","cwd":"/demo","prompt":"same"}),
+        ));
+        assert_eq!(rx.try_recv().unwrap()["claudeTurn"]["phase"], "started");
+        if phase == "local" {
+            h.arm(None);
+        }
+        response(connect(
+            &h,
+            json!({"hook_event_name":event,"session_id":"S","cwd":"/demo","last_assistant_message":"private"}),
+        ));
+        if phase == "local" {
+            assert!(rx.try_recv().is_err());
+        } else {
+            assert_eq!(
+                rx.try_recv().unwrap()["claudeTurn"],
+                json!({"phase":phase,"sessionId":"S"})
+            );
+        }
+    }
 }
 
 #[test]
@@ -169,4 +250,30 @@ fn unsupported_or_sensitive_requests_are_left_to_the_console() {
     assert!(
         serde_json::from_value::<Control>(json!({"kind":"escape","text":"arbitrary"})).is_err()
     );
+}
+
+#[test]
+fn a_replaced_claude_submission_revokes_approvals_too() {
+    let h = Hook::start("/demo".into()).unwrap();
+    h.paste("remote");
+    let event = arm(&h);
+    let submit = |text| {
+        response(connect(
+            &h,
+            json!({"hook_event_name":"UserPromptSubmit","cwd":"/demo",
+            "session_id":"A","prompt":text}),
+        ));
+    };
+    submit("remote");
+    assert_eq!(event()["claudeTurn"]["phase"], "started");
+    let mut req = request("Read", json!({"file_path":"README.md"}));
+    req["session_id"] = json!("B");
+    assert_eq!(response(connect(&h, req.clone())), json!({}));
+    req["session_id"] = json!("A");
+    let pending = connect(&h, req.clone());
+    let id = event()["id"].as_str().unwrap().to_owned();
+    submit("local");
+    assert!(h.answer("link", "turn", &id, Decision::Allow {}).is_err());
+    assert_eq!(response(pending), json!({}));
+    assert_eq!(response(connect(&h, req)), json!({}));
 }

@@ -10,6 +10,7 @@ pub mod model;
 pub mod notify;
 mod persistence;
 pub mod pty;
+mod remote_reply;
 pub mod sessions;
 pub mod storage;
 pub mod updater;

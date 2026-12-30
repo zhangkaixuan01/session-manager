@@ -425,14 +425,8 @@ pub async fn feishu_input(
                 .await?
         }
         None => {
-            pty.remote_input(
-                &pane_id,
-                &generation,
-                projects,
-                None,
-                bot.settings.prompts_enabled().then_some(turn),
-            )
-            .await?
+            pty.remote_input(&pane_id, &generation, projects, None, Some(turn))
+                .await?
         }
     }
     Ok(key)

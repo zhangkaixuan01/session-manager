@@ -1,3 +1,4 @@
+use crate::sessions::DialogMode;
 mod messages;
 mod projects;
 mod records;
@@ -13,6 +14,7 @@ pub use projects::{
     SESSION_FILE_PREFIX,
 };
 pub(crate) use projects::{chat_files_checked, write_project_chat};
+pub(crate) use records::load_for_copy;
 pub use records::{
     load_conversation, load_records, read_header_meta, read_legacy_json, GeminiHeaderMeta,
 };
@@ -169,6 +171,15 @@ pub(crate) fn read_dialog(
     full: bool,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<(Preview, Option<i64>)> {
+    read_messages(path, DialogMode::normal(full), check)
+}
+
+pub(crate) fn read_messages(
+    path: &Path,
+    mode: DialogMode,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<(Preview, Option<i64>)> {
+    let full = mode != DialogMode::Preview;
     const MAX_PREVIEW_MESSAGES: usize = 500;
     const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 
@@ -199,6 +210,10 @@ pub(crate) fn read_dialog(
         if is_internal_gemini_context(&m.text) || is_internal_gemini_slash_cmd(&m.role, &m.text) {
             continue;
         }
+        if mode == DialogMode::Latest && m.role == "gemini" && !m.tool_calls.is_empty() {
+            mode.prepare(&mut out, "assistant");
+            continue;
+        }
         let clean = m.text.trim();
         let img_count = if m.role == "user" { m.image_count } else { 0 };
         let mut body = match (!clean.is_empty(), img_count) {
@@ -222,6 +237,7 @@ pub(crate) fn read_dialog(
         } else {
             "assistant"
         };
+        mode.prepare(&mut out, role);
         total_bytes += body.len();
         out.push_back(PreviewMessage {
             role: role.into(),

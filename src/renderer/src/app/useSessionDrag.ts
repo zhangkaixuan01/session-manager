@@ -45,7 +45,7 @@ export function useSessionDrag({
         }
         // Only the empty launchpad accepts a drop outside a pane. A compact
         // tab, split handle or menu isn't an implicit target.
-        return stage.querySelector('[data-pane-card-id]') ? null : { paneId: null, zone: 'center' }
+        return hit?.closest('[data-terminal-launchpad]') ? { paneId: null, zone: 'center' } : null
       }
 
       const onMove = (ev: PointerEvent) => {

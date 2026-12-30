@@ -23,6 +23,8 @@ pub struct GeminiToolOutput {
 
 #[derive(Debug, Clone)]
 pub struct GeminiMessage {
+    // Only needed for a same-CLI copy. Scans and previews don't retain media.
+    pub(crate) native: Option<Box<Value>>,
     pub id: String,
     pub role: String, // "user" | "gemini" | "info" | "error" | "warning"
     pub timestamp: Option<i64>,
@@ -370,6 +372,7 @@ pub(super) fn parse_message_record(v: &Value) -> Option<GeminiMessage> {
         Vec::new()
     };
     Some(GeminiMessage {
+        native: None,
         id,
         role,
         timestamp,
@@ -396,16 +399,37 @@ pub(super) fn apply_message_patch(
         return;
     };
     if let Some(content) = patch.get("content") {
+        if let Some(native) = msg.native.as_deref_mut() {
+            native["content"] = content.clone();
+            if let Some(obj) = native.as_object_mut() {
+                obj.remove("displayContent");
+            }
+        }
         msg.text = extract_parts_text(content);
         let (images, thoughts) = count_media_and_thoughts(content);
         msg.image_count = images;
         msg.thought_count = thoughts;
+    }
+    if let (Some(native), Some(display)) = (msg.native.as_deref_mut(), patch.get("displayContent"))
+    {
+        native["displayContent"] = display.clone();
     }
     if let Some(tc_patches) = patch.get("toolCalls").and_then(Value::as_array) {
         for tcp in tc_patches {
             let Some(tc_id) = tcp.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            if let Some(call) = msg
+                .native
+                .as_deref_mut()
+                .and_then(|v| v["toolCalls"].as_array_mut())
+                .and_then(|calls| calls.iter_mut().find(|tc| tc["id"] == tc_id))
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(fields) = tcp.as_object() {
+                    call.extend(fields.clone());
+                }
+            }
             if let Some(existing) = msg.tool_calls.iter_mut().find(|c| c.id == tc_id) {
                 if let Some(res) = tcp.get("result") {
                     (existing.result_text, existing.omitted_media) = tool_result(res);

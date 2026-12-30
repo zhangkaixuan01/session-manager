@@ -222,7 +222,7 @@ export class Bot {
       (info, status, complete, text = '') => {
         if (info.todo) this.todos.settled(info.todo, status, text, complete, info.id)
       },
-      (pane) => data().workspace.confirmMatchedReply(pane)
+      (pane, evidence) => data().workspace.confirmMatchedReply(pane, evidence)
     )
     this.tasks = new TaskCards(
       this.replies,

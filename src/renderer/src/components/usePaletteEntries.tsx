@@ -71,6 +71,7 @@ function matchOpenPane(pane: TerminalPaneModel, q: string): boolean {
               ? '运行中'
               : ''
   return (
+    (pane.collapsed && '已折叠'.includes(q)) ||
     pane.boundSessionId?.toLowerCase().includes(q) ||
     title.includes(q) ||
     dirBase.includes(q) ||

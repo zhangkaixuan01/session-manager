@@ -125,7 +125,7 @@ export function useTerminalSession({
       }
     }
 
-    const view = mountXterm(container, fontSize, useDarkSurface, latestRef)
+    const view = mountXterm(container, fontSize, useDarkSurface, latestRef, remoteBoot && !pane.preferStructured)
     const { term, fitAddon, searchAddon } = view
     termRef.current = term
     fitRef.current = fitAddon

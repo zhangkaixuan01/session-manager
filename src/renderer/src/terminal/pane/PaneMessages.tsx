@@ -14,6 +14,7 @@ export function PaneMessages({
   const { busyCloseChildren, setBusyCloseChildren, restoreTerminalFocus } = controls
 
   const copy = pane.conversion
+  const duplicate = copy && copy.source === copy.target
   const associated =
     copy && pane.boundSessionId === copy.sessionId && pane.boundProviderId === copy.target
   return (
@@ -27,7 +28,7 @@ export function PaneMessages({
               : pane.status === 'exited'
                 ? '终端已停止，可重试'
                 : pane.shellLabel
-                  ? '终端已启动，待核对接力'
+                  ? duplicate ? '终端已启动' : '终端已启动，待核对接力'
                   : '终端启动中'}
             {copy.warnings.length > 0 && (
               <strong className="ml-1 text-amber-700 dark:text-amber-300">
@@ -37,11 +38,11 @@ export function PaneMessages({
           </summary>
           <div className="space-y-1 break-all pt-1 select-text">
             <p>
-              {providerShortLabel(copy.source)} → {providerShortLabel(copy.target)} ·{' '}
+              {!duplicate && providerShortLabel(copy.source) + ' → '}{providerShortLabel(copy.target)} ·{' '}
               {copy.sessionId}
             </p>
             <p>
-              已复制可转换的对话。请在目标 CLI 中核对上下文。
+              {duplicate ? '已复制保存的对话，原会话保持独立。' : '已复制可转换的对话。请在目标 CLI 中核对上下文。'}
               {associated && '重新启动将续接此副本。'}
             </p>
             {copy.warnings.map((text, i) => (

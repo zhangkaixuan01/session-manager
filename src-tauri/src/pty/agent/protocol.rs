@@ -7,6 +7,7 @@ use super::super::PtyEvent;
 use super::prompt::{self, Pending};
 use super::InlineImage;
 use crate::model::{Provider, Result};
+use crate::remote_reply::{bounded_reply, REPLY_BYTES};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::mpsc::SyncSender};
 use tauri::ipc::Channel;
@@ -20,28 +21,7 @@ const INTERRUPTED: &str = "本轮已中断。";
 const FAILED: &str = "本轮未完成，请在本机检查登录、额度、网络和项目权限。";
 const UNSUPPORTED: &str = "有请求不支持安全确认，已拒绝。请在本机原生 CLI 中处理。";
 
-// A remote excerpt can be paged in the paired chat. Keep the ending of long
-// responses (often the conclusion), never accumulate an unbounded transcript.
-const REPLY_BYTES: usize = 64 * 1024;
 const DISPLAY_BYTES: usize = 256 * 1024;
-fn bounded_reply(body: &str, limit: usize) -> String {
-    if body.len() <= limit {
-        return body.to_owned();
-    }
-    let mut left = limit / 2 - 32;
-    let mut right = body.len() - left;
-    while !body.is_char_boundary(left) {
-        left -= 1;
-    }
-    while !body.is_char_boundary(right) {
-        right += 1;
-    }
-    format!(
-        "{}\n[中间部分超出长度上限]\n{}",
-        &body[..left],
-        &body[right..]
-    )
-}
 
 struct Active {
     key: String,

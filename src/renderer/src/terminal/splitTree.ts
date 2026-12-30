@@ -225,14 +225,16 @@ export function pruneMissingLeaves(
   const second = pruneMissingLeaves(root.second, validIds)
   if (!first) return second
   if (!second) return first
+  if (root.first === first && root.second === second) return root
   return { ...root, first, second }
 }
 
 export function pickReplacementFocus(
   beforeLayout: SplitLayoutNode | null,
-  closingPaneId: string
+  closingPaneId: string,
+  panes?: Record<string, { collapsed?: boolean }>
 ): string | null {
-  const leaves = collectLeafIds(beforeLayout)
+  const leaves = collectLeafIds(beforeLayout).filter((id) => !panes?.[id]?.collapsed)
   const idx = leaves.indexOf(closingPaneId)
   if (idx === -1) return leaves[0] ?? null
   return leaves[idx + 1] ?? leaves[idx - 1] ?? null

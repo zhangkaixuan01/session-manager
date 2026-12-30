@@ -18,6 +18,8 @@ import type {
 import { LaunchpadView } from './LaunchpadView'
 import type { PaneRect } from './TerminalPaneCard'
 import { SplitSkeletonNode } from './stage/SplitSkeletonNode'
+import { CollapsedPaneBar } from './stage/CollapsedPaneBar'
+import { collectLeafIds, pruneMissingLeaves } from './splitTree'
 import { useStageGeometry } from './stage/useStageGeometry'
 import { usePaneDrag } from './stage/usePaneDrag'
 
@@ -65,6 +67,8 @@ export const TerminalStage = memo(function TerminalStage({
   onCwdChanged,
   onSplitPane,
   onToggleZoom,
+  onCollapsePane,
+  onExpandAllPanes,
   onEqualize,
   onGroupByProject,
   hasScatteredProjects,
@@ -73,7 +77,7 @@ export const TerminalStage = memo(function TerminalStage({
   onMoveOrSwapPane,
   onClosePane,
   onRenamePane,
-  onConvertCrossEngine,
+  onCreatePaneCopy,
   onConversionAction,
   onEditBinding,
   onSessionAutoDetected,
@@ -112,6 +116,8 @@ export const TerminalStage = memo(function TerminalStage({
   onCwdChanged: (paneId: string, nextCwd: string) => void
   onSplitPane: (targetPaneId: string, direction: SplitDirection, kind: PtyLaunchKind) => void
   onToggleZoom: (paneId: string) => void
+  onCollapsePane: (paneId: string) => void
+  onExpandAllPanes: () => void
   onEqualize: () => void
   onGroupByProject: () => void
   hasScatteredProjects: boolean
@@ -120,7 +126,7 @@ export const TerminalStage = memo(function TerminalStage({
   onMoveOrSwapPane: (sourcePaneId: string, targetPaneId: string, zone: SplitDropZone) => void
   onClosePane: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
-  onConvertCrossEngine: (
+  onCreatePaneCopy: (
     pane: TerminalPaneModel,
     direction: SplitDirection,
     targetProvider: ProviderId
@@ -154,17 +160,17 @@ export const TerminalStage = memo(function TerminalStage({
   onOpenDocPath?: (filePath: string, line?: number) => void
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
 }) {
-  const { stageRef, rects, zoomedRect, leafIds, leafIdSet, projectGroupBoxes, registerSlot } =
-    useStageGeometry({ layout, panes, zoomedPaneId, isMac, onReportPaneRects })
-
-  // 按创建顺序稳定渲染 TerminalPaneCard，即使归拢/重排布局也绝不触发 DOM insertBefore，100% 保持 xterm WebGL 与焦点
-  const paneList = useMemo(
-    () =>
-      Object.values(panes)
-        .filter((p): p is TerminalPaneModel => Boolean(p) && leafIdSet.has(p.id))
-        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
-    [leafIdSet, panes]
-  )
+  // 只有分屏骨架参与折叠。终端保持原来的挂载顺序，关联、进程和输出都随原实例保留。
+  const { paneList, leaves, visibleLayout } = useMemo(() => {
+    const leaves = collectLeafIds(layout).map((id) => panes[id]).filter(Boolean)
+    const visibleLayout = leaves.some((p) => p.collapsed)
+      ? pruneMissingLeaves(layout, new Set(leaves.filter((p) => !p.collapsed).map((p) => p.id)))
+      : layout
+    const paneList = [...leaves].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    return { paneList, leaves, visibleLayout }
+  }, [layout, panes])
+  const { stageRef, rects, zoomedRect, leafIds, projectGroupBoxes, registerSlot } =
+    useStageGeometry({ layout: visibleLayout, panes, zoomedPaneId, isMac, onReportPaneRects })
 
   const allClaimedSessionIds = useMemo(
     () =>
@@ -196,49 +202,52 @@ export const TerminalStage = memo(function TerminalStage({
   })
 
   return (
-    <div
-      ref={stageRef}
-      data-terminal-stage=""
-      className="relative h-full w-full min-h-0 min-w-0 overflow-hidden"
-    >
-      {!layout || paneList.length === 0 ? (
-        <div className="relative h-full w-full">
-          <LaunchpadView
-            selectedDir={selectedDir}
-            recentDirs={recentDirs}
-            availability={availability}
-            isMac={isMac}
-            onPickDirectory={onPickDirectory}
-            onSelectRecentDir={onSelectRecentDir}
-            onLaunch={onLaunchFromEmpty}
-          />
-          {sessionDrag && hoveredDropTarget && hoveredDropTarget.paneId === null && (
-            <div className="pointer-events-none absolute inset-4 rounded-2xl border-2 border-dashed border-sky-400/80 bg-sky-500/15 flex items-center justify-center">
-              <span className="rounded-lg bg-[#12161f]/90 px-4 py-2 text-xs font-medium text-sky-200 shadow-lg">
-                松手在此开启「
-                {sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 8)}」
-              </span>
-            </div>
-          )}
-        </div>
-      ) : (
-        <>
-          {/* 1. 递归布局骨架层（0 额外留白、不浪费任何终端像素的一体化 1px 细线网格） */}
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col">
+      <div
+        ref={stageRef}
+        data-terminal-stage=""
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
+        {/* 1. 只为展开的窗格分配空间，全部折叠后可以直接新建会话。 */}
+        {!visibleLayout ? (
+          <div data-terminal-launchpad="" className="relative h-full w-full">
+            <LaunchpadView
+              allCollapsed={leaves.length > 0}
+              selectedDir={selectedDir}
+              recentDirs={recentDirs}
+              availability={availability}
+              isMac={isMac}
+              onPickDirectory={onPickDirectory}
+              onSelectRecentDir={onSelectRecentDir}
+              onLaunch={onLaunchFromEmpty}
+            />
+            {sessionDrag && hoveredDropTarget && hoveredDropTarget.paneId === null && (
+              <div className="pointer-events-none absolute inset-4 rounded-2xl border-2 border-dashed border-sky-400/80 bg-sky-500/15 flex items-center justify-center">
+                <span className="rounded-lg bg-[#12161f]/90 px-4 py-2 text-xs font-medium text-sky-200 shadow-lg">
+                  松手在此开启「
+                  {sessionDrag.session.title ?? sessionDrag.session.sessionId.slice(0, 8)}」
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
           <div
             style={{ visibility: zoomedPaneId ? 'hidden' : 'visible' }}
             className="h-full w-full bg-[var(--sm-surface)]"
           >
             <SplitSkeletonNode
-              node={layout}
+              node={visibleLayout}
               onRegisterSlot={registerSlot}
               onSetSplitRatio={onSetSplitRatio}
             />
           </div>
+        )}
 
+        <>
           {/* 2. 扁平终端实例挂载层（key=pane.id 恒定不变，任何拆分/归拢/关闭/放大永不卸载 xterm） */}
           {paneList.map((pane) => {
             const isZoomed = zoomedPaneId === pane.id
-            const visible = zoomedPaneId === null || isZoomed
+            const visible = !pane.collapsed && (zoomedPaneId === null || isZoomed)
             const effectiveRect: PaneRect | null = isZoomed ? zoomedRect : (rects[pane.id] ?? null)
             const isPaneDropHere = Boolean(paneDragSource && paneDropTarget?.paneId === pane.id)
             const dropZone =
@@ -258,7 +267,7 @@ export const TerminalStage = memo(function TerminalStage({
                   visible={visible}
                   isFocused={activePaneId === pane.id}
                   isZoomed={isZoomed}
-                  canZoom={paneList.length > 1}
+                  canZoom={leafIds.length > 1}
                   hasScatteredProjects={hasScatteredProjects}
                   isFlashing={flashingPaneId === pane.id}
                   focusSeq={focusPulse?.paneId === pane.id ? focusPulse.seq : null}
@@ -280,11 +289,12 @@ export const TerminalStage = memo(function TerminalStage({
                   onCwdChanged={onCwdChanged}
                   onSplit={onSplitPane}
                   onToggleZoom={onToggleZoom}
+                  onCollapse={onCollapsePane}
                   onEqualize={onEqualize}
                   onGroupByProject={onGroupByProject}
                   onCloseConfirmed={onClosePane}
                   onRenamePane={onRenamePane}
-                  onConvertCrossEngine={onConvertCrossEngine}
+                  onCreatePaneCopy={onCreatePaneCopy}
                   onConversionAction={onConversionAction}
                   onEditBinding={onEditBinding}
                   onSessionAutoDetected={onSessionAutoDetected}
@@ -387,6 +397,9 @@ export const TerminalStage = memo(function TerminalStage({
               document.body
             )}
         </>
+      </div>
+      {leafIds.length < leaves.length && (
+        <CollapsedPaneBar panes={leaves} onExpand={onFocusPane} onExpandAll={onExpandAllPanes} />
       )}
     </div>
   )

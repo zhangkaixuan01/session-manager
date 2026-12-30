@@ -104,7 +104,11 @@ impl PtyManager {
                     return Err("禁止向协议会话写入按键".into());
                 };
                 if let Some(hook) = &entry.hook {
-                    hook.arm(turn);
+                    if let Some(text) = text {
+                        hook.paste(text);
+                    } else {
+                        hook.arm(turn);
+                    }
                 }
                 Input::remote(&entry.input_tx, data.into_bytes()).inspect_err(|_| {
                     if let Some(hook) = &entry.hook {

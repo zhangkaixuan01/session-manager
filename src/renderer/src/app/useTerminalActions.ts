@@ -93,6 +93,20 @@ export function useTerminalActions({
       targetPaneId?: string | null,
       targetProvider?: ProviderId
     ) => {
+      const duplicate = targetProvider === source.providerId
+      const failure = duplicate ? '复制失败' : '转换失败'
+      const originalPane = targetPaneId ? workspacePanesRef.current[targetPaneId] : undefined
+      const splitAnchor = () => {
+        const current = targetPaneId && workspacePanesRef.current[targetPaneId]
+        if (!current || current.collapsed || current.incarnation !== originalPane?.incarnation) return
+        if (
+          duplicate &&
+          (current.boundProviderId !== source.providerId ||
+            current.boundSessionId !== source.sessionId ||
+            current.boundSourcePath !== source.sourcePath)
+        ) return
+        return current.id
+      }
       const key = JSON.stringify([source.providerId, source.sourcePath, targetProvider])
       if (pendingConversions.current.has(key)) {
         push('info', '正在创建这个副本，请稍候')
@@ -120,36 +134,46 @@ export function useTerminalActions({
           title: source.editableTitle ?? source.title ?? undefined
         })
         if (!res.ok || !res.newSessionId || !res.targetProvider) {
-          push('error', res.error ?? '转换失败')
+          push('error', res.error ?? failure)
+          return
+        }
+        if (
+          duplicate &&
+          (res.targetProvider !== source.providerId ||
+            res.newSessionId.toLowerCase() === source.sessionId.toLowerCase() ||
+            !res.newSourcePath ||
+            res.newSourcePath === source.sourcePath)
+        ) {
+          push('error', '无法确认副本是独立会话，已停止打开')
           return
         }
         void queryClient.invalidateQueries({ queryKey: ['sessions'] })
         const provider = res.targetProvider
         const sessionId = res.newSessionId
-        const openCopy = () =>
+        const cwd = res.projectDir ?? source.projectDir ?? selectedDirRef.current
+        const warnings = res.warnings ?? []
+        const path = res.newSourcePath ?? null
+        const showCopyDetails = !duplicate || warnings.length > 0
+        const openCopy = () => {
+          const target = splitAnchor()
           createPane({
-            cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
+            cwd,
             launchKind: providerToLaunchKind(provider),
+            structured: duplicate && originalPane?.structured && projectShared(cwd) ? true : undefined,
             customTitle: res.newTitle ?? null,
-            conversion: {
-              source: source.providerId,
-              target: provider,
-              sessionId,
-              path: res.newSourcePath ?? null,
-              cwd: res.projectDir ?? source.projectDir ?? selectedDirRef.current,
-              warnings: res.warnings ?? []
-            },
+            conversion: showCopyDetails
+              ? { source: source.providerId, target: provider, sessionId, path, cwd, warnings }
+              : undefined,
             boundSessionId: sessionId,
             boundProviderId: provider,
-            boundSourcePath: res.newSourcePath ?? null,
-            split:
-              targetPaneId && workspacePanesRef.current[targetPaneId]
-                ? { targetPaneId, direction }
-                : undefined
+            boundSourcePath: path,
+            split: target ? { targetPaneId: target, direction } : undefined
           })
-        if (moved.signal.aborted || (targetPaneId && !workspacePanesRef.current[targetPaneId])) {
-          const warnings = res.warnings?.length ? '，有 ' + res.warnings.length + ' 条转换提示' : ''
-          push('success', (res.newTitle || '会话') + ' 副本已创建' + warnings, {
+        }
+        if (moved.signal.aborted || (targetPaneId && !splitAnchor())) {
+          const note = warnings.length ? '，有 ' + warnings.length + ' 条提示' : ''
+          const message = duplicate ? '已创建独立副本' : (res.newTitle || '会话') + ' 副本已创建'
+          push('success', message + note, {
             label: '前往副本',
             run: openCopy
           })
@@ -158,7 +182,7 @@ export function useTerminalActions({
           openCopy()
         }
       } catch (err) {
-        push('error', '转换失败：' + String(err))
+        push('error', failure + '：' + String(err))
       } finally {
         moved.abort()
         pendingConversions.current.delete(key)
@@ -269,7 +293,7 @@ export function useTerminalActions({
     },
     [createPane]
   )
-  const handleConvertPaneCrossEngine = useCallback(
+  const handleCreatePaneCopy = useCallback(
     (pane: TerminalPaneModel, dir: SplitDirection, targetProvider: ProviderId) => {
       if (!pane.boundProviderId || !pane.boundSessionId || !pane.boundSourcePath) return
       void handleConvertAndOpenSplit(
@@ -277,7 +301,7 @@ export function useTerminalActions({
           providerId: pane.boundProviderId,
           sessionId: pane.boundSessionId,
           sourcePath: pane.boundSourcePath,
-          title: pane.customTitle,
+          title: pane.customTitle || baseName(pane.cwd),
           projectDir: pane.cwd
         },
         dir,
@@ -344,7 +368,7 @@ export function useTerminalActions({
     handleJumpToOpenPane,
     handleCwdChanged,
     handleSplitPane,
-    handleConvertPaneCrossEngine,
+    handleCreatePaneCopy,
     handleSessionAutoDetected,
     handleSpawnMeta
   }

@@ -79,6 +79,7 @@ export const api = {
     invoke<DeleteResult>('delete_session', { args, confirmed }),
 
   previewSession: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args }),
+  latestTurn: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args, latestTurn: true }),
 
   exportSession: (args: FileArgs) => invoke<number | null>('export_session', { args }),
 

@@ -160,6 +160,7 @@ export type PaneStatusSignal =
 
 export interface BoundSessionLiveState {
   paneId: string
+  collapsed?: boolean
   status: PaneRuntimeStatus
   attention: PaneAttentionKind
 }
@@ -238,6 +239,8 @@ export type SplitLayoutNode =
     }
 
 export interface TerminalPaneModel {
+  /** 折叠只改变显示区域，保留分屏位置、进程和会话关联。 */
+  collapsed?: boolean
   /** 选择的启动模式。飞书停用时本次运行会退回原生模式，保留下次联动偏好。 */
   preferStructured?: boolean
   structured?: boolean

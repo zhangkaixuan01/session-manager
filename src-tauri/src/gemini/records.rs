@@ -20,6 +20,7 @@ pub fn read_legacy_json(path: &Path) -> Result<Value> {
 }
 
 struct Accumulator {
+    retain_native: bool,
     session_id: Option<String>,
     project_hash: Option<String>,
     cwd: Option<String>,
@@ -34,8 +35,9 @@ struct Accumulator {
 }
 
 impl Accumulator {
-    fn new() -> Self {
+    fn new(retain_native: bool) -> Self {
         Self {
+            retain_native,
             session_id: None,
             project_hash: None,
             cwd: None,
@@ -118,7 +120,10 @@ impl Accumulator {
     }
 
     fn ingest_message(&mut self, v: &Value, item: Option<usize>) -> bool {
-        if let Some(msg) = parse_message_record(v).filter(|m| !m.id.trim().is_empty()) {
+        if let Some(mut msg) = parse_message_record(v).filter(|m| !m.id.trim().is_empty()) {
+            if self.retain_native {
+                msg.native = Some(Box::new(v.clone()));
+            }
             self.push_or_replace_message(msg);
             return true;
         }
@@ -265,7 +270,7 @@ pub fn read_header_meta(path: &Path) -> Result<Option<GeminiHeaderMeta>> {
     let conv = if path.extension().is_some_and(|e| e == "json") {
         load_conversation(path)?
     } else {
-        let mut acc = Accumulator::new();
+        let mut acc = Accumulator::new(false);
         for v in &storage::head(path, 16)? {
             acc.process_record(v);
         }
@@ -297,17 +302,31 @@ pub(super) fn load_records_checked(
     warning: &mut Option<String>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<Option<LoadedGeminiConversation>> {
+    load(path, strict, warning, check, false)
+}
+
+pub(crate) fn load_for_copy(path: &Path) -> Result<Option<LoadedGeminiConversation>> {
+    load(path, true, &mut None, &|| Ok(()), true)
+}
+
+fn load(
+    path: &Path,
+    strict: bool,
+    warning: &mut Option<String>,
+    check: &dyn Fn() -> Result<()>,
+    retain_native: bool,
+) -> Result<Option<LoadedGeminiConversation>> {
     check()?;
     if path.extension().is_some_and(|e| e == "json") {
         let doc = read_legacy_json(path)?;
-        let mut acc = Accumulator::new();
+        let mut acc = Accumulator::new(retain_native);
         acc.process_record(&doc);
         check()?;
         return acc.checked(strict, warning);
     }
 
     let mut records = storage::Records::open(path, strict)?;
-    let mut acc = Accumulator::new();
+    let mut acc = Accumulator::new(retain_native);
     let mut parsed_any = false;
     while let Some(v) = records.next_record()? {
         check()?;
@@ -320,7 +339,7 @@ pub(super) fn load_records_checked(
     }
     if !parsed_any {
         if let Ok(doc) = read_legacy_json(path) {
-            let mut fallback = Accumulator::new();
+            let mut fallback = Accumulator::new(retain_native);
             fallback.process_record(&doc);
             return fallback.checked(strict, warning);
         }

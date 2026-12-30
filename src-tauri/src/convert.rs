@@ -1,3 +1,4 @@
+mod duplicate;
 mod source;
 mod target;
 mod tools;
@@ -37,6 +38,8 @@ struct Row {
     calls: Vec<Call>,
     outputs: Vec<Output>,
     message_id: String,
+    // Only a same-provider copy can replay the original message blocks.
+    native: Option<Value>,
 }
 
 impl Row {
@@ -48,6 +51,7 @@ impl Row {
             calls: vec![],
             outputs: vec![],
             message_id: String::new(),
+            native: None,
         }
     }
 
@@ -86,21 +90,23 @@ pub fn convert_with_known_dirs(
     {
         return Err("源会话已变化，请刷新列表并重新选择".into());
     }
-    let mut src = read(roots, &source, args.provider_id, known_dirs)?;
+    let duplicate = args.target_provider == Some(args.provider_id);
+    let mut src = if duplicate {
+        duplicate::read(roots, &source, args, known_dirs)?
+    } else {
+        read(roots, &source, args.provider_id, known_dirs)?
+    };
     // Large transcripts may change (including a rollback) while we decode
     // the source or prepare the destination. Never publish a mixed snapshot.
     let verify_source = || -> Result<()> {
         if revision()? != original
             || roots.verify(args.provider_id, &args.source_path, Some(&args.session_id))? != source
         {
-            return Err("源会话在转换时发生变化，请刷新后重试".into());
+            return Err("源会话在创建副本时发生变化，请稍后重试".into());
         }
         Ok(())
     };
     let target = match args.target_provider {
-        Some(tp) if tp == args.provider_id => {
-            return Err("目标引擎不能与源会话引擎相同".into());
-        }
         Some(tp) => tp,
         None => match args.provider_id {
             Provider::Claude => Provider::Codex,
@@ -135,9 +141,15 @@ pub fn convert_with_known_dirs(
     if clean_base.is_empty() {
         clean_base = "未命名会话";
     }
-    let title = format!("{} ⟲自{label}", storage::truncate(clean_base, 120));
+    let title = if duplicate {
+        duplicate::title(raw_base)
+    } else {
+        format!("{} ⟲自{label}", storage::truncate(clean_base, 120))
+    };
     let baseline = if target == Provider::Gemini {
         Vec::new()
+    } else if duplicate {
+        storage::head(&source, 40)?
     } else {
         latest_headers(roots, target, &src.cwd)
     };
@@ -154,7 +166,7 @@ pub fn convert_with_known_dirs(
         let file = project_dir.join(format!("{id}.jsonl"));
         let mut lines = vec![];
         let mut parent: Option<String> = None;
-        for row in &src.rows {
+        for row in &mut src.rows {
             let mut blocks = vec![];
             for output in &row.outputs {
                 blocks.push(json!({"type":"tool_result","tool_use_id":output.id,"content":output.text,"is_error":output.error}));
@@ -169,7 +181,9 @@ pub fn convert_with_known_dirs(
                     .unwrap_or_else(|| json!({"input":call.args}));
                 blocks.push(json!({"type":"tool_use","id":call.id,"name":call.name,"input":input}));
             }
-            let message = if row.role == "assistant" {
+            let message = if let Some(native) = row.native.take() {
+                native
+            } else if row.role == "assistant" {
                 json!({"id":format!("msg_{}",Uuid::new_v4().simple()),"type":"message","role":"assistant","model":model,"content":blocks,"stop_reason":if row.calls.is_empty(){"end_turn"}else{"tool_use"},"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}})
             } else {
                 json!({"role":"user","content":blocks})
@@ -183,10 +197,10 @@ pub fn convert_with_known_dirs(
         storage::write_new(&file, &lines)?;
         file
     } else if target == Provider::Gemini {
-        let mut outputs_by_call: HashMap<&str, &Output> = HashMap::new();
-        for row in &src.rows {
-            for o in &row.outputs {
-                outputs_by_call.insert(o.id.as_str(), o);
+        let mut outputs_by_call = HashMap::new();
+        for row in &mut src.rows {
+            for o in row.outputs.drain(..) {
+                outputs_by_call.insert(o.id.clone(), o);
             }
         }
 
@@ -200,8 +214,13 @@ pub fn convert_with_known_dirs(
             "summary": title,
         }));
 
-        for row in &src.rows {
+        for row in &mut src.rows {
             let msg_ts = storage::iso(row.ts.or(Some(now_ms)));
+            if let Some(mut native) = row.native.take() {
+                native["id"] = json!(Uuid::new_v4().to_string());
+                lines.push(native);
+                continue;
+            }
             if row.role == "assistant" {
                 let mut tool_calls = Vec::with_capacity(row.calls.len());
                 for call in &row.calls {
@@ -295,7 +314,8 @@ pub fn convert_with_known_dirs(
                     .and_then(|v| v["payload"]["model"].as_str())
             })
             .unwrap_or("gpt-6.1-sol");
-        let (approval_policy, sandbox_policy) = default_codex_policies(&baseline, &config);
+        let (approval_policy, sandbox_policy) =
+            default_codex_policies(if duplicate { &[] } else { &baseline }, &config);
         let sandbox_policy_str = sandbox_policy.to_string();
         let now = Local::now();
         let file = roots
@@ -313,7 +333,18 @@ pub fn convert_with_known_dirs(
             json!({"id":id,"session_id":id,"timestamp":storage::iso(src.created),"cwd":src.cwd,"originator":originator,"cli_version":version,"source":"cli","thread_source":"user","model_provider":model_provider}),
             src.created,
         );
-        for row in &src.rows {
+        for row in &mut src.rows {
+            if row.role == "compacted" || row.role == "tool" {
+                let kind = if row.role == "compacted" {
+                    "compacted"
+                } else {
+                    "response_item"
+                };
+                if let Some(native) = row.native.take() {
+                    stamp(&mut lines, kind, native, row.ts);
+                }
+                continue;
+            }
             for o in &row.outputs {
                 stamp(
                     &mut lines,
@@ -322,7 +353,7 @@ pub fn convert_with_known_dirs(
                     row.ts,
                 );
             }
-            if !row.text.trim().is_empty() {
+            if row.native.is_some() || !row.text.trim().is_empty() {
                 if row.role == "user" {
                     stamp(
                         &mut lines,
@@ -334,7 +365,8 @@ pub fn convert_with_known_dirs(
                 // Codex hydrates visible turns from event_msg, but reconstructs model
                 // context from response_item. Keep both views in source order.
                 let event = if row.role == "user" {
-                    json!({"type":"user_message","message":row.text,"images":[],"local_images":[],"text_elements":[]})
+                    let images = duplicate::codex_images(row.native.as_ref());
+                    json!({"type":"user_message","message":row.text,"images":images,"local_images":[],"text_elements":[]})
                 } else {
                     json!({"type":"agent_message","message":row.text})
                 };
@@ -342,7 +374,7 @@ pub fn convert_with_known_dirs(
                 stamp(
                     &mut lines,
                     "response_item",
-                    json!({"type":"message","role":row.role,"content":[{"type":if row.role=="user"{"input_text"}else{"output_text"},"text":row.text}],"status":"completed"}),
+                    row.native.take().unwrap_or_else(|| json!({"type":"message","role":row.role,"content":[{"type":if row.role=="user"{"input_text"}else{"output_text"},"text":row.text}],"status":"completed"})),
                     row.ts,
                 );
             }

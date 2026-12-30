@@ -13,6 +13,7 @@ export const STORAGE_RECENT_DIRS_KEY = 'sm-recent-dirs-v1'
 export const DEFAULT_TERMINAL_FONT_SIZE = 13.5
 
 export interface PersistedPaneSnapshot {
+  collapsed?: boolean
   structured?: boolean
   id: string
   cwd: string
@@ -203,6 +204,7 @@ export function loadInitialWorkspace(): {
       // 下次启动时自动恢复上次的分屏布局、目录、任务命名，并直接 resume 已绑定的 Claude / Codex 会话
       panes[p.id] = {
         id: p.id,
+        collapsed: p.collapsed === true || undefined,
         cwd: typeof p.cwd === 'string' ? p.cwd : '',
         agentKind: restoredAgentKind,
         launchKind: restoredLaunchKind,
@@ -251,8 +253,9 @@ export function loadInitialWorkspace(): {
         selectedDir: typeof parsed.selectedDir === 'string' ? parsed.selectedDir : ''
       }
     }
+    const visible = leaves.filter((id) => !panes[id].collapsed)
     const active =
-      parsed.activePaneId && leaves.includes(parsed.activePaneId) ? parsed.activePaneId : leaves[0]
+      parsed.activePaneId && visible.includes(parsed.activePaneId) ? parsed.activePaneId : visible[0]
     // 焦点窗格 0ms 立即启动，其余后台恢复分屏按 90ms 梯次错峰启动（上限 450ms），削平冷启动瞬时进程创建尖峰
     let bgOrder = 1
     for (const leafId of leaves) {

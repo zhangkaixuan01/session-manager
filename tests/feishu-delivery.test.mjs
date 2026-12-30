@@ -13,6 +13,7 @@ after(() => vite.close())
 const load = (path) => vite.ssrLoadModule('/src/renderer/src/' + path + '.ts')
 const { Replies } = await load('feishu/replies')
 const { PromptInbox } = await load('feishu/prompts')
+const { NoticeDelivery } = await load('feishu/noticeDelivery')
 const { splitReply } = await load('feishu/replyHistory')
 const { confirmMatchedTurn, reducePaneStatus } = await load('terminal/desktopNotice')
 const { paneInfo } = await load('feishu/paneInfo')
@@ -266,7 +267,7 @@ test('no reply sharing and explicit cancellation or unknown outcome never leak t
   b.finish()
   c.finish({ body: 'private', failed: false })
   await tick()
-  await tick(8100)
+  await tick(45_000)
   assert.deepEqual(
     replies.list().map((x) => x.phase),
     ['cancelled', 'unknown', 'done']
@@ -538,9 +539,186 @@ test('incomplete or stale native transcripts are never used as a verified reply'
   warning = null
   messages[1].ts -= 5000
   await tick(7000)
+  assert.equal(posts.length, 0)
+  await tick(37_000)
   assert.equal(posts[0].card.complete, false)
   assert.match(posts[0].card.title, /结果未知/)
   assert.doesNotMatch(JSON.stringify(posts), /private-stale/)
+})
+
+test('desktop fallback waits for a late final answer but approvals keep their own deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const notices = new NoticeDelivery()
+  const ref = { paneId: 'a', incarnation: 1, seq: 4 }
+  const delivery = notices.start({ id: 'a', incarnation: 1 }, ref.seq)
+  const result = notices.wait({ ...ref, kind: 'done' })
+  const approval = notices.wait({ ...ref, kind: 'needs-input', blockSeq: 1 })
+  t.mock.timers.tick(20_001)
+  assert.equal(await approval, false)
+  t.mock.timers.tick(25_000)
+  delivery.close(true)
+  assert.equal(await result, true)
+  assert.equal(notices.wait({ ...ref, kind: 'done' }), undefined)
+})
+
+test('a long Claude turn waits for Stop and delivers once without a readable preview', async (t) => {
+  const matched = []
+  const { track, tick, posts, replies, calls } = setup(t, { matched: (p) => matched.push(p) })
+  const { pane, inbox, finish } = track('claude', 3, {
+    structured: false,
+    agentKind: 'claude',
+    turnOutcome: 'unknown'
+  })
+  const send = (phase, body) => inbox.channel.onmessage({ claudeTurn: { phase, sessionId: 'S', body } })
+  send('started')
+  await tick(90 * 60_000)
+  finish()
+  await tick()
+  await tick(13_500)
+  assert.equal(posts.length, 0)
+  assert.equal(replies.list()[0].status, '正在核对结果')
+  send('finished', '最后一行')
+  await tick(1500)
+  send('finished', '重复')
+  await tick(50_000)
+  assert.deepEqual(matched, [pane])
+  assert.equal(posts.length, 1)
+  assert.match(JSON.stringify(posts), /最后一行/)
+  assert.ok(!calls.some((c) => c.command === 'preview_session'))
+})
+
+test('Claude Stop respects revocation, binding, failure, cancellation and status-only sharing', async (t) => {
+  const confirmations = []
+  const { track, tick, posts, completions } = setup(t, {
+    preview: false,
+    matched: (p, evidence) => confirmations.push([p.id, evidence])
+  })
+  for (const mode of ['discarded', 'mismatch', 'failed', 'cancelled', 'success']) {
+    const { inbox, finish } = track(mode, 1, {
+      structured: false,
+      agentKind: 'claude',
+      boundSessionId: 'S',
+      turnOutcome: mode === 'cancelled' ? 'cancelled' : 'unknown'
+    })
+    if (mode === 'discarded') inbox.channel.onmessage({ claudeTurn: { phase: 'discarded' } })
+    inbox.channel.onmessage({
+      claudeTurn: {
+        phase: mode === 'failed' ? 'failed' : 'finished',
+        sessionId: mode === 'mismatch' ? 'other' : 'S',
+        body: 'not-to-share'
+      }
+    })
+    finish()
+  }
+  await tick()
+  await tick(1500)
+  assert.deepEqual(completions.map((x) => x.status), [
+    '本轮已结束 · 结果未知', '本轮已结束 · 结果未知', '终端报错', '已中断', '本轮已结束'
+  ])
+  assert.doesNotMatch(JSON.stringify([posts, completions]), /not-to-share/)
+  assert.deepEqual(confirmations, [['failed', 'claudeFailure'], ['success', 'claudeStop']])
+})
+
+test('only direct Claude evidence can reconcile an unbound idle desktop turn', () => {
+  const pane = {
+    id: 'unbound', agentKind: 'claude', turnSeq: 4, settledDoneTurnSeq: 4,
+    status: 'idle', turnOutcome: 'unknown', attention: 'unverified', unreadDone: true
+  }
+  assert.equal(confirmMatchedTurn(pane, pane), pane)
+  const done = confirmMatchedTurn(pane, pane, 'claudeStop')
+  assert.equal(done.turnOutcome, 'done')
+  assert.equal(done.attention, 'done')
+  const failed = confirmMatchedTurn(pane, pane, 'claudeFailure')
+  assert.equal(failed.turnOutcome, 'failed')
+  assert.equal(failed.attention, 'error')
+  const acked = { ...pane, attention: null, unreadDone: false }
+  assert.equal(confirmMatchedTurn(acked, pane, 'claudeFailure').attention, null)
+  for (const patch of [{ turnSeq: 5 }, { boundSessionId: 'different' }, { promptPending: true }]) {
+    const changed = { ...pane, ...patch }
+    assert.equal(confirmMatchedTurn(changed, pane, 'claudeStop'), changed)
+  }
+})
+
+test('a conflicting Claude hook cannot be bypassed by a matching old transcript', async (t) => {
+  const { track, tick, posts } = setup(t)
+  const { inbox, finish } = track('cl', 1, {
+    structured: false, agentKind: 'claude', turnOutcome: 'done',
+    boundSessionId: 'S', boundProviderId: 'claude', boundSourcePath: 'S.jsonl'
+  })
+  const read = Promise.withResolvers()
+  t.mock.method(window.__TAURI_INTERNALS__, 'invoke', (cmd) =>
+    cmd === 'preview_session' ? read.promise : Promise.resolve()
+  )
+  finish()
+  await tick()
+  const pending = tick(1500)
+  inbox.channel.onmessage({ claudeTurn: { phase: 'discarded' } })
+  read.resolve({ messages: [
+    { role: 'user', text: 'test', ts: 10000 },
+    { role: 'assistant', text: 'wrong-answer' }
+  ] })
+  await pending
+  await tick(1500)
+  assert.equal(posts.length, 1)
+  assert.match(posts[0].card.title, /结果未知/)
+  assert.doesNotMatch(JSON.stringify(posts), /wrong-answer/)
+})
+
+test('all three native engines retry a late history write without resubmitting or leaking stale text', async (t) => {
+  const { track, tick, posts, replies } = setup(t)
+  const start = Date.now()
+  const reads = []
+  let ready = false
+  t.mock.method(window.__TAURI_INTERNALS__, 'invoke', async (cmd, args) => {
+    if (cmd !== 'preview_session') return
+    reads.push(args.latestTurn)
+    return {
+      warning: ready ? undefined : 'writing',
+      messages: [
+        { role: 'user', text: 'test', ts: start },
+        { role: 'assistant', text: ready ? args.args.sessionId + '-final' : 'stale' }
+      ]
+    }
+  })
+  for (const kind of ['claude', 'codex', 'gemini']) {
+    track(kind, 1, {
+      structured: false,
+      agentKind: kind,
+      boundSessionId: kind,
+      boundProviderId: kind,
+      boundSourcePath: kind + '.jsonl',
+      turnOutcome: 'unknown'
+    }).finish()
+  }
+  await tick()
+  await tick(1500)
+  await tick(10_000)
+  assert.equal(posts.length, 0)
+  assert.ok(replies.has('codex'))
+  ready = true
+  await tick(6000)
+  await tick(50_000)
+  assert.equal(posts.length, 3)
+  assert.ok(reads.every(Boolean))
+  for (const kind of ['claude', 'codex', 'gemini'])
+    assert.ok(JSON.stringify(posts).includes(kind + '-final'))
+  assert.doesNotMatch(JSON.stringify(posts), /stale/)
+})
+
+test('Codex and Gemini tolerate delayed protocol results and never look up a different answer on disk', async (t) => {
+  const { track, tick, posts, calls } = setup(t)
+  const turns = ['codex', 'gemini'].map((kind) => track(kind, 1, {
+    agentKind: kind, boundProviderId: kind, boundSessionId: 'S', boundSourcePath: 'S.jsonl'
+  }))
+  for (const turn of turns) turn.finish()
+  await tick()
+  await tick(20_000)
+  assert.equal(posts.length, 0)
+  for (const turn of turns) turn.finish({ body: 'protocol result', failed: false })
+  await tick(1500)
+  assert.equal(posts.length, 2)
+  assert.ok(posts.every((p) => p.card.title === '已回复'))
+  assert.ok(!calls.some((c) => c.command === 'preview_session'))
 })
 
 const entries = (card) => card.rows.filter((row) => row && row.title)

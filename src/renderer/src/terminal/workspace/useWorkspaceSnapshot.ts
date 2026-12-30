@@ -62,6 +62,7 @@ export function useWorkspaceSnapshot({
         .filter((p): p is TerminalPaneModel => Boolean(p))
         .map((p) => ({
           id: p.id,
+          collapsed: p.collapsed || undefined,
           cwd: p.cwd,
           agentKind: p.agentKind,
           structured: p.preferStructured,

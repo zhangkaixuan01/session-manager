@@ -48,11 +48,21 @@ pub(crate) async fn delete_session(
 }
 
 #[tauri::command]
-pub(crate) async fn preview_session(state: State<'_, Shared>, args: FileArgs) -> Result<Preview> {
+pub(crate) async fn preview_session(
+    state: State<'_, Shared>,
+    args: FileArgs,
+    latest_turn: Option<bool>,
+) -> Result<Preview> {
     let roots = state.roots.clone();
-    tauri::async_runtime::spawn_blocking(move || args.read_dialog(&roots, false))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if latest_turn == Some(true) {
+            args.read_latest_turn(&roots)
+        } else {
+            args.read_dialog(&roots, false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

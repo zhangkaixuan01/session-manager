@@ -31,6 +31,8 @@ Choose a file from the [latest release](https://github.com/zhangkaixuan01/sessio
 2. **Change CLIs.** To take a plan from Claude Code into Codex, select **转 Codex** in the preview. Session Manager creates a local copy for Codex and keeps the original. It carries over supported messages and tool history without re-running tools. Private reasoning is excluded. Images and some context may be missing.
 3. **Follow parallel tasks.** Press `Alt + U` on Windows or `⌥ U` on macOS to jump to a pane that needs attention. Press `Ctrl + K` or `⌘ K` to switch tasks.
 4. **Keep a checklist.** Open the notes and daily tasks panel with `Ctrl + Shift + B` or `⌘ ⇧ B`. Right-click a task to send it to the focused terminal. Unfinished items roll over to the next day.
+5. **Try a second approach.** Right-click a terminal and choose **复制当前会话** (Duplicate current session). The same CLI opens the saved conversation in an adjacent pane. Each session keeps its own history, and both use the same project files.
+6. **Make room.** Click **−** in a pane's title bar to collapse it while its terminal keeps running. Click its name in the bottom bar to bring it back.
 
 ## Optional Feishu integration
 

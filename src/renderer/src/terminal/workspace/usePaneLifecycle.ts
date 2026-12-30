@@ -289,15 +289,12 @@ export function usePaneLifecycle({
         ...closedPanesRef.current
       ].slice(0, MAX_CLOSED_PANES)
     }
-    setLayout((prevLayout) => {
-      const nextFocus = pickReplacementFocus(prevLayout, paneId)
-      const nextLayout = removeLeaf(prevLayout, paneId)
-      setActivePaneIdState((curr) => (curr === paneId ? nextFocus : curr))
-      if (nextFocus) {
-        setFocusPulse({ paneId: nextFocus, seq: focusRequestSeq.current++ })
-      }
-      return nextLayout
-    })
+    if (activePaneIdRef.current === paneId) {
+      const nextFocus = pickReplacementFocus(layoutRef.current, paneId, panesRef.current)
+      setActivePaneIdState(nextFocus)
+      setFocusPulse(nextFocus ? { paneId: nextFocus, seq: focusRequestSeq.current++ } : null)
+    }
+    setLayout((prevLayout) => removeLeaf(prevLayout, paneId))
     setZoomedPaneId((curr) => (curr === paneId ? null : curr))
     setPanes((prev) => {
       const copy = { ...prev }

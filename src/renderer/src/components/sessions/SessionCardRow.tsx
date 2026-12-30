@@ -180,7 +180,7 @@ export const SessionCardRow = memo(function SessionCardRow({
             {attention || isWorking ? (
               <TaskBadge state={attention ?? 'working'} />
             ) : isOpenInTerminal ? (
-              <span className="sm-badge">已打开</span>
+              <span className="sm-badge">{boundLiveState?.collapsed ? '已折叠' : '已打开'}</span>
             ) : (
               <span
                 title={session.possiblyRunning ? '检测到近期活动，暂时无法确认这条会话是否还在运行。' : undefined}

@@ -1,10 +1,11 @@
 import type { TerminalPaneModel } from '@shared/types'
 import type { PendingNotice } from '../terminal/desktopNotice'
 
-// Reply matching may take 8s. Bound the extra wait for a slow or stalled send.
-// Start the clock when there is a desktop alert, not when the CLI starts work.
-const MAX_WAIT_MS = 20_000
+// Keep a separate deadline for approvals. A final answer can still be
+// arriving after the terminal turns idle, before delivery even starts.
+export const REPLY_GRACE_MS = 45_000
 class Delivery {
+  constructor(private timeout = 20_000) {}
   private pending?: Promise<boolean>
   private result?: boolean
   private resolve?: (delivered: boolean) => void
@@ -13,7 +14,7 @@ class Delivery {
     if (this.result !== undefined) return Promise.resolve(this.result)
     return (this.pending ??= new Promise<boolean>((resolve) => {
       this.resolve = resolve
-      this.timer = setTimeout(() => this.settle(false), MAX_WAIT_MS)
+      this.timer = setTimeout(() => this.settle(false), this.timeout)
     }))
   }
   settle(delivered: boolean) {
@@ -70,7 +71,7 @@ export class NoticeDelivery {
       incarnation: pane.incarnation,
       seq,
       input: new ApprovalDelivery(),
-      result: new Delivery()
+      result: new Delivery(REPLY_GRACE_MS + 12_000)
     }
     const previous = this.turns.get(pane.id)
     previous?.input.close()

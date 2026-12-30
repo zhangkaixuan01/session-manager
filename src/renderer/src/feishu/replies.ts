@@ -17,7 +17,8 @@ import {
 export type { TaskInfo } from './replyHistory'
 import type { PromptInbox } from './prompts'
 import { needsAttention } from './terminal'
-import type { TurnDelivery } from './noticeDelivery'
+import { REPLY_GRACE_MS, type TurnDelivery } from './noticeDelivery'
+import type { TurnEvidence } from '../terminal/desktopNotice'
 
 export type Reaction = 'working' | 'done' | 'attention' | 'failed'
 export type ReactTo = (receipt: string, status: Reaction) => Promise<void>
@@ -72,6 +73,8 @@ export function samePane(a: Address, b: Pane | undefined): b is Pane {
   )
 }
 
+const normalizeInput = (text: string) => text.replace(/\r\n?/g, '\n').trim()
+
 // Do not echo terminal output, command results or the last response from a
 // previous turn. Only return a fresh assistant reply to this exact user input.
 export async function matchedReply(turn: Turn, pane: Pane) {
@@ -83,7 +86,7 @@ export async function matchedReply(turn: Turn, pane: Pane) {
   )
     return null
   try {
-    const { messages, warning } = await api.previewSession({
+    const { messages, warning, truncated } = await api.latestTurn({
       providerId: pane.boundProviderId,
       sessionId: pane.boundSessionId,
       sourcePath: pane.boundSourcePath
@@ -94,19 +97,19 @@ export async function matchedReply(turn: Turn, pane: Pane) {
     if (user < 0 || !last || last.role !== 'assistant') return null
     const input = messages[user]
     if (
-      input.text.trim() !== (turn.inputText ?? turn.text).trim() ||
+      normalizeInput(input.text) !== normalizeInput(turn.inputText ?? turn.text) ||
       !input.ts ||
       input.ts < turn.sent - 1000 ||
       (last.ts && last.ts < input.ts)
     )
       return null
-    return last.text.trim()
+    return { body: last.text.trim(), truncated }
   } catch {
     return null
   }
 }
 
-type Tracked = Turn & { id: string; checking?: boolean; warning?: DeliveryAttempt }
+type Tracked = Turn & { id: string; checking?: boolean; warning?: DeliveryAttempt; readAfter?: number }
 const CHECKPOINT = 30 * 60_000
 
 export class Replies {
@@ -124,7 +127,7 @@ export class Replies {
     private allowPrompts = preview,
     private cleanBody: (body: string) => string = (body) => body,
     private settled?: (info: Notice, status: string, complete: boolean, excerpt?: string) => void,
-    private matched?: (pane: Pane) => void
+    private matched?: (pane: Pane, evidence: TurnEvidence) => void
   ) {
     this.history = new ReplyHistory(
       feedback,
@@ -399,6 +402,7 @@ export class Replies {
     }
     if (t.inbox.pending.length) {
       t.settled = undefined
+      t.readAfter = undefined
       if (!t.warned) this.feedback.set(t.receipt, 'attention')
       t.warned = true
       t.prompted = true
@@ -418,6 +422,8 @@ export class Replies {
       !(t.prompted && pane.status === 'working')
     ) {
       // The pane status and native request can arrive on separate channels.
+      t.settled = undefined
+      t.readAfter = undefined
       t.blockedAt ??= Date.now()
       if (pane.structured && this.allowPrompts && Date.now() - t.blockedAt < 500) return
       if (!t.warned) this.feedback.set(t.receipt, 'attention')
@@ -451,6 +457,7 @@ export class Replies {
     if (!needsAttention(pane)) t.prompted = false
     if (pane.status === 'working' || pane.settledDoneTurnSeq !== t.seq) {
       t.settled = undefined
+      t.readAfter = undefined
       if (t.warned && pane.status === 'working' && !t.inbox.cancelRequested) {
         this.feedback.set(t.receipt, 'working')
         t.warned = false
@@ -461,18 +468,41 @@ export class Replies {
     t.settled ??= Date.now()
     const elapsed = Date.now() - t.settled
     if (elapsed < 1400) return
-    // Protocol panes never fall back to the last message on disk.
-    const result = t.inbox.result
-    if (pane.structured && !result && elapsed < 8000) return
-    const failed = !!result?.failed || pane.turnOutcome === 'failed' || pane.attention === 'error'
+    // The result channel may lag the terminal. Protocol panes never fall back
+    // to another conversation's last message on disk.
+    const result = pane.structured ? t.inbox.result : undefined
+    const hook = !pane.structured && pane.agentKind === 'claude' ? t.inbox.claudeTurn : undefined
+    const conflict =
+      hook &&
+      (hook.phase === 'discarded' || (!!pane.boundSessionId && pane.boundSessionId !== hook.sessionId))
+    const stopped = !conflict && hook?.phase === 'finished'
+    const failed =
+      !!result?.failed ||
+      (!conflict && hook?.phase === 'failed') ||
+      pane.turnOutcome === 'failed' ||
+      pane.attention === 'error'
     const cancelled = !!result?.cancelled || pane.turnOutcome === 'cancelled'
-    const reply = !this.preview
-      ? null
-      : pane.structured
-        ? result?.body.trim()
-        : !failed && !cancelled
-          ? await matchedReply(t, pane)
-          : null
+    if (pane.structured && !result && !failed && !cancelled && elapsed < REPLY_GRACE_MS) return
+    let reply = this.preview ? result?.body.trim() : undefined
+    let truncated = result?.truncated
+    if (!pane.structured && !failed && !cancelled && !conflict) {
+      reply = this.preview && stopped ? hook.body?.trim() : undefined
+      if (stopped) truncated = hook.truncated
+      // A running Claude may pause between tools. Do not forward an interim
+      // answer while waiting for its Stop callback. Older CLIs use history.
+      if (hook?.phase === 'started' && elapsed < REPLY_GRACE_MS) return
+      if (this.preview && !reply) {
+        if (t.readAfter && Date.now() < t.readAfter && elapsed < REPLY_GRACE_MS) return
+        const match = await matchedReply(t, pane)
+        if (hook !== t.inbox.claudeTurn) return
+        reply = match?.body
+        truncated = match?.truncated
+        if (!reply && elapsed < REPLY_GRACE_MS) {
+          t.readAfter = Date.now() + (elapsed < 8000 ? 1000 : 4500)
+          return
+        }
+      }
+    }
     const live = this.getPane(id)
     if (
       !this.current(t) ||
@@ -486,27 +516,35 @@ export class Replies {
       live.boundProviderId !== pane.boundProviderId
     )
       return
-    if (!pane.structured && !failed && !cancelled && this.preview && !reply && elapsed < 8000)
-      return
     const fallback = '请在电脑上查看本轮结果。'
     if (cancelled || live.turnOutcome === 'cancelled')
       return this.finish(t, 'cancelled', '已中断', '终端已确认中断本轮。')
-    if (failed || live.turnOutcome === 'failed')
+    if (failed || live.turnOutcome === 'failed') {
+      if (!conflict && hook?.phase === 'failed' && live.turnOutcome === 'unknown')
+        this.matched?.(live, 'claudeFailure')
       return this.finish(t, 'failed', '终端报错', reply || fallback)
+    }
     const success = pane.structured
       ? !!result
-      : !!reply || (live.turnOutcome === 'done' && !t.inbox.cancelRequested)
+      : !conflict &&
+        (!!reply || ((stopped || live.turnOutcome === 'done') && !t.inbox.cancelRequested))
     if (!success)
-      return this.finish(t, 'unknown', '本轮已结束 · 结果未知', '未能核实执行结果。' + fallback)
+      return this.finish(
+        t,
+        'unknown',
+        '本轮已结束 · 结果未知',
+        '未能核对本轮回复。任务可能已执行，请先在电脑上查看，避免重复发送。'
+      )
     // A matching history entry can confirm a PTY turn even when the CLI only
     // signalled quiet. Delivery to Feishu is tracked independently.
-    if (!live.structured && reply && live.turnOutcome === 'unknown') this.matched?.(live)
+    if (!live.structured && (reply || stopped) && live.turnOutcome === 'unknown')
+      this.matched?.(live, stopped ? 'claudeStop' : 'history')
     return this.finish(
       t,
       'done',
       reply ? '已回复' : '本轮已结束',
       reply || fallback,
-      result?.truncated
+      truncated
     )
   }
 }

@@ -231,10 +231,13 @@ test('term-feishu-routing', async (p) => {
   await p.waitForTimeout(100)
   const busy = await send('text', '不能插队')
   assert.doesNotMatch(JSON.stringify(busy), /确认发送/)
-  await p.evaluate(() => state.output('\x1b]7501;state=done:app=claude\x07'))
-  await p.waitForFunction(() => state.messages.at(-1)?.includes?.('本轮已结束'), null, {
-    timeout: 14500
+  await p.evaluate(() => {
+    state.sent.at(-1).onPrompt.onmessage({
+      claudeTurn: { phase: 'finished', sessionId: 'S', body: '已收到路由测试' }
+    })
+    state.output('\x1b]7501;state=done:app=claude\x07')
   })
+  await p.waitForFunction(() => JSON.stringify(state.messages.at(-1)).includes('已收到路由测试'))
   assert.equal(await p.evaluate(() => state.sent.length), 2)
 })
 
@@ -1084,6 +1087,56 @@ async function localAgent(p, engine = 'codex') {
   assert.match(await click('选择'), new RegExp(engine, 'i'))
   return { send, id, pane, open }
 }
+
+test('term-feishu-collapsed', async (p) => {
+  const { id, pane, send } = await localAgent(p)
+  const number = (await send('text', '#')).match(/#\d+/)[0]
+  await pane.getByRole('button', { name: '折叠窗格' }).click()
+  const folded = p.locator('[data-collapsed-pane="' + id + '"]')
+  await folded.getByText(number, { exact: true }).waitFor()
+  assert.match(await send('text', '#'), /Codex · 空闲/)
+  await p.evaluate(() => state.bot('text', '后台测试'))
+  await p.waitForFunction(() => state.sent.length === 2)
+  assert.deepEqual(await p.evaluate(() => state.sent.map((s) => [s.paneId, s.text])), [
+    [id, '后台测试'],
+    [id, null]
+  ])
+  await p.evaluate(() => state.agentStatus('working'))
+  await folded.locator('[data-state=working]').waitFor()
+  await p.evaluate(() => state.agentStatus('blocked'))
+  await folded.locator('[data-state=needs-input]').waitFor()
+  assert.equal(await pane.isVisible(), false)
+  await p.getByTitle(/一键跳转到待处理终端/).click()
+  await pane.waitFor()
+  assert.equal(await folded.count(), 0)
+})
+
+test('term-feishu-tiny-grid', async (p) => {
+  const { id, pane, send } = await localAgent(p)
+  const host = pane.locator('.sm-xterm-host')
+  // Reproduce a deep split without changing the surrounding workspace.
+  await host.evaluate((el) => {
+    el.style.width = '66px'
+    el.style.height = '45px'
+  })
+  await p.setViewportSize({ width: 940, height: 560 })
+  await p.waitForFunction((id) => {
+    const size = state.sizes[id]
+    return size?.cols === 30 && size?.rows === 10
+  }, id)
+  await p.evaluate(() => {
+    state.output('\x1b[2J\x1b[H')
+    state.emptyEditor()
+  })
+  assert.match(await send('text', '#'), /空闲/)
+  await host.evaluate((el) => {
+    el.style.removeProperty('width')
+    el.style.removeProperty('height')
+  })
+  await p.setViewportSize({ width: 1600, height: 920 })
+  await p.waitForFunction((id) => state.sizes[id].cols > 30 && state.sizes[id].rows > 10, id)
+  assert.equal(await p.evaluate(() => state.lastLaunch.paneId), id)
+})
 
 // Switch the Feishu destination while the desktop keyboard stays in another
 // pane. A focus report makes Codex re-address the editor, masking the bug.
@@ -1970,13 +2023,15 @@ test('term-feishu-composer-focus', async (p) => {
   const field = p.getByLabel('联动会话输入')
   const number = (await send('text', '#')).match(/#\d+/)[0]
   await field.fill('保留本机草稿')
+  const target = p.locator('[data-pane-card-id]').filter({ has: field })
+  await target.getByRole('button', { name: '折叠窗格' }).click()
+  await field.waitFor({ state: 'hidden' })
   await p.locator('[data-pane-card-id=a] .xterm-screen').click()
   await p.keyboard.press('Meta+k')
   const box = p.getByRole('combobox')
   await box.fill(number)
   await box.press('Enter')
   await p.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '联动会话输入')
-  const target = p.locator('[data-pane-card-id]').filter({ has: field })
   await target.getByTitle('更多终端与会话操作').click()
   await p.keyboard.press('Escape')
   await p.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '联动会话输入')

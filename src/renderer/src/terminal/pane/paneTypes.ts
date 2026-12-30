@@ -45,11 +45,12 @@ export interface TerminalPaneCardProps {
   onCwdChanged: (paneId: string, nextCwd: string) => void
   onSplit: (targetPaneId: string, direction: SplitDirection, launchKind: PtyLaunchKind) => void
   onToggleZoom: (paneId: string) => void
+  onCollapse: (paneId: string) => void
   onEqualize: () => void
   onGroupByProject: () => void
   onCloseConfirmed: (paneId: string) => void
   onRenamePane: (pane: TerminalPaneModel, nextTitle: string | null, localOnly?: boolean) => void
-  onConvertCrossEngine: (
+  onCreatePaneCopy: (
     pane: TerminalPaneModel,
     direction: SplitDirection,
     targetProvider: ProviderId

@@ -325,7 +325,7 @@ export function QuickPalette({
                         <TaskBadge state={p.attention ?? (p.unreadDone ? 'done' : 'working')} />
                       ) : (
                         <span className="sm-badge">
-                          {p.id === activePaneId ? '当前焦点' : '已开窗格'}
+                          {p.collapsed ? '已折叠' : p.id === activePaneId ? '当前焦点' : '已开窗格'}
                         </span>
                       )}
                     </div>

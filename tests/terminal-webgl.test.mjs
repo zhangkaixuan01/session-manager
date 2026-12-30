@@ -68,6 +68,13 @@ test('term-webgl-split', async (page) => {
   await screen.waitFor({ state: 'visible' })
   assert.ok((await snapshot('4')).equals(original), 'restoring a hidden pane damaged text')
 
+  await pane(page, 'a').getByRole('button', { name: '折叠窗格' }).click()
+  await screen.waitFor({ state: 'hidden' })
+  await output(page, 'a', '\x1b[9;1Hbackground output')
+  await page.locator('[data-collapsed-pane=a]').click()
+  await screen.waitFor({ state: 'visible' })
+  assert.ok((await snapshot('4b')).equals(original), 'expanding a folded pane damaged text')
+
   await page.getByTitle('切换为亮色外观').click()
   const light = await snapshot('5')
   assert.ok(!light.equals(original), 'theme change did not reach the terminal')

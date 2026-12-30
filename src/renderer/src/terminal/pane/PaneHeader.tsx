@@ -6,6 +6,7 @@ import {
   GitBranch,
   Maximize2,
   Minimize2,
+  Minus,
   MoreHorizontal,
   Pencil,
   Rows2,
@@ -100,6 +101,7 @@ export function PaneHeader({
     <>
       {/* 30px 高辨识度窗格任务标题栏（支持按住微拖 >6px 互换或重排分屏位置，原地单击照常改名） */}
       <div
+        onContextMenu={controls.openContextMenu}
         onPointerDown={(e) => {
           if (e.button !== 0 || !canZoom || isZoomed || renaming || !onStartHeaderDrag) return
           const target = e.target as HTMLElement | null
@@ -341,6 +343,22 @@ export function PaneHeader({
                 </PaneIconBtn>
               )}
             </>
+          )}
+
+          {paneWidth >= 260 && (
+            <button
+              type="button"
+              data-collapse-pane=""
+              aria-label="折叠窗格"
+              title="折叠窗格 · 保留终端在后台运行"
+              onClick={() => {
+                controls.setSearchOpen(false)
+                options.onCollapse(pane.id)
+              }}
+              className="rounded p-1 text-[var(--sm-muted)] transition-colors hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
           )}
 
           {/* 更多动作触发器（菜单通过 Portal 挂载到 body，突破窄窗格 overflow-hidden 限制） */}

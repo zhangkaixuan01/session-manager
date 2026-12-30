@@ -6,8 +6,8 @@ mod search;
 mod visibility;
 
 pub use cache::{content_revision, Cache};
-pub(crate) use dialog::dialog_checked;
 pub use dialog::{dialog, preview};
+pub(crate) use dialog::{dialog_checked, latest_turn, DialogMode};
 pub use live::{
     ambiguous_use, invalidate_process_snapshot, live, live_by_pid, live_by_pid_with_system,
     live_codex, live_gemini, recent_codex_files,
@@ -43,6 +43,21 @@ pub(crate) fn session_file_id(path: &Path) -> Option<&str> {
 pub(crate) static REMINDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<system-reminder>.*?</system-reminder>").expect("valid reminder regex")
 });
+
+pub(crate) fn is_codex_tool_item(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_call"
+            | "function_call_output"
+            | "custom_tool_call"
+            | "custom_tool_call_output"
+            | "web_search_call"
+            | "local_shell_call"
+            | "image_generation_call"
+            | "tool_search_call"
+            | "tool_search_output"
+    )
+}
 
 pub fn text(content: &Value) -> String {
     if let Some(s) = content.as_str() {

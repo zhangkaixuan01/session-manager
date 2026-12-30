@@ -194,12 +194,18 @@ export function reducePaneStatus(
 }
 
 // A React state update may run after an acknowledgement, rebind or restart.
-// Confirm only the exact idle turn that produced the matched history entry.
-export function confirmMatchedTurn(target: TerminalPaneModel, match: TerminalPaneModel) {
+// Direct Claude events can prove a result even before a history file binds.
+export type TurnEvidence = 'history' | 'claudeStop' | 'claudeFailure'
+export function confirmMatchedTurn(
+  target: TerminalPaneModel,
+  match: TerminalPaneModel,
+  evidence: TurnEvidence = 'history'
+) {
   if (
     !match.turnSeq ||
-    !match.boundSessionId ||
-    !match.boundSourcePath ||
+    (evidence === 'history'
+      ? !match.boundSessionId || !match.boundSourcePath
+      : match.agentKind !== 'claude') ||
     target.id !== match.id ||
     target.incarnation !== match.incarnation ||
     target.cwd !== match.cwd ||
@@ -218,9 +224,9 @@ export function confirmMatchedTurn(target: TerminalPaneModel, match: TerminalPan
   ) return target
   return reducePaneStatus(target, {
     nextStatus: 'idle',
-    signal: 'done',
+    signal: evidence === 'claudeFailure' ? 'error' : 'done',
     turnSeq: match.turnSeq,
-    isPaneBackground: false
+    isPaneBackground: target.attention === 'unverified'
   })
 }
 

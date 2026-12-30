@@ -1,12 +1,12 @@
 import { AgentComposer } from '../feishu/AgentComposer'
 import { agentOnly } from '../feishu/terminal'
-import { memo, useCallback, useRef } from 'react'
+import { memo, useCallback, useLayoutEffect, useRef } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import type { SearchAddon } from '@xterm/addon-search'
 import { api } from '../api'
 import { formatPastedPath } from '../utils'
-import type { LivePaneRef, TerminalPaneCardProps } from './pane/paneTypes'
+import type { LivePaneRef, PaneRect, TerminalPaneCardProps } from './pane/paneTypes'
 import { DARK_XTERM_THEME, LIGHT_XTERM_THEME } from './pane/xtermView'
 import { useTerminalSession } from './pane/useTerminalSession'
 import { useTerminalViewport } from './pane/useTerminalViewport'
@@ -22,7 +22,6 @@ import '@xterm/xterm/css/xterm.css'
 export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPaneCardProps) {
   const {
     pane,
-    rect,
     visible,
     isFocused,
     canZoom,
@@ -40,6 +39,14 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     onRenamePane,
     onToast
   } = props
+  // 保留最后可见的网格尺寸。冷启动时，已折叠的终端也要有可用的输入区。
+  const lastRect = useRef<PaneRect>({ left: 0, top: 0, width: 800, height: 500 })
+  useLayoutEffect(() => {
+    if (visible && props.rect && props.rect.width >= 20 && props.rect.height >= 20) {
+      lastRect.current = props.rect
+    }
+  }, [visible, props.rect])
+  const rect = pane.collapsed ? lastRect.current : props.rect
   const hostRef = useRef<HTMLDivElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -80,9 +87,8 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
     gitRefreshRef,
     searchOpen,
     setSearchOpen,
-    setMoreMenuPos,
     ctxMenu,
-    setCtxMenu,
+    openContextMenu,
     requestClosePane,
     startInlineRename
   } = controls
@@ -187,13 +193,20 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
   return (
     <div
       ref={cardRef}
+      id={'terminal-' + pane.id}
       data-pane-card-id={pane.id}
+      inert={!visible}
       onPointerDownCapture={(e) => {
+        const target = e.target as HTMLElement | null
+        // 折叠后台窗格时保留当前输入焦点和后台未读标记。
+        if (target?.closest('[data-collapse-pane]')) {
+          e.preventDefault()
+          return
+        }
         if (!isFocused || pane.attention || pane.unreadDone) {
           onFocus(pane.id)
           if (!isFocused) return
         }
-        const target = e.target as HTMLElement | null
         if (
           !renaming &&
           !searchOpen &&
@@ -264,16 +277,7 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
             termRef.current?.focus()
           }
         }}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          setMoreMenuPos(null)
-          const menuW = 212
-          const estH = 204
-          setCtxMenu({
-            x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
-            y: Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
-          })
-        }}
+        onContextMenu={openContextMenu}
       >
         <div
           className="h-full w-full"

@@ -33,6 +33,7 @@ export function useBoundSessions({ panes }: { panes: Record<string, TerminalPane
       if (p.boundSessionId && p.boundProviderId && p.status !== 'exited') {
         map.set(sessionKey({ providerId: p.boundProviderId, sessionId: p.boundSessionId }), {
           paneId: p.id,
+          collapsed: p.collapsed,
           status: p.status,
           attention: p.attention ?? (p.unreadDone ? 'done' : null)
         })
@@ -46,6 +47,7 @@ export function useBoundSessions({ panes }: { panes: Record<string, TerminalPane
         if (
           !prevVal ||
           prevVal.paneId !== nextVal.paneId ||
+          prevVal.collapsed !== nextVal.collapsed ||
           prevVal.status !== nextVal.status ||
           prevVal.attention !== nextVal.attention
         ) {

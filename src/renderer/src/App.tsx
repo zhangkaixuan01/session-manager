@@ -158,7 +158,7 @@ export default function App() {
     handleJumpToOpenPane,
     handleCwdChanged,
     handleSplitPane,
-    handleConvertPaneCrossEngine,
+    handleCreatePaneCopy,
     handleSessionAutoDetected,
     handleSpawnMeta
   } = useTerminalActions({
@@ -246,7 +246,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '1.3.4'}
+        version={appInfoQuery.data?.version ?? '1.3.5'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -375,6 +375,8 @@ export default function App() {
             onCwdChanged={handleCwdChanged}
             onSplitPane={handleSplitPane}
             onToggleZoom={workspace.toggleZoomPane}
+            onCollapsePane={workspace.collapsePane}
+            onExpandAllPanes={workspace.expandAllPanes}
             onEqualize={workspace.equalizeAllPanes}
             onGroupByProject={workspace.groupPanesByProject}
             hasScatteredProjects={workspace.hasScatteredProjects}
@@ -383,7 +385,7 @@ export default function App() {
             onMoveOrSwapPane={workspace.moveOrSwapPane}
             onClosePane={workspace.removePaneState}
             onRenamePane={handleRenamePane}
-            onConvertCrossEngine={handleConvertPaneCrossEngine}
+            onCreatePaneCopy={handleCreatePaneCopy}
             onConversionAction={handleConversionAction}
             onEditBinding={setBindingId}
             onSessionAutoDetected={handleSessionAutoDetected}

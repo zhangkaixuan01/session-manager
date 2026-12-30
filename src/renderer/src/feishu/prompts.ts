@@ -6,7 +6,10 @@ import type { SessionIdentity } from './replies'
 import type { AgentPrompt as Prompt } from '@shared/types'
 
 type Result = { failed: boolean; body: string; truncated?: boolean; cancelled?: boolean }
-type Event = { id: string; prompt?: Prompt } | { result: Result }
+type ClaudeTurn =
+  | { phase: 'discarded' }
+  | { phase: 'started' | 'finished' | 'failed'; sessionId: string; body?: string; truncated?: boolean }
+type Event = { id: string; prompt?: Prompt } | { result: Result } | { claudeTurn: ClaudeTurn }
 type Decision = { kind: 'allow' | 'deny' | 'cancel' } | { kind: 'answers'; values: string[] }
 type Pending = {
   id: string
@@ -42,8 +45,16 @@ export class PromptInbox {
     private onPending: (pending: boolean) => void
   ) {}
   result?: Result
+  claudeTurn?: ClaudeTurn
   readonly channel = new Channel<Event>((event) => {
     if (this.closed || this.result) return
+    if ('claudeTurn' in event) {
+      // Separate from protocol results. A Stop can precede the terminal's
+      // final repaint and must never answer or clear an approval request.
+      if (!this.cancelRequested && this.claudeTurn?.phase !== 'discarded')
+        this.claudeTurn = event.claudeTurn
+      return
+    }
     if ('result' in event) {
       this.requests.clear()
       this.result = event.result
@@ -79,6 +90,7 @@ export class PromptInbox {
     // Invalidate old decisions now. Keep the result channel until the CLI
     // confirms what happened to the interrupted turn.
     this.cancelRequested = true
+    this.claudeTurn = undefined
     if (this.requests.size) this.onPending(false)
     this.requests.clear()
   }
@@ -87,6 +99,7 @@ export class PromptInbox {
     this.closed = true
     this.allowed = () => false
     this.result = undefined
+    this.claudeTurn = undefined
     if (this.requests.size) this.onPending(false)
     this.requests.clear()
     if (this.turn)

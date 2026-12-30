@@ -1229,3 +1229,170 @@ fn all_six_handoffs_preserve_source_and_readable_context() {
         }
     }
 }
+
+fn duplicate(f: &Fixture, provider: Provider, path: &Path) -> (PathBuf, String, Vec<Value>) {
+    let original = fs::read(path).unwrap();
+    let mut request = args(provider, path);
+    request.target_provider = Some(provider);
+    let result = convert::convert(&f.roots, &request).unwrap();
+    let copy = PathBuf::from(result["newSourcePath"].as_str().unwrap());
+    let id = result["newSessionId"].as_str().unwrap().to_string();
+    assert_ne!(id, ID);
+    assert_ne!(copy, path);
+    assert_eq!(result["targetProvider"], json!(provider));
+    assert_eq!(result["resumeCommand"], provider.command(&id));
+    assert_eq!(result["newTitle"], "测试标题 · 副本");
+    f.roots
+        .verify(provider, &copy.to_string_lossy(), Some(&id))
+        .unwrap();
+    assert_eq!(fs::read(path).unwrap(), original);
+    let lines = storage::history(&copy).unwrap();
+    (copy, id, lines)
+}
+
+#[test]
+fn duplicate_claude_rebuilds_active_chain_without_copying_side_effects() {
+    let f = Fixture::new();
+    let image =
+        json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}});
+    let p = f.claude(ID, &[
+        json!({"type":"user","sessionId":ID,"cwd":"D:\\project","uuid":"q","message":{"role":"user","content":[image,{"type":"text","text":"描述图片"}]}}),
+        json!({"type":"assistant","uuid":"discard","parentUuid":"q","message":{"role":"assistant","content":"旧回复"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"example"}}]}}),
+        json!({"type":"user","uuid":"o","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[image]}]}}),
+        json!({"type":"assistant","uuid":"b","parentUuid":"o","message":{"role":"assistant","content":[{"type":"text","text":"蓝色"}]}}),
+        json!({"type":"assistant","isSidechain":true,"message":{"content":"旁路"}}),
+        json!({"type":"file-history-snapshot","snapshot":{"messageId":"b"}}),
+        json!({"type":"custom-title","customTitle":"原始标题","sessionId":ID}),
+    ]);
+    let (copy, id, lines) = duplicate(&f, Provider::Claude, &p);
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["message"]["content"][0], image);
+    assert!(lines[0]["parentUuid"].is_null());
+    assert_ne!(lines[0]["uuid"], "q");
+    for i in 1..4 {
+        assert_eq!(lines[i]["parentUuid"], lines[i - 1]["uuid"]);
+    }
+    assert_eq!(lines[2]["message"]["content"][0]["content"][0], image);
+    assert_eq!(lines[3]["message"]["content"][0]["text"], "蓝色");
+    assert_eq!(lines[4]["customTitle"], "测试标题 · 副本");
+    assert!(lines.iter().all(|v| v["sessionId"] == id));
+    let before = hash(&p);
+    storage::append(&copy, &user(&id, "仅在副本", "2026-11-09T01:00:00Z")).unwrap();
+    assert_eq!(hash(&p), before);
+    let (_, next, _) = duplicate(&f, Provider::Claude, &p);
+    assert_ne!(id, next);
+}
+
+#[test]
+fn duplicate_codex_preserves_native_context_and_rebuilds_only_active_events() {
+    let f = Fixture::new();
+    let db = f.db();
+    let prompt = json!({"type":"message","role":"user","content":[
+        {"type":"input_text","text":"检查图片"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}
+    ]});
+    let tool = json!({"type":"custom_tool_call","call_id":"call-1","name":"tool","input":"item"});
+    let output = json!({"type":"custom_tool_call_output","call_id":"call-1","output":"ok"});
+    let p = f.codex(&[
+        codex_meta(),
+        json!({"type":"turn_context","payload":{"turn_id":"old","approval_policy":"never","sandbox_policy":{"type":"danger-full-access"}}}),
+        item(prompt.clone()),
+        item(tool.clone()),
+        item(output.clone()),
+        item(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"已检查"}]})),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"撤回的内容"}}),
+        item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"撤回的内容"}]})),
+        json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}),
+    ]);
+    let (copy, id, lines) = duplicate(&f, Provider::Codex, &p);
+    assert_eq!(lines[0]["payload"]["id"], id);
+    assert_ne!(lines[1]["payload"]["turn_id"], "old");
+    assert_ne!(lines[1]["payload"]["approval_policy"], "never");
+    assert_eq!(
+        lines[2]["payload"]["images"][0],
+        "data:image/png;base64,AA=="
+    );
+    assert_eq!(lines[3]["payload"], prompt);
+    assert_eq!(lines[4]["payload"], tool);
+    assert_eq!(lines[5]["payload"], output);
+    assert_eq!(lines[6]["payload"]["message"], "已检查");
+    assert_eq!(lines.len(), 8);
+    assert!(!fs::read_to_string(&copy).unwrap().contains("撤回的内容"));
+    let registered: String = db
+        .query_row(
+            "SELECT rollout_path FROM threads WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(PathBuf::from(registered), copy);
+}
+
+#[test]
+fn duplicate_gemini_materializes_patches_rewinds_and_media_before_changing_ids() {
+    let f = Fixture::new();
+    let project = f._temp.path().join("example");
+    fs::create_dir(&project).unwrap();
+    let p = f
+        .roots
+        .gemini
+        .join("tmp/example/chats/session-2026-12-20T10-00-12345678.jsonl");
+    let image = json!({"inlineData":{"mimeType":"image/png","data":"AA=="}});
+    storage::write_new(&p, &[
+        json!({"sessionId":ID,"kind":"main","directories":[project]}),
+        json!({"id":"q","type":"user","content":[{"text":"看看图片"},image]}),
+        json!({"id":"a","type":"gemini","content":"草稿","displayContent":"过期内容",
+            "toolCalls":[{"id":"t","name":"example","status":"pending"}]}),
+        json!({"$patch":{"id":"a","content":"已完成","toolCalls":[{"id":"t","result":"42","status":"success"}]}}),
+        json!({"id":"old","type":"user","content":"已撤回"}),
+        json!({"$rewindTo":"old"}),
+    ]).unwrap();
+    let (_, id, lines) = duplicate(&f, Provider::Gemini, &p);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["sessionId"], id);
+    assert_ne!(lines[1]["id"], "q");
+    assert_eq!(lines[1]["content"][1], image);
+    assert_eq!(lines[2]["content"], "已完成");
+    assert!(lines[2].get("displayContent").is_none());
+    assert_eq!(lines[2]["toolCalls"][0]["result"], "42");
+    assert_eq!(lines[2]["toolCalls"][0]["name"], "example");
+}
+
+#[test]
+fn duplicate_rejects_empty_stale_and_mismatched_sources_without_creating_files() {
+    let f = Fixture::new();
+    let p = f.codex(&[codex_meta()]);
+    let mut request = args(Provider::Codex, &p);
+    request.target_provider = Some(Provider::Codex);
+    let before = hash(&p);
+    assert!(convert::convert(&f.roots, &request)
+        .unwrap_err()
+        .contains("没有可复制"));
+    request.content_revision = Some("old".into());
+    assert!(convert::convert(&f.roots, &request)
+        .unwrap_err()
+        .contains("已变化"));
+    request.content_revision = None;
+    request.session_id = OTHER.into();
+    assert!(convert::convert(&f.roots, &request)
+        .unwrap_err()
+        .contains("不匹配"));
+    assert_eq!(hash(&p), before);
+    assert_eq!(storage::files(&f.roots.codex).len(), 1);
+}
+
+#[test]
+fn duplicate_codex_can_resume_a_rollout_starting_with_compacted_context() {
+    let f = Fixture::new();
+    let p = f.codex(&[
+        codex_meta(),
+        json!({"type":"compacted","payload":{"replacement_history":[
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"之前的问题"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"已有回答"}]}
+        ]}}),
+    ]);
+    let (copy, _, _) = duplicate(&f, Provider::Codex, &p);
+    let preview = sessions::preview(&copy, Provider::Codex).unwrap();
+    assert_eq!(preview.messages[0].text, "之前的问题");
+    assert_eq!(preview.messages[1].text, "已有回答");
+}

@@ -61,13 +61,18 @@ export const LIGHT_XTERM_THEME = {
 const FONT_FAMILY =
   '"Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco, "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace'
 
-// Match the PTY resize minimum in pty.rs. Different grids would wrap output
-// at different columns and move the input prompt away from the cursor.
+// In a very small split the native CLI can stop drawing its editor entirely.
+// Keep a scrollable grid inside the existing pane for remote-controlled TUIs.
+// xterm and the PTY must always use the same dimensions.
 class PaneFitAddon extends FitAddon {
+  constructor(private minCols: number, private minRows: number) {
+    super()
+  }
+
   override proposeDimensions() {
     const size = super.proposeDimensions()
     if (!size) return undefined
-    return { cols: Math.max(10, size.cols), rows: Math.max(2, size.rows) }
+    return { cols: Math.max(this.minCols, size.cols), rows: Math.max(this.minRows, size.rows) }
   }
 }
 
@@ -75,7 +80,8 @@ export function mountXterm(
   container: HTMLDivElement,
   fontSize: number,
   useDarkSurface: boolean,
-  latestRef: LivePaneRef
+  latestRef: LivePaneRef,
+  remoteEditor: boolean
 ) {
   const term = new Terminal({
     allowProposedApi: true,
@@ -97,7 +103,9 @@ export function mountXterm(
     term.options.windowsPty = next ?? {}
   })
 
-  const fitAddon = new PaneFitAddon()
+  const fitAddon = remoteEditor
+    ? new PaneFitAddon(latestRef.current.pane.launchKind === 'gemini' ? 42 : 30, 10)
+    : new PaneFitAddon(10, 2)
   const searchAddon = new SearchAddon()
   const unicodeAddon = new Unicode11Addon()
   const linksAddon = new WebLinksAddon((event, uri) => {

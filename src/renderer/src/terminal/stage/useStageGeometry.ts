@@ -92,7 +92,6 @@ export function useStageGeometry({
     [stageSize.width, stageSize.height]
   )
   const leafIds = useMemo(() => collectLeafIds(layout), [layout])
-  const leafIdSet = useMemo(() => new Set(leafIds), [leafIds])
 
   const projectGroupBoxes = useMemo(() => {
     if (!layout || zoomedPaneId !== null || leafIds.length <= 1) return []
@@ -200,7 +199,7 @@ export function useStageGeometry({
         roRef.current = null
       }
     }
-  }, [layout, measureSlots])
+  }, [measureSlots])
 
   const registerSlot = useCallback(
     (paneId: string, el: HTMLDivElement | null) => {
@@ -218,5 +217,5 @@ export function useStageGeometry({
     },
     [measureSlots]
   )
-  return { stageRef, rects, zoomedRect, leafIds, leafIdSet, projectGroupBoxes, registerSlot }
+  return { stageRef, rects, zoomedRect, leafIds, projectGroupBoxes, registerSlot }
 }

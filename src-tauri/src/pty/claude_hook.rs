@@ -1,5 +1,6 @@
-//! A per-pane Claude Code PermissionRequest hook. Nothing is installed in
-//! the user's settings. Only a live Feishu-submitted turn can get a request.
+//! Per-pane Claude Code hooks. Nothing is installed in the user's settings.
+//! Each remote Enter owns a fresh event channel, including for repeated prompts.
+mod reply;
 use crate::model::Result;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -108,6 +109,7 @@ impl Pending {
 struct State {
     turn: Option<Turn>,
     pending: HashMap<String, Pending>,
+    reply: reply::Capture,
 }
 
 impl State {
@@ -158,11 +160,17 @@ impl Hook {
             .prefix("sm-claude-")
             .suffix(".json")
             .tempfile()?;
+        let observe = json!([{"hooks":[{"type":"http","url":url,"timeout":2}]}]);
         serde_json::to_writer(
             &mut settings,
             &json!({
-                "hooks":{"PermissionRequest":[{"matcher":"AskUserQuestion|Bash|Edit|Write|Read",
-                    "hooks":[{"type":"http","url":url,"timeout":310}]}]}
+                "hooks":{
+                    "UserPromptSubmit":observe,
+                    "Stop":observe,
+                    "StopFailure":observe,
+                    "PermissionRequest":[{"matcher":"AskUserQuestion|Bash|Edit|Write|Read",
+                        "hooks":[{"type":"http","url":url,"timeout":310}]}]
+                }
             }),
         )?;
         let state = Arc::new(Mutex::new(State::default()));
@@ -193,9 +201,17 @@ impl Hook {
     pub fn path(&self) -> &std::path::Path {
         self.settings.path()
     }
+    pub fn paste(&self, text: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.pending.clear();
+            s.turn = None;
+            s.reply = reply::Capture::paste(text);
+        }
+    }
     pub fn arm(&self, turn: Option<Turn>) {
         if let Ok(mut s) = self.state.lock() {
             s.pending.clear();
+            s.reply.arm(turn.is_some());
             s.turn = turn;
         }
     }
@@ -203,6 +219,7 @@ impl Hook {
         if let Ok(mut s) = self.state.lock() {
             if s.matches(link, turn) {
                 s.pending.clear();
+                s.reply = reply::Capture::default();
                 s.turn = None;
             }
         }
@@ -269,13 +286,20 @@ async fn handle(state: Arc<Mutex<State>>, request: Request<Incoming>, cwd: &str)
     let owner = state.lock().ok()?.turn.as_ref()?.key.clone();
     let body = timeout(
         Duration::from_secs(3),
-        Limited::new(request.into_body(), 64 * 1024).collect(),
+        Limited::new(request.into_body(), 1024 * 1024).collect(),
     )
     .await
     .ok()?
     .ok()?
     .to_bytes();
     let data: Value = serde_json::from_slice(&body).ok()?;
+    if data["hook_event_name"] != "PermissionRequest" {
+        reply::observe(&state, &owner, &data, cwd);
+        return None;
+    }
+    if body.len() > 64 * 1024 {
+        return None;
+    }
     let prompt = describe(&data, cwd)?;
     let (tx, rx) = oneshot::channel();
     let id = Uuid::new_v4().to_string();
@@ -284,8 +308,13 @@ async fn handle(state: Arc<Mutex<State>>, request: Request<Incoming>, cwd: &str)
         if s.pending.len() >= 6 {
             return None;
         }
+        if let reply::Capture::Started(session) = &s.reply {
+            if data["session_id"].as_str() != Some(session.as_str()) {
+                return None;
+            }
+        }
         let active = s.turn.as_ref()?;
-        if active.key != owner {
+        if active.key != owner || !active.allow_prompts {
             return None;
         }
         let events = active.events.clone();

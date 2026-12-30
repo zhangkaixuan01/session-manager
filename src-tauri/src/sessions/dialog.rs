@@ -1,6 +1,7 @@
 use super::visibility::{Branch, ClaudeLineage, CodexTimeline};
 use super::{candidate, text, REMINDER_RE};
 use crate::model::{Preview, PreviewMessage, Provider, Result};
+use crate::remote_reply::{bounded_reply, REPLY_BYTES};
 use crate::storage;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -48,7 +49,61 @@ pub(crate) fn dialog_checked(
     check: &dyn Fn() -> Result<()>,
     search: bool,
 ) -> Result<Preview> {
-    if provider == Provider::Gemini {
+    parse(path, provider, DialogMode::normal(full), check, search)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum DialogMode {
+    Preview,
+    Full,
+    Latest,
+}
+
+impl DialogMode {
+    pub(crate) fn normal(full: bool) -> Self {
+        if full {
+            Self::Full
+        } else {
+            Self::Preview
+        }
+    }
+
+    // Latest keeps one question and replaces intermediate assistant messages.
+    // Call only for a new message, after merging any streaming fragments.
+    pub(crate) fn prepare(self, messages: &mut VecDeque<PreviewMessage>, role: &str) {
+        if self == Self::Latest {
+            if role == "user" {
+                messages.clear();
+            } else if messages.back().is_some_and(|m| m.role == "assistant") {
+                messages.pop_back();
+            }
+        }
+    }
+}
+
+// Feishu needs the current question even when many intermediate assistant
+// messages would push it out of the UI's preview budget. Keep the normal
+// identity, branch, rollback, size and damaged-record checks.
+pub(crate) fn latest_turn(path: &Path, provider: Provider) -> Result<Preview> {
+    let mut turn = parse(path, provider, DialogMode::Latest, &|| Ok(()), false)?;
+    for message in &mut turn.messages {
+        if message.text.len() > REPLY_BYTES {
+            message.text = bounded_reply(&message.text, REPLY_BYTES);
+            turn.truncated = true;
+        }
+    }
+    Ok(turn)
+}
+
+fn parse(
+    path: &Path,
+    provider: Provider,
+    mode: DialogMode,
+    check: &dyn Fn() -> Result<()>,
+    search: bool,
+) -> Result<Preview> {
+    let full = mode != DialogMode::Preview;
+    if provider == Provider::Gemini && mode != DialogMode::Latest {
         return crate::gemini::dialog_checked(path, full, check);
     }
     // Determine the active Claude lineage before merging fragments or applying
@@ -59,6 +114,13 @@ pub(crate) fn dialog_checked(
             .map(|s| super::content_revision(&s))
     };
     let initial_stamp = stamp();
+    if provider == Provider::Gemini {
+        let mut result = crate::gemini::read_messages(path, mode, check)?.0;
+        if initial_stamp.is_none() || initial_stamp != stamp() {
+            result.warning = Some("会话正在写入，请稍后重试".into());
+        }
+        return Ok(result);
+    }
     let active = if provider == Provider::Claude {
         let mut lineage = ClaudeLineage::default();
         let mut records = storage::Records::open(path, false)?;
@@ -144,10 +206,19 @@ pub(crate) fn dialog_checked(
             }
             (&v["message"], kind)
         } else {
-            if v["type"] != "response_item" || v["payload"]["type"] != "message" {
+            if v["type"] != "response_item" {
                 continue;
             }
             let p = &v["payload"];
+            if p["type"] != "message" {
+                // A separate call can follow text with no explicit commentary phase.
+                if mode == DialogMode::Latest
+                    && p["type"].as_str().is_some_and(super::is_codex_tool_item)
+                {
+                    mode.prepare(&mut messages, "assistant");
+                }
+                continue;
+            }
             let role = p["role"].as_str().unwrap_or_default();
             if role != "user" && role != "assistant" {
                 continue;
@@ -155,6 +226,23 @@ pub(crate) fn dialog_checked(
             (p, role)
         };
 
+        // The UI can show progress between tool calls. It is not a final answer.
+        if mode == DialogMode::Latest
+            && role == "assistant"
+            && (p["phase"] == "commentary"
+                || p["stop_reason"] == "tool_use"
+                || p["stop_reason"] == "pause_turn"
+                || (provider == Provider::Claude
+                    && p["stop_reason"].is_null()
+                    && p["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|b| {
+                            matches!(b["type"].as_str(), Some("tool_use" | "server_tool_use"))
+                        })
+                    })))
+        {
+            mode.prepare(&mut messages, role);
+            continue;
+        }
         let image_count = if role == "user" {
             count_images(&p["content"])
         } else {
@@ -197,6 +285,7 @@ pub(crate) fn dialog_checked(
             }
             total_bytes = total_bytes + m.text.len() - before;
         } else {
+            mode.prepare(&mut messages, role);
             total_bytes += body.len();
             messages.push_back(PreviewMessage {
                 role: role.into(),
@@ -226,3 +315,6 @@ pub(crate) fn dialog_checked(
         truncated,
     })
 }
+
+#[cfg(test)]
+mod tests;
