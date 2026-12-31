@@ -1,6 +1,5 @@
 use crate::model::Result;
 use serde_json::Value;
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -205,37 +204,9 @@ pub fn tail(p: &Path) -> Result<Vec<Value>> {
         .skip(usize::from(offset > 0))
         .filter_map(|s| serde_json::from_str(s).ok())
         .collect();
-    if !parsed.is_empty() || offset == 0 {
-        return Ok(parsed);
-    }
-    // Fallback when a giant trailing tool-output line exceeds TAIL_BYTES.
-    let mut input = BufReader::new(File::open(p).map_err(|e| e.to_string())?);
-    let mut ring: VecDeque<Value> = VecDeque::with_capacity(16);
-    let mut total = 0u64;
-    loop {
-        let mut line = String::new();
-        let count = input
-            .by_ref()
-            .take(MAX_LINE + 1)
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        total += count as u64;
-        if count as u64 <= MAX_LINE {
-            if let Ok(v) = serde_json::from_str(&line) {
-                if ring.len() >= 16 {
-                    ring.pop_front();
-                }
-                ring.push_back(v);
-            }
-        }
-        if total > MAX_HISTORY {
-            break;
-        }
-    }
-    Ok(ring.into())
+    // The caller can reuse the indexed transcript if a final tool row
+    // fills the window. Do not independently decode the whole file here.
+    Ok(parsed)
 }
 
 /// Fast substring-filtered scan for Claude title/relocation records buried before the tail window.

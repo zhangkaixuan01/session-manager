@@ -1,8 +1,9 @@
-import { sessionKey, baseName, formatCompactTime, isImeComposing } from '../utils'
+import { historyOwner, baseName, formatCompactTime, isImeComposing } from '../utils'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { paletteLabels } from './paletteLabels'
 import { Loader2, Search, SquareTerminal } from 'lucide-react'
 import type {
+  BoundSessionLiveState,
   ProviderAvailability,
   PtyLaunchKind,
   SessionMeta,
@@ -24,7 +25,7 @@ export function QuickPalette({
   sessions,
   openPanes,
   activePaneId,
-  boundSessionIds,
+  boundSessionStates,
   availability,
   isDark,
   isMac,
@@ -47,7 +48,7 @@ export function QuickPalette({
   sessions: SessionMeta[]
   openPanes: TerminalPaneModel[]
   activePaneId: string | null
-  boundSessionIds: ReadonlyMap<string, string>
+  boundSessionStates: ReadonlyMap<string, BoundSessionLiveState>
   availability: ProviderAvailability
   isDark: boolean
   isMac: boolean
@@ -370,7 +371,7 @@ export function QuickPalette({
               }
 
               const s = entry.session
-              const isOpen = boundSessionIds.has(sessionKey(s))
+              const isOpen = !!historyOwner(boundSessionStates, s)
               return (
                 <div
                   key={entry.id}

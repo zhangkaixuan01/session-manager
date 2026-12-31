@@ -40,7 +40,12 @@ type Command =
 // sentence beginning with “选择 1” must never be shortened and sent to #1.
 export function parseCommand(original: string): Command {
   if (/^正文\s+/.test(original)) return { kind: 'task', text: original.replace(/^\S+\s+/, '') }
+  // Normalize only a destination prefix. Never change digits, symbols or
+  // whitespace inside a prompt or an explicit 正文 message.
   const text = original
+    .replace(/^(?:(?:仅发\s*)?[#＃]+|(?:切换|选择)\s*(?:[到至]\s*)?(?:会话\s*)?[#＃]*)[０-９0-9]*/, (prefix) =>
+      prefix.replace(/[＃０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    )
     .replace(/^((?:每日|昨日)?)[待代]办(?=\s|[：:]|$)/, '$1待办')
     .replace(/^(?:今日|我的)[待代]办(?=\s|[：:]|$)/, '待办')
     .replace(/^((?:每日|昨日)?待办|修改\s+[a-f\d]{6})\s*[：:]\s*/i, '$1 ')
@@ -53,16 +58,17 @@ export function parseCommand(original: string): Command {
     return { kind: 'list' }
   const stop = /^(?:esc|停止)$/i
   if (stop.test(text)) return { kind: 'stop' }
-  const select = /^(?:切换|选择)\s*#?(\d+)$/.exec(text)
+  const select = /^(?:切换|选择)\s*(?:[到至]\s*)?(?:会话\s*)?#?(\d+)$/.exec(text)
   if (select) return { kind: 'direct', number: Number(select[1]), once: false }
-  if (/^(?:切换|选择)\s*#?\d/.test(text)) return { kind: 'ambiguous' }
+  if (/^(?:切换|选择)\s*(?:[到至]\s*)?(?:会话\s*)?(?:[#＃]|[0-9０-９])/.test(text))
+    return { kind: 'ambiguous' }
   const direct = /^(仅发\s*)?#(\d+)(?:\s+([\s\S]+))?$/.exec(text)
   if (direct && (!direct[1] || direct[3])) {
     const number = Number(direct[2])
     if (direct[3] && stop.test(direct[3].trim())) return { kind: 'stop', number }
     return { kind: 'direct', number, text: direct[3], once: !!direct[1] }
   }
-  if (/^(?:#\s*\d|仅发\s*#)/.test(text)) return { kind: 'malformed' }
+  if (/^(?:#+\s*[+＋\-－]?[0-9０-９]|仅发\s*#)/.test(text)) return { kind: 'malformed' }
   if (/^(?:提醒设置|(?:开启|关闭)(?:任务提醒|(?:待办|代办)?简报))(?:\s|$)/.test(text))
     return { kind: 'retired' }
   if (text === '帮助') return { kind: 'help' }
@@ -93,6 +99,7 @@ export function parseCommand(original: string): Command {
   // Near misses must not become direct prompts in the selected session.
   // Keep ordinary instructions such as “修改 README” unambiguous.
   if (/^(?:修改\s*[a-f\d]{6}|转待办(?:\s|[：:T]|$))/i.test(text)) return { kind: 'ambiguous' }
+  if (/^(?:今日|我的|每日|昨日)?[待代]办[，,]/.test(text)) return { kind: 'ambiguous' }
   if (/^配对(?:\s|$)/.test(text)) return { kind: 'paired' }
   return { kind: 'task', text: original }
 }

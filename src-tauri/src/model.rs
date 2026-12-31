@@ -57,6 +57,10 @@ pub struct PreviewRange {
     pub total: usize,
     pub revision: String,
     pub split: bool,
+    pub recovered: bool,
+    pub continues_after: bool,
+    /// Page-relative offsets whose text continues the preceding message.
+    pub continuations: Vec<usize>,
     pub previous_match: Option<usize>,
     pub next_match: Option<usize>,
 }

@@ -11,7 +11,7 @@ import type {
 } from '@shared/types'
 import { pickReplacementFocus, removeLeaf, splitLeaf } from '../splitTree'
 import { splitProjectAware } from '../projectLayout'
-import { normalizeProjectKey, projectRootFromCwd, providerToLaunchKind } from '../../utils'
+import { differentHistory, normalizeProjectKey, projectRootFromCwd, providerToLaunchKind } from '../../utils'
 import { DEFAULT_TERMINAL_FONT_SIZE, mintPaneId, launchKindToAgent } from './workspaceStorage'
 
 const MAX_CLOSED_PANES = 10
@@ -55,6 +55,7 @@ export interface CreatePaneInput {
 
 export function usePaneLifecycle({
   isMac,
+  onConflict,
   setLayout,
   setPanes,
   setActivePaneIdState,
@@ -70,6 +71,7 @@ export function usePaneLifecycle({
   focusPane
 }: {
   isMac: boolean
+  onConflict?: (kind: 'info', message: string) => void
   setLayout: React.Dispatch<React.SetStateAction<SplitLayoutNode | null>>
   setPanes: React.Dispatch<React.SetStateAction<Record<string, TerminalPaneModel>>>
   setActivePaneIdState: React.Dispatch<React.SetStateAction<string | null>>
@@ -171,9 +173,12 @@ export function usePaneLifecycle({
     (
       session: SessionMeta,
       split?: { targetPaneId?: string | null; direction: SplitDirection; placeFirst?: boolean }
-    ): { reused: boolean; paneId: string } => {
+    ): { reused: boolean; paneId: string; conflict?: boolean } => {
       const existing = ownerOf(panesRef.current, session.providerId, session.sessionId)
       if (existing) {
+        if (differentHistory(existing, session.sourcePath, session.projectDir)) {
+          return { reused: false, paneId: existing.id, conflict: true }
+        }
         focusPane(existing.id, true)
         return { reused: true, paneId: existing.id }
       }
@@ -203,6 +208,11 @@ export function usePaneLifecycle({
       if (snap.boundSessionId) {
         const existing = ownerOf(panesRef.current, snap.boundProviderId, snap.boundSessionId)
         if (existing) {
+          if (differentHistory(existing, snap.boundSourcePath, snap.cwd)) {
+            closedPanesRef.current = [snap, ...rest]
+            onConflict?.('info', '同一会话 ID 的另一份历史已打开，请先关闭对应窗格再恢复')
+            return true
+          }
           focusPane(existing.id, true)
           return true
         }
@@ -229,7 +239,7 @@ export function usePaneLifecycle({
       return true
     }
     return false
-  }, [createPane, focusPane])
+  }, [createPane, focusPane, onConflict])
 
   const forgetDeletedSession = useCallback((session: SessionMeta) => {
     const matches = (provider: ProviderId | null, id: string | null, path: string | null) =>
@@ -362,6 +372,10 @@ export function usePaneLifecycle({
         paneId
       )
       if (owner) {
+        if (differentHistory(owner, current.boundSourcePath, current.cwd)) {
+          onConflict?.('info', '同一会话 ID 的另一份历史已打开，请先关闭对应窗格再重启')
+          return
+        }
         focusPane(owner.id, true)
         return
       }
@@ -400,7 +414,7 @@ export function usePaneLifecycle({
       setActivePaneIdState(paneId)
       setFocusPulse({ paneId, seq: focusRequestSeq.current++ })
     },
-    [focusPane]
+    [focusPane, onConflict]
   )
 
   return {

@@ -67,7 +67,6 @@ export interface SessionDrawerProps {
   searchingContents?: boolean
   searchNote?: string
   previewingId: string | null
-  boundSessionIds: ReadonlyMap<string, string>
   boundSessionStates?: ReadonlyMap<string, BoundSessionLiveState>
   isMac: boolean
   actions: DrawerSessionActions

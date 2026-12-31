@@ -20,13 +20,13 @@
 
 只用一个 CLI 就能开始。Session Manager 会读取已有的本地会话。要新建或继续对话，请先安装并登录对应的 CLI。账号、额度和权限沿用该 CLI 的设置。
 
-| 下载 [v1.3.7](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.7) | 安装方式 |
+| 下载 [v1.3.8](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.8) | 安装方式 |
 | --- | --- |
-| [Windows x64 安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/session-manager-1.3.7-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
-| [Windows x64 便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/session-manager-portable-1.3.7.exe) | 已安装 WebView2 的电脑可直接运行 |
-| [macOS · Apple Silicon](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/Session.Manager_1.3.7_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
+| [Windows x64 安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.8/session-manager-1.3.8-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
+| [Windows x64 便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.8/session-manager-portable-1.3.8.exe) | 已安装 WebView2 的电脑可直接运行 |
+| [macOS · Apple Silicon](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.8/Session.Manager_1.3.8_aarch64.dmg) | 打开 DMG，将应用拖入「应用程序」 |
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.8/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 macOS 版使用 ad-hoc 签名，未经 Apple 公证。首次打开如被拦截，请先核实来源和校验值，再到「系统设置 → 隐私与安全性」查看打开选项。Intel Mac 可[从源码构建](#本地开发)。
 

@@ -109,11 +109,18 @@ function WorkspaceEditor({
   } = useDocumentLayout({ initialPersisted, isMac })
 
   const [tabs, setTabs] = useState(() => restoreTabs(initialPersisted, isMac))
-  const [activeTabId, setActiveTabId] = useState<string>(() => {
+  const [activeTabId, setActiveId] = useState<string>(() => {
     const target = initialPersisted.activeTabId
     if (target && tabs.some((t) => t.id === target)) return target
     return tabs[0]?.id ?? ''
   })
+
+  // Manual tab changes and typing supersede pending file-open requests.
+  const activation = useRef(0)
+  const setActiveTabId = useCallback((next: React.SetStateAction<string>) => {
+    activation.current++
+    setActiveId(next)
+  }, [])
 
   // 页内搜索状态 (仅通过 Ctrl+F / ⌘F 呼出)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -144,6 +151,7 @@ function WorkspaceEditor({
 
   const focusTabEditor = useCallback((domKey: string, jumpToLine?: number) => {
     requestAnimationFrame(() => {
+      if (activeTabRef.current?.domKey !== domKey) return
       const ta = textareaMapRef.current.get(domKey)
       if (!ta) return
       ta.focus()
@@ -175,7 +183,8 @@ function WorkspaceEditor({
     onToast,
     tabs,
     setTabs,
-    setActiveTabId,
+    activation,
+    setActiveTabId: setActiveId,
     docZoneRef,
     tabsRef,
     activeTab,
@@ -292,6 +301,7 @@ function WorkspaceEditor({
       {/* 上半区：离线文件读写区（默认占 50%，可拖拽分界条自由调节比例） */}
       <div
         ref={docZoneRef}
+        onInputCapture={() => { activation.current++ }}
         tabIndex={-1}
         onPointerEnter={() => {
           pointerInsideRef.current = true

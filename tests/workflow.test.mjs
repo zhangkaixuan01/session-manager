@@ -128,9 +128,15 @@ test('long-hit', async (p) => {
         return r.toString() === '库存调整' && rect.top > 0 && rect.bottom < innerHeight
       })
     )
-    await p.getByTitle('上一个匹配').click()
+    if (i > 1) await p.getByTitle('上一个匹配').click()
   }
+  assert.ok(await p.getByTitle('上一个匹配').isDisabled())
+  await p.getByText(/已是第一处/).waitFor()
+  await p.getByTitle('下一个匹配').click()
+  await p.getByText('2 / 3').waitFor()
+  await p.getByTitle('下一个匹配').click()
   await p.getByText('3 / 3').waitFor()
+  assert.ok(await p.getByTitle('下一个匹配').isDisabled())
 })
 
 test('missing-cli', async (p) => {
@@ -216,6 +222,15 @@ test('stale-conversion', async (p) => {
 })
 
 test('history-identity', async (p) => {
+  const other = p.locator('.sm-session-list').getByText('目标 B', { exact: true })
+  await row(p).dblclick()
+  await p.waitForFunction(() => state.starts === 1)
+  await other.dblclick()
+  await p.getByText('/demo/B-original', { exact: true }).waitFor()
+  await p.getByText('复制为独立会话', { exact: true }).waitFor()
+  assert.equal(await p.locator('.sm-session-list').getByText('已打开', { exact: true }).count(), 1)
+  assert.equal(await p.evaluate(() => state.starts), 1)
+  await p.getByText('定位已打开项', { exact: true }).click()
   await row(p).click()
   await p.getByText('/demo/codex0-original', { exact: true }).waitFor()
   await p.getByTitle('导出完整对话为 Markdown').click()

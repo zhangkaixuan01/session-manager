@@ -57,8 +57,13 @@ export function useTerminalActions({
         )
         return
       }
+      const { reused, conflict } = openSessionInTerminal(session, split)
+      if (conflict) {
+        if (zoomedPaneId) toggleZoomPane(zoomedPaneId)
+        setPreviewing(session)
+        return
+      }
       setPreviewing(null)
-      const { reused } = openSessionInTerminal(session, split)
       if (reused) {
         push('info', '该会话已在终端中开启，已为您跳转聚焦')
       }

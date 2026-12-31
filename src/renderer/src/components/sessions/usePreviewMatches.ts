@@ -117,7 +117,7 @@ export function usePreviewMatches(
     move: (delta: number) =>
       setSelection((s) =>
         s.hits.length
-          ? { ...s, index: (s.index + delta + s.hits.length) % s.hits.length, reveal: true }
+          ? { ...s, index: Math.max(0, Math.min(s.index + delta, s.hits.length - 1)), reveal: true }
           : s
       )
   }

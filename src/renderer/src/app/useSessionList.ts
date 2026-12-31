@@ -48,8 +48,8 @@ export function useSessionList({
   // 并行轮询三大引擎本地会话列表（窗口在后台挂机时暂停高频扫描以实现 0 CPU 占用）
   const claudeQuery = useQuery({
     queryKey: ['sessions', 'claude'],
-    queryFn: () => api.listSessions('claude'),
-    refetchInterval: 10_000,
+    queryFn: () => api.listSessions('claude', !queryClient.getQueryData(['sessions', 'claude'])),
+    refetchInterval: (query) => query.state.data?.pending ? 150 : 10_000,
     refetchIntervalInBackground: false
   })
   const codexQuery = useQuery({
@@ -267,7 +267,7 @@ export function useSessionList({
   const handleRefreshSessions = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['sessions'] })
     void queryClient.invalidateQueries({ queryKey: ['appInfo'] })
-    void queryClient.invalidateQueries({ queryKey: ['preview'] })
+    void queryClient.invalidateQueries({ queryKey: ['preview'] }, { cancelRefetch: false })
     refreshContents()
   }, [queryClient, refreshContents])
 

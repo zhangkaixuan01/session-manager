@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
-const DISK_CACHE_VERSION: u32 = 3;
+const DISK_CACHE_VERSION: u32 = 4;
 
 /// Opaque to JavaScript so sub-millisecond file changes are preserved.
 pub fn content_revision(st: &fs::Metadata) -> String {

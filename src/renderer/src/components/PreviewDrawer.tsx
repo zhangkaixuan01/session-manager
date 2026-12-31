@@ -29,6 +29,7 @@ export function PreviewDrawer({
   onRefresh,
   refreshing,
   availability,
+  conflict,
   isOpenInTerminal,
   modalOpen = false,
   onClose,
@@ -43,6 +44,7 @@ export function PreviewDrawer({
   onRefresh: () => void
   refreshing: boolean
   availability: ProviderAvailability
+  conflict?: { path: string; locate: () => void }
   isOpenInTerminal: boolean
   modalOpen?: boolean
   onClose: () => void
@@ -66,10 +68,12 @@ export function PreviewDrawer({
   const hit = matches.active
   const previousPageHit = first?.previousMatch != null && matches.index <= 0
   const nextPageHit = last?.nextMatch != null && matches.index >= matches.count - 1
+  const canPrev = previousPageHit || matches.index > 0
+  const canNext = nextPageHit || matches.index < matches.count - 1
   const moveHit = (delta: -1 | 1) => {
     if (delta === -1 && previousPageHit) return void history.load('previousMatch')
     if (delta === 1 && nextPageHit) return void history.load('nextMatch')
-    matches.move(delta)
+    if (delta < 0 ? canPrev : canNext) matches.move(delta)
   }
 
   const [exporting, setExporting] = useState(false)
@@ -97,11 +101,13 @@ export function PreviewDrawer({
       .filter(Boolean)
       .join(' · ')
     const parts = [`# ${session.title ?? session.sessionId}`, `> ${meta}`]
+    if (first?.continuations?.includes(0)) parts.push('> 此预览从一条长消息的中间开始')
     for (const group of turnGroups) {
       parts.push(`### ${group.role === 'user' ? '我' : assistantLabel}`)
-      parts.push(group.steps.map((s) => s.text.trim()).join('\n\n'))
+      parts.push(group.steps.map((s) => s.text).join('\n\n'))
     }
     try {
+      if (last?.continuesAfter) parts.push('> 此预览的末条消息尚未加载完整')
       await api.copyText(`${parts.join('\n\n')}\n`)
       setCopiedAll(true)
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
@@ -109,7 +115,7 @@ export function PreviewDrawer({
     } catch (e) {
       setExportNote('复制失败，' + String(e))
     }
-  }, [session, turnGroups])
+  }, [session, turnGroups, first, last])
 
   const missing =
     !!session &&
@@ -146,7 +152,7 @@ export function PreviewDrawer({
         e.preventDefault()
         onNavigate(-1)
       } else if (
-        !missing &&
+        !missing && !conflict &&
         e.key === 'Enter' &&
         !e.metaKey &&
         !e.ctrlKey &&
@@ -155,12 +161,11 @@ export function PreviewDrawer({
       ) {
         e.preventDefault()
         onOpenTerminal(session)
-        onClose()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [session, modalOpen, missing, onClose, onNavigate, onOpenTerminal])
+  }, [session, modalOpen, missing, conflict, onClose, onNavigate, onOpenTerminal])
 
   if (session === null) return null
 
@@ -251,14 +256,16 @@ export function PreviewDrawer({
           </div>
         </div>
 
-        {/* 1-Click 直达终端动作条 */}
+        {conflict && (
+          <div className="mt-2 text-xs break-all text-[var(--sm-muted)]">
+            同一会话 ID 已在另一份历史中打开。当前仅预览，可复制为独立会话。
+            <div className="mt-1 truncate" title={conflict.path}>已打开 · {conflict.path}</div>
+          </div>
+        )}
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              onOpenTerminal(session)
-              onClose()
-            }}
+            onClick={conflict ? conflict.locate : () => onOpenTerminal(session)}
             className={
               'inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ' +
               (missing
@@ -268,9 +275,19 @@ export function PreviewDrawer({
           >
             <Play className="h-3 w-3 shrink-0 fill-current" />
             <span className="truncate">
-              {isOpenInTerminal ? '定位到该终端' : missing ? '仍尝试启动' : '在终端打开'}
+              {conflict ? '定位已打开项' : isOpenInTerminal ? '定位到该终端' : missing ? '仍尝试启动' : '在终端打开'}
             </span>
           </button>
+          {conflict && (
+            <button
+              type="button"
+              disabled={isConverting(session, session.providerId)}
+              onClick={() => onConvertToSplit(session, session.providerId)}
+              className="rounded-lg border border-[var(--sm-border-strong)] px-2.5 py-1.5 text-xs hover:bg-[var(--sm-hover)]"
+            >
+              {isConverting(session, session.providerId) ? '正在创建副本…' : '复制为独立会话'}
+            </button>
+          )}
           {convertTargets.map((tp) => (
             <button
               key={tp}
@@ -324,6 +341,7 @@ export function PreviewDrawer({
                 {hit.line.text.slice(hit.end, hit.end + 26)}
               </span>
               <span className="tabular-nums">
+                {(!canPrev && canNext) ? '已是第一处 · ' : (!canNext && canPrev) ? '已是最后一处 · ' : ''}
                 {earlier || later ? '本页 ' : ''}
                 {matches.index + 1} / {matches.count}
               </span>
@@ -336,7 +354,7 @@ export function PreviewDrawer({
               <button
                 className="p-1 disabled:opacity-35"
                 title="上一个匹配"
-                disabled={!!history.busy || (!previousPageHit && matches.count < 2)}
+                disabled={!!history.busy || !canPrev}
                 onClick={() => moveHit(-1)}
               >
                 <ArrowUp className="h-3.5 w-3.5" />
@@ -344,7 +362,7 @@ export function PreviewDrawer({
               <button
                 className="p-1 disabled:opacity-35"
                 title="下一个匹配"
-                disabled={!!history.busy || (!nextPageHit && matches.count < 2)}
+                disabled={!!history.busy || !canNext}
                 onClick={() => moveHit(1)}
               >
                 <ArrowDown className="h-3.5 w-3.5" />
@@ -356,11 +374,12 @@ export function PreviewDrawer({
       {first &&
         last &&
         first.total > 0 &&
-        (earlier > 0 || later > 0 || first.split || history.blocks.length > 1) && (
+        (earlier > 0 || later > 0 || first.split || first.recovered || history.blocks.length > 1) && (
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--sm-border)] px-4 py-1.5 text-[11px] text-[var(--sm-muted)]">
             <span className="tabular-nums" role="status">
               {first.start + 1}–{last.end} / {first.total} {first.split ? '段' : '条消息'}
               {first.split && ' · 长消息已分段'}
+              {first.recovered && ' · 含压缩记录恢复的内容'}
             </span>
             {later > 0 ? (
               <button

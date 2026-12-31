@@ -1,4 +1,4 @@
-import { sessionKey } from '../utils'
+import { historyOwner, sessionKey } from '../utils'
 import { useCallback, useMemo, useState } from 'react'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import type { ProviderId, PtyLaunchKind, SessionMeta, TerminalPaneModel } from '@shared/types'
@@ -64,8 +64,8 @@ export function useSessionActions({
     onError: (error) => push('error', String(error)),
     onSuccess: (result, vars) => {
       if (result.ok) {
-        // 同步已绑定同一 sessionId 的终端窗格顶栏名称
-        const paneId = workspace.boundSessionIds.get(sessionKey(vars))
+        // 同步已绑定同一历史文件 的终端窗格顶栏名称
+        const paneId = historyOwner(workspace.boundSessionStates, vars)?.paneId
         if (paneId) {
           workspace.updatePaneMeta(paneId, { customTitle: vars.title })
         }

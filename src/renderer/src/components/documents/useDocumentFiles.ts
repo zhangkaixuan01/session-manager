@@ -35,6 +35,7 @@ export function useDocumentFiles({
   tabs,
   setTabs,
   setActiveTabId,
+  activation,
   docZoneRef,
   tabsRef,
   activeTab,
@@ -50,6 +51,7 @@ export function useDocumentFiles({
   tabs: DocTab[]
   setTabs: React.Dispatch<React.SetStateAction<DocTab[]>>
   setActiveTabId: React.Dispatch<React.SetStateAction<string>>
+  activation: React.RefObject<number>
   docZoneRef: React.RefObject<HTMLDivElement | null>
   tabsRef: React.RefObject<DocTab[]>
   activeTab: DocTab | null
@@ -165,14 +167,18 @@ export function useDocumentFiles({
 
   // 打开本地文档到新标签（已打开则直接激活并按需跳转到指定行号）
   const openFilePath = useCallback(
-    async (rawPath: string, jumpToLine?: number) => {
+    async (rawPath: string, jumpToLine?: number, intent = ++activation.current) => {
       if (!rawPath.trim()) return
+      const activate = (tab: DocTab) => {
+        if (intent !== activation.current || !visibleRef.current) return
+        setActiveTabId(tab.id)
+        focusTabEditor(tab.domKey, jumpToLine)
+      }
       const id = normalizeDocId(rawPath, isMac)
       const existing = tabsRef.current.find((t) => t.id === id)
       if (existing) {
-        setActiveTabId(id)
         rememberRecentPath(existing.path ?? rawPath)
-        focusTabEditor(existing.domKey, jumpToLine)
+        activate(existing)
         return
       }
       try {
@@ -180,9 +186,8 @@ export function useDocumentFiles({
         const nextId = normalizeDocId(res.path, isMac)
         const raced = tabsRef.current.find((t) => t.id === nextId)
         if (raced) {
-          setActiveTabId(nextId)
           rememberRecentPath(res.path)
-          focusTabEditor(raced.domKey, jumpToLine)
+          activate(raced)
           return
         }
         if (savingPathsRef.current.has(nextId)) {
@@ -191,14 +196,13 @@ export function useDocumentFiles({
         }
         const nextTab = applyDiskRead(makeUntitledTab('', nextId), res, false)
         setTabs((prev) => (prev.some((t) => t.id === nextId) ? prev : [...prev, nextTab]))
-        setActiveTabId(nextId)
         rememberRecentPath(res.path)
-        focusTabEditor(nextTab.domKey, jumpToLine)
+        activate(nextTab)
       } catch (err) {
         onToast('error', err instanceof Error ? err.message : String(err))
       }
     },
-    [focusTabEditor, isMac, onToast, rememberRecentPath]
+    [activation, focusTabEditor, isMac, onToast, rememberRecentPath, setActiveTabId]
   )
 
   // 响应终端 Ctrl+点击文件路径打开文档并跳到目标行
@@ -212,14 +216,15 @@ export function useDocumentFiles({
     setOpenMenuPos(null)
     if (!isTauriRuntime()) return
     try {
+      const intent = ++activation.current
       const picked = await api.pickDocFiles(activeCwd || null)
       for (const p of picked) {
-        await openFilePath(p)
+        await openFilePath(p, undefined, intent)
       }
     } catch (err) {
       onToast('error', `打开文件失败：${String(err)}`)
     }
-  }, [activeCwd, openFilePath, onToast])
+  }, [activation, activeCwd, openFilePath, onToast])
 
   // 不修改保存基线。即使轮询没发现变化，后端写入时也会核对完整内容。
   useEffect(() => {

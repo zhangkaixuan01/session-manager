@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
 import { api, isTauriRuntime } from '../../api'
 import { useSnapshotWriter } from '../useSnapshotWriter'
 import {
   TODOS_LOCAL_CACHE_KEY,
+  addDailyTodo,
+  mintTodoId,
   getLocalDateKey,
   rolloverUnfinishedTodos,
   parseTodoRows,
@@ -11,6 +13,19 @@ import {
   type MutateTodos,
   loadCachedTodos
 } from './todoModel'
+
+const PENDING_ADDS = 'sm-pending-todos-v1'
+
+function readPendingAdds() {
+  let raw
+  try {
+    raw = localStorage.getItem(PENDING_ADDS)
+  } catch {
+    // Storage may be disabled. The native file remains usable.
+    return []
+  }
+  return raw ? parseTodoRows(JSON.parse(raw)) : []
+}
 
 export function useDailyTodos() {
   const [todayKey, setTodayKey] = useState<string>(() => getLocalDateKey())
@@ -42,6 +57,28 @@ export function useDailyTodos() {
     setItems((rows) => change(rolloverUnfinishedTodos(rows, day).items, day, now))
   }, [])
 
+  const adding = useRef(new Set<string>())
+  const [recoveryError, setRecoveryError] = useState(false)
+  const add = useCallback((text: string) => {
+    const id = mintTodoId()
+    adding.current.add(id)
+    mutate((rows, day, now) => addDailyTodo(rows, text, day, now, id))
+  }, [mutate])
+
+  // Runs before the input draft is cleared. Never store the entire to-do list
+  // here or replay a deletion from a stale cache over a newer native file.
+  useLayoutEffect(() => {
+    if (!ready || !adding.current.size) return
+    const rows = items.filter((item) => adding.current.has(item.id))
+    try {
+      if (rows.length) localStorage.setItem(PENDING_ADDS, JSON.stringify(rows))
+      else localStorage.removeItem(PENDING_ADDS)
+      setRecoveryError(false)
+    } catch {
+      setRecoveryError(true)
+    }
+  }, [items, ready])
+
   // 只有确实没有磁盘文件时才迁移缓存。成功读取的 [] 表示用户已清空列表。
   useEffect(() => {
     let cancelled = false
@@ -52,7 +89,12 @@ export function useDailyTodos() {
         if (cancelled) return
         const initial = disk === null ? loadCachedTodos('migrate') : parseTodoRows(disk)
         savedItems.current = disk === null && initial.length ? null : initial
-        mutate((_, day) => rolloverUnfinishedTodos(initial, day).items)
+        const journal = readPendingAdds()
+        adding.current = new Set(journal.map((item) => item.id))
+        const ids = journal.length ? new Set(initial.map((item) => item.id)) : null
+        const unsaved = journal.filter((item) => !ids?.has(item.id))
+        const merged = unsaved.length ? [...initial, ...unsaved] : initial
+        mutate((_, day) => rolloverUnfinishedTodos(merged, day).items)
         setReady(true)
       })
       .catch((err) => {
@@ -74,6 +116,16 @@ export function useDailyTodos() {
       localStorage.setItem(TODOS_LOCAL_CACHE_KEY, JSON.stringify(value))
     } catch (err) {
       if (!isTauriRuntime()) throw err
+    }
+    // A previous write must not acknowledge additions made while it was in flight.
+    if (value === itemsRef.current && adding.current.size) {
+      try {
+        localStorage.removeItem(PENDING_ADDS)
+        adding.current.clear()
+        setRecoveryError(false)
+      } catch {
+        setRecoveryError(true)
+      }
     }
   }, [])
   const { flush, pending, error: saveError } = useSnapshotWriter(ready ? items : null, save, 240)
@@ -126,6 +178,8 @@ export function useDailyTodos() {
     setSelectedDate,
     items,
     mutate,
+    add,
+    recoveryError,
     itemsRef,
     todayKeyRef,
     selectedDateRef,

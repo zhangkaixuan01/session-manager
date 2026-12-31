@@ -57,19 +57,42 @@ pub(crate) async fn delete_session(
     background(&state, move |b| b.delete_checked(args, confirmed)).await
 }
 
+// The single preview drawer owns this slot. Background Feishu readers and
+// searches must never be superseded by navigation in the drawer.
+static PREVIEW: std::sync::LazyLock<sessions::SearchSlot> =
+    std::sync::LazyLock::new(Default::default);
+
+#[tauri::command]
+pub(crate) fn cancel_preview(request_id: String) {
+    PREVIEW.cancel(&request_id);
+}
+
 #[tauri::command]
 pub(crate) async fn preview_session(
     state: State<'_, Shared>,
     args: FileArgs,
     latest_turn: Option<bool>,
     page: Option<sessions::PageRequest>,
+    request_id: Option<String>,
 ) -> Result<Preview> {
     let roots = state.roots.clone();
+    let cancelled = request_id
+        .filter(|_| page.is_some() && latest_turn != Some(true))
+        .map(|id| PREVIEW.begin(id));
     tauri::async_runtime::spawn_blocking(move || {
         if latest_turn == Some(true) {
             args.read_latest_turn(&roots)
         } else if let Some(page) = page {
-            args.read_page(&roots, &page)
+            args.read_page_checked(&roots, &page, &|| {
+                if cancelled
+                    .as_ref()
+                    .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    Err("已取消预览".into())
+                } else {
+                    Ok(())
+                }
+            })
         } else {
             args.read_dialog(&roots, false)
         }

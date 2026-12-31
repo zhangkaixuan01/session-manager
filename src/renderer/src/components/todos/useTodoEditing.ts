@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TodoItem } from '@shared/types'
-import { addDailyTodo, toggleDailyTodo, type MutateTodos } from './todoModel'
+import { toggleDailyTodo, type MutateTodos } from './todoModel'
 
 export function useTodoEditing({
   mutate,
+  add,
   itemsRef
 }: {
+  add: (text: string) => void
   mutate: MutateTodos
   itemsRef: React.RefObject<TodoItem[]>
 }) {
@@ -59,9 +61,9 @@ export function useTodoEditing({
   const handleAddTodo = useCallback(() => {
     const trimmed = newText.trim()
     if (!trimmed) return
-    mutate((items, day, now) => addDailyTodo(items, trimmed, day, now))
+    add(trimmed)
     setNewText('')
-  }, [mutate, newText])
+  }, [add, newText])
 
   const handleToggleComplete = useCallback((id: string) => {
     mutate((items, day, now) => toggleDailyTodo(items, id, day, now))

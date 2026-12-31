@@ -434,7 +434,9 @@ async function setup(browser, scenario) {
                   : '/demo',
               createdAt: 1,
               lastActiveAt: 10000 - i + (id === 'claude' && s === 'late-list' ? 100 : 0),
-              sourcePath: '/demo/' + id + i,
+              // The collapsed owner is bound to this file. Duplicate-ID files
+              // with a different path are tested by history-identity.
+              sourcePath: s === 'term-collapse-reload' ? '/demo/a.jsonl' : '/demo/' + id + i,
               archived: false,
               running: false
             })

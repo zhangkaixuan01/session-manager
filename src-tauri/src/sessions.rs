@@ -14,7 +14,7 @@ pub use live::{
 };
 pub(crate) use scan::scan_checked;
 pub use scan::{scan, scan_with_known_dirs};
-pub(crate) use search::{cancel_search, search_with_token, start_search};
+pub(crate) use search::{cancel_search, search_with_token, start_search, SearchSlot};
 pub use search::{search_contents, search_filtered, SearchResults};
 pub(crate) use visibility::conversion_records;
 
@@ -146,7 +146,10 @@ pub fn candidate(provider: Provider, s: &str) -> Option<String> {
                         let result = if inline.is_empty() {
                             lines[i + 1..].join("\n").trim().to_owned()
                         } else {
-                            inline.into()
+                            std::iter::once(inline)
+                                .chain(lines[i + 1..].iter().copied())
+                                .collect::<Vec<_>>()
+                                .join("\n")
                         };
                         return (!result.is_empty()).then_some(result);
                     }

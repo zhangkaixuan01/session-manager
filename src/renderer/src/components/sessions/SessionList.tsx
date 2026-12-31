@@ -2,7 +2,7 @@ import { useMemo, useLayoutEffect, useRef, useState, useImperativeHandle } from 
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
-import { historyKey, projectRootFromCwd, sessionKey, type groupByProject } from '../../utils'
+import { historyKey, projectRootFromCwd, historyOwner, type groupByProject } from '../../utils'
 import { SearchMatch } from '../SearchMatch'
 import { SessionCardRow } from './SessionCardRow'
 import { directoryLabels } from '../paletteLabels'
@@ -55,7 +55,6 @@ export function SessionList({
     previewingId,
     keyword,
     contentMatches,
-    boundSessionIds,
     boundSessionStates,
     providerFilter
   } = options
@@ -203,6 +202,7 @@ export function SessionList({
           const g = 'group' in row ? row.group : undefined
           const folded = 'folded' in row && row.folded
           const s = 'session' in row ? row.session : undefined
+          const live = s ? historyOwner(boundSessionStates, s) : undefined
           return (
             <div
               key={row.key}
@@ -269,8 +269,8 @@ export function SessionList({
                   showProjectName={!grouped}
                   projectLabel={projectLabels.get(projectRootFromCwd(s.projectDir))}
                   selected={(previewingId ?? options.activeHistoryId) === row.key}
-                  isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
-                  boundLiveState={boundSessionStates?.get(sessionKey(s))}
+                  isOpenInTerminal={!!live}
+                  boundLiveState={live}
                   matchedSnippet={
                     keyword.trim().length >= 2 ? contentMatches?.[historyKey(s)] : undefined
                   }

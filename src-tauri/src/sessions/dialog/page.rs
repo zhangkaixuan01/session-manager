@@ -170,6 +170,13 @@ impl Index {
             total,
             revision: self.revision.clone(),
             split: total != self.visible.len(),
+            recovered: self.recovered,
+            continues_after: parts.get(end).is_some_and(|next| next.start > 0),
+            continuations: parts[start..end]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, part)| (part.start > 0).then_some(i))
+                .collect(),
             previous_match: pattern.as_ref().and_then(|_| (0..start).rev().find(found)),
             next_match: pattern.as_ref().and_then(|_| (end..total).find(found)),
         });

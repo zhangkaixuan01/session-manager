@@ -504,3 +504,16 @@ test('term-feishu-routing-image-native-download', async (p) => {
     /private-image|temporary files|img_fixture/
   )
 })
+
+test('term-feishu-fullwidth-target', async (p) => {
+  const { open, send, submit, sent, finish } = await connect(p)
+  const first = await open('示例一')
+  await open('示例二')
+  await submit('仅发 ＃１ 任务３')
+  await finish()
+  assert.match((await send('#')).text, /#2 示例二/)
+  for (const text of ['＃１你好', '＃ １ 请求', '＃９９９９ 不应发送']) await send(text)
+  await send('切换到 ＃１')
+  assert.match((await send('#')).text, /#1 示例一/)
+  assert.deepEqual(await sent(), [[first, '任务３']])
+})

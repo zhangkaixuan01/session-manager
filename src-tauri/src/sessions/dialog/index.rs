@@ -29,6 +29,9 @@ pub(in crate::sessions) struct Index {
     pub latest: Vec<Message>,
     pub gemini: Option<Box<gemini::Accumulator>>,
     pub active: Option<i64>,
+    // The recovered prefix is for reading only, never remote turn evidence.
+    recovered_end: usize,
+    pub(super) recovered: bool,
     records: usize,
     events: Vec<Event>,
     claude: ClaudeLineage,
@@ -75,6 +78,29 @@ impl Index {
     pub fn push(&mut self, provider: Provider, row: &Value) -> Result<()> {
         if let Some(gemini) = &mut self.gemini {
             return gemini.observe(row);
+        }
+        // A rollout can start after compaction. Give each retained item its
+        // own timeline position so later rollbacks remove the right turns.
+        // A previous real or rolled-back conversation must never be replayed.
+        if provider == Provider::Codex
+            && row["type"] == "compacted"
+            && self.codex.warning.is_none()
+            && !self.events.iter().any(|e| e.message.is_some())
+        {
+            if let Some(history) = row["payload"]["replacement_history"].as_array() {
+                for item in history {
+                    if item["type"] != "message" {
+                        continue;
+                    }
+                    self.push(
+                        provider,
+                        &serde_json::json!({"type":"response_item","payload":item}),
+                    )?;
+                }
+                if self.events.iter().any(|e| e.message.is_some()) {
+                    self.recovered_end = self.records;
+                }
+            }
         }
         let index = self.records;
         self.records += 1;
@@ -148,10 +174,16 @@ impl Index {
             }
         } else {
             let active = self.claude.finish();
+            self.recovered = false;
             for e in &self.events {
                 check()?;
                 if active.contains(e.index, e.identified) && self.codex.contains(e.index) {
                     view.add(e);
+                    if e.index < self.recovered_end {
+                        self.recovered |= e.message.is_some();
+                        view.latest.clear();
+                        view.latest_previous = None;
+                    }
                 }
             }
             self.warning = self
@@ -165,6 +197,10 @@ impl Index {
         self.prepare_pages();
         Ok(())
     }
+}
+
+pub(in crate::sessions) fn display_message(provider: Provider, row: &Value) -> Option<Message> {
+    event(provider, row, 0)?.message
 }
 
 fn event(provider: Provider, v: &Value, index: usize) -> Option<Event> {
@@ -206,8 +242,15 @@ fn event(provider: Provider, v: &Value, index: usize) -> Option<Event> {
         0
     };
     let plain = text(&p["content"]);
-    let clean = REMINDER_RE.replace_all(&plain, "");
-    if let Some(text) = body(candidate(provider, &clean), images) {
+    // Workspace instructions and IDE envelopes are injected into user rows.
+    // An assistant may legitimately produce a document with the same heading.
+    let visible = if role == "assistant" && provider == Provider::Codex {
+        let s = plain.trim();
+        (!s.is_empty()).then(|| s.to_owned())
+    } else {
+        candidate(provider, &REMINDER_RE.replace_all(&plain, ""))
+    };
+    if let Some(text) = body(visible, images) {
         if provider == Provider::Claude && role == "assistant" {
             e.message_id = p["id"]
                 .as_str()

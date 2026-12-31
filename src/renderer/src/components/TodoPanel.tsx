@@ -50,6 +50,8 @@ export const TodoPanel = memo(function TodoPanel({
     setAttempt,
     flush,
     pending,
+    add,
+    recoveryError,
     saveError,
     isToday,
     dayItems,
@@ -73,7 +75,7 @@ export const TodoPanel = memo(function TodoPanel({
 
   const dateBtnRef = useRef<HTMLButtonElement | null>(null)
 
-  const editing = useTodoEditing({ mutate, itemsRef })
+  const editing = useTodoEditing({ mutate, add, itemsRef })
   const {
     newText,
     setNewText,
@@ -226,9 +228,9 @@ export const TodoPanel = memo(function TodoPanel({
       }}
       className="flex h-full min-h-0 flex-col bg-[var(--sm-surface)] select-none"
     >
-      {editing.draftError && (
+      {(editing.draftError || recoveryError) && (
         <div role="alert" className="px-2 py-1 text-xs text-red-500">
-          {editing.draftError}
+          {editing.draftError || '待办恢复缓存不可用，请等待文件保存完成'}
         </div>
       )}
       {saveError && (

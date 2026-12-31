@@ -104,11 +104,15 @@ pub(crate) fn scan_with_location(
             .iter()
             .rev()
             .find(|m| {
-                (m.role == "gemini" || m.role == "user")
-                    && !is_internal_gemini_context(&m.text)
-                    && !m.text.trim().is_empty()
+                is_visible_user_or_gemini_msg(m) && (!m.text.trim().is_empty() || m.image_count > 0)
             })
-            .map(|m| m.text.trim().to_owned());
+            .map(|m| {
+                if m.text.trim().is_empty() {
+                    "[图片附件]".to_owned()
+                } else {
+                    m.text.trim().to_owned()
+                }
+            });
 
         location.cwd.clone_from(&conv.cwd);
         location.project_hash.clone_from(&conv.project_hash);

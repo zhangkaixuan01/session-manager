@@ -1,7 +1,7 @@
 import { useFeishu } from './feishu/useFeishu'
 import { FeishuDialog } from './feishu/FeishuDialog'
 import { ProviderLogo } from './components/ProviderLogo'
-import { historyKey, sessionKey, isMacPlatform } from './utils'
+import { historyOwner, historyKey, sessionKey, isMacPlatform } from './utils'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SessionMeta } from '@shared/types'
@@ -66,10 +66,12 @@ export default function App() {
     }
   }, [appInfoQuery.data?.os, appInfoQuery.data?.windowsBuildNumber])
 
-  const workspace = useTerminalWorkspace(appInfoQuery.data?.homeDir, isMac)
+  const workspace = useTerminalWorkspace(appInfoQuery.data?.homeDir, isMac, push)
   const { activePaneId, focusPane, focusNeighborPane, jumpToNextAttentionPane, reopenClosedPane } =
     workspace
 
+  const previewOwner = previewing && historyOwner(workspace.boundSessionStates, previewing)
+  const conflict = previewing && !previewOwner && workspace.boundSessionStates.get(sessionKey(previewing))
   const activePane = activePaneId ? workspace.panes[activePaneId] : undefined
   const activeHistoryId =
     activePane?.boundProviderId && activePane.boundSessionId && activePane.boundSourcePath &&
@@ -275,7 +277,7 @@ export default function App() {
         onSelectRecentDir={workspace.rememberDir}
         selectedDir={workspace.selectedDir}
         recentDirs={workspace.recentDirs}
-        version={appInfoQuery.data?.version ?? '1.3.7'}
+        version={appInfoQuery.data?.version ?? '1.3.8'}
         availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         checkingUpdate={checkingUpdate}
         onCheckUpdates={handleCheckUpdates}
@@ -290,7 +292,6 @@ export default function App() {
         searchNote={searchNote}
         searchingContents={searchingContents}
         previewingId={previewing ? historyKey(previewing) : null}
-        boundSessionIds={workspace.boundSessionIds}
         boundSessionStates={workspace.boundSessionStates}
         isMac={isMac}
         actions={drawerActions}
@@ -338,7 +339,14 @@ export default function App() {
               refreshing={appInfoQuery.isFetching}
               matchedKeyword={contentMatches?.[historyKey(previewing)] ? keyword.trim() : undefined}
               availability={providerAvailability}
-              isOpenInTerminal={workspace.boundSessionIds.has(sessionKey(previewing))}
+              isOpenInTerminal={!!previewOwner}
+              conflict={conflict ? {
+                path: conflict.boundSourcePath || conflict.cwd || '其他目录',
+                locate: () => {
+                  setPreviewing(null)
+                  focusPane(conflict.paneId, true)
+                }
+              } : undefined}
               modalOpen={
                 quickOpen ||
                 !!bindingId ||
@@ -456,7 +464,7 @@ export default function App() {
           sessions={allSessions}
           openPanes={openPaneList}
           activePaneId={workspace.activePaneId}
-          boundSessionIds={workspace.boundSessionIds}
+          boundSessionStates={workspace.boundSessionStates}
           availability={providerAvailability}
           isDark={theme === 'dark'}
           isMac={isMac}
@@ -481,7 +489,7 @@ export default function App() {
         {renaming !== null && (
           <RenameDialog
             session={renaming}
-            running={renaming.running || workspace.boundSessionIds.has(sessionKey(renaming))}
+            running={renaming.running || !!historyOwner(workspace.boundSessionStates, renaming)}
             onClose={() => setRenaming(null)}
             onSubmit={async (title) => {
               const result = await renameMutation.mutateAsync({

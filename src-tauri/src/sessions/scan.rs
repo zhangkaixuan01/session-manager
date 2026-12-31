@@ -1,6 +1,8 @@
 use super::cache::{content_revision, Cache, CachedFile};
 use super::live::{codex_activity, gemini_activity, live};
-use super::{basename, candidate, editable_title, mtime, session_excerpt, session_file_id, text};
+use super::{
+    basename, dialog::display_message, editable_title, mtime, session_excerpt, session_file_id,
+};
 use crate::db;
 use crate::model::{Provider, Result, Session};
 use crate::storage::{self, Roots};
@@ -126,7 +128,7 @@ pub(crate) fn scan_checked(
             // On first paint return the trusted header/registry identity right
             // away. Don't publish a stale excerpt while verifying rollbacks.
             let quick = deferred.is_some()
-                && provider == Provider::Codex
+                && provider != Provider::Gemini
                 && (st.len() > 8 * 1024 * 1024 || path.extension().is_some_and(|e| e == "zst"));
             let mut location = None;
             let mut warning = None;
@@ -336,7 +338,7 @@ fn scan_record(
     }
     .or_else(|_| storage::display_header(path))?;
     let compressed = path.extension().is_some_and(|e| e == "zst");
-    let tail = if compressed || quick {
+    let tail = if compressed || (quick && provider == Provider::Codex) {
         Vec::new()
     } else {
         storage::tail(path)?
@@ -345,28 +347,11 @@ fn scan_record(
     let mut cwd = None;
     let mut created = None;
     let mut first = None;
-    let mut head_assistant_summary = None;
-    let mut head_user_summary = None;
     for v in &head {
         created = created.or_else(|| storage::timestamp(&v["timestamp"]));
         if provider == Provider::Claude {
             id = id.or_else(|| v["sessionId"].as_str().map(str::to_owned));
             cwd = cwd.or_else(|| v["cwd"].as_str().map(str::to_owned));
-            if v["isMeta"] != true && v["isSidechain"] != true {
-                if v["type"] == "user" {
-                    let cand = candidate(provider, &text(&v["message"]["content"]));
-                    if first.is_none() {
-                        first.clone_from(&cand);
-                    }
-                    if cand.is_some() {
-                        head_user_summary = cand;
-                    }
-                } else if v["type"] == "assistant" {
-                    if let Some(cand) = candidate(provider, &text(&v["message"]["content"])) {
-                        head_assistant_summary = Some(cand);
-                    }
-                }
-            }
         } else {
             let p = &v["payload"];
             if v["type"] == "session_meta" {
@@ -380,21 +365,11 @@ fn scan_record(
                 cwd = p["cwd"].as_str().map(str::to_owned);
                 created = created.or_else(|| storage::timestamp(&p["timestamp"]));
             }
-            if v["type"] == "response_item" && p["type"] == "message" {
-                if p["role"] == "user" {
-                    let cand = candidate(provider, &text(&p["content"]));
-                    if first.is_none() {
-                        first.clone_from(&cand);
-                    }
-                    if cand.is_some() {
-                        head_user_summary = cand;
-                    }
-                } else if p["role"] == "assistant" {
-                    if let Some(cand) = candidate(provider, &text(&p["content"])) {
-                        head_assistant_summary = Some(cand);
-                    }
-                }
-            }
+        }
+        if first.is_none() && (!quick || provider == Provider::Claude) {
+            first = display_message(provider, v)
+                .filter(|m| m.role == "user")
+                .map(|m| m.text.clone());
         }
     }
     let id = id.or_else(|| session_file_id(path).map(str::to_owned));
@@ -411,56 +386,54 @@ fn scan_record(
         last = last.or_else(|| storage::timestamp(&v["timestamp"]));
         if provider == Provider::Claude {
             apply_claude_marker(v, &mut custom, &mut auto, &mut legacy, &mut relocated);
-            let kind = v["type"].as_str().unwrap_or_default();
-            if summary.is_none()
-                && (kind == "user" || kind == "assistant")
-                && v["isMeta"] != true
-                && v["isSidechain"] != true
-            {
-                summary = candidate(provider, &text(&v["message"]["content"]));
-            }
-        } else if summary.is_none()
-            && v["type"] == "response_item"
-            && v["payload"]["type"] == "message"
-            && matches!(v["payload"]["role"].as_str(), Some("user" | "assistant"))
-        {
-            summary = candidate(provider, &text(&v["payload"]["content"]));
+        }
+        if !quick && summary.is_none() {
+            summary = display_message(provider, v).map(|m| m.text.clone());
         }
     }
-    if provider == Provider::Claude && !compressed && (custom.is_none() || relocated.is_none()) {
+    if provider == Provider::Claude
+        && !quick
+        && !compressed
+        && (custom.is_none() || relocated.is_none())
+    {
         if let Ok(markers) = storage::claude_markers(path) {
             for v in markers.iter().rev() {
                 apply_claude_marker(v, &mut custom, &mut auto, &mut legacy, &mut relocated);
             }
         }
     }
-    if summary.is_none() {
-        summary = head_assistant_summary.or(head_user_summary);
-    }
-    // A legacy Codex rollback invalidates excerpts derived independently from head/tail.
-    if quick {
-        first = None;
-        summary = None;
-    } else if provider == Provider::Codex {
-        match check_codex_rollback(path, compressed, len, &tail)? {
-            RollbackCheck::Unchanged => {}
-            RollbackCheck::Replay => {
-                super::dialog::with_index(path, provider, &|| Ok(()), |idx| {
-                    warning.clone_from(&idx.warning);
-                    first = idx
-                        .visible
-                        .iter()
-                        .find(|m| m.role == "user")
-                        .map(|m| m.text.clone());
-                    summary = idx.visible.last().map(|m| m.text.clone());
-                    last = idx.visible.last().and_then(|m| m.ts).or(last);
-                    Ok(())
-                })?;
+    // Large histories return a header first. Resolve a buried last message
+    // through the shared, versioned index only on a cache miss.
+    if !quick {
+        let buried = summary.is_none() && (len > 256 * 1024 || compressed);
+        let compacted = provider == Provider::Codex
+            && first.is_none()
+            && head.iter().chain(&tail).any(|v| v["type"] == "compacted");
+        if buried
+            || compacted
+            || (provider == Provider::Codex
+                && matches!(
+                    check_codex_rollback(path, compressed, len, &tail)?,
+                    RollbackCheck::Replay
+                ))
+        {
+            if let Err(err) = super::dialog::with_index(path, provider, &|| Ok(()), |idx| {
+                warning.clone_from(&idx.warning);
+                first = idx
+                    .visible
+                    .iter()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.text.clone());
+                summary = idx.visible.last().map(|m| m.text.clone());
+                last = idx.visible.last().and_then(|m| m.ts).or(last);
+                Ok(())
+            }) {
+                *warning = Some(err);
             }
-        }
-        if warning.is_some() {
-            first = None;
-            summary = None;
+            if warning.is_some() {
+                first = None;
+                summary = None;
+            }
         }
     }
     cwd = relocated.or(cwd);
@@ -559,7 +532,7 @@ mod tests {
                 assert_eq!(session.title.as_deref(), Some(caption));
                 assert_eq!(session.summary.as_deref(), Some(caption));
                 assert_eq!(
-                    candidate(provider, &prompt).as_deref(),
+                    crate::sessions::candidate(provider, &prompt).as_deref(),
                     Some(prompt.as_str())
                 );
                 let preview = crate::sessions::preview(&path, provider).unwrap();

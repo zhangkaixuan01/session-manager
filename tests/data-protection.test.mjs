@@ -152,6 +152,7 @@ function mockDesktop({ name, os }) {
         return
       }
       if (cmd === 'load_todos') {
+        if (name === 'todo-interrupted') return JSON.parse(sessionStorage.getItem('committed') || '[]')
         if (name === 'todo-invalid-cache') {
           const valid = {
             id: 'first',
@@ -992,4 +993,63 @@ scenario('keyboard-buttons', async (p, ed) => {
   await p.keyboard.press('Tab')
   await p.keyboard.press('Space')
   await p.locator('[role=checkbox][aria-checked=true]').waitFor()
+})
+
+scenario('todo-interrupted', async (p) => {
+  const add = p.getByPlaceholder('添加今日待办…')
+  await add.waitFor()
+  await p.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, a) => {
+      if (cmd === 'save_todos' && a.items.length) await new Promise((resolve) => {
+        state.finish = resolve
+        sessionStorage.setItem('committed', JSON.stringify(a.items))
+      })
+      return invoke(cmd, a)
+    }
+  })
+  await add.fill('已写入但未确认')
+  await add.press('Enter')
+  await p.waitForFunction(() => !!state.finish)
+  await add.fill('尚未写入')
+  await add.press('Enter')
+  await add.fill('下一条草稿')
+  const ids = await p.evaluate(() => JSON.parse(localStorage.getItem('sm-pending-todos-v1')).map(t => t.id))
+  await p.reload()
+  await p.waitForFunction(() => state.saved?.length === 2)
+  assert.deepEqual(await p.evaluate(() => state.saved.map(t => t.id)), ids)
+  assert.equal(await add.inputValue(), '下一条草稿')
+  assert.equal(await p.evaluate(() => localStorage.getItem('sm-pending-todos-v1')), null)
+})
+
+scenario('delayed-doc', async (p, ed) => {
+  await ed.waitFor()
+  await p.evaluate(() => {
+    let n = 0
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, a) => {
+      if (cmd === 'pick_doc_files') return [++n === 1 ? '/demo/slow.md' : '/demo/fast.md']
+      if (cmd === 'read_doc_file') {
+        if (a.path.endsWith('slow.md')) await new Promise((r) => { state.slowDone = r })
+        return { ...await invoke(cmd, a), path: a.path, content: a.path }
+      }
+      return invoke(cmd, a)
+    }
+  })
+  const open = async () => {
+    await p.getByTitle('新建或打开文件').click()
+    await p.getByText('打开本地文件…', { exact: true }).click()
+  }
+  await open()
+  await p.waitForFunction(() => !!state.slowDone)
+  await open()
+  await p.waitForFunction(() =>
+    [...document.querySelectorAll('textarea.font-mono')].some(x => x.value === '/demo/fast.md')
+  )
+  await ed.fill('fast work')
+  await ed.press('End')
+  await p.evaluate(() => state.slowDone())
+  await p.getByText('slow.md', { exact: true }).first().waitFor()
+  await p.keyboard.type('!')
+  assert.equal(await ed.inputValue(), 'fast work!')
 })

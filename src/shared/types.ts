@@ -64,6 +64,9 @@ export interface PreviewResult {
     total: number
     revision: string
     split: boolean
+    continuations?: number[]
+    continuesAfter?: boolean
+    recovered?: boolean
     previousMatch?: number | null
     nextMatch?: number | null
   }
@@ -177,6 +180,8 @@ export type PaneStatusSignal =
   | 'error' | 'done' | 'ack' | 'shell' | 'prompt' | 'resume' | 'cancelled' | 'recovered' | 'quiet'
 
 export interface BoundSessionLiveState {
+  boundSourcePath?: string | null
+  cwd?: string | null
   paneId: string
   collapsed?: boolean
   status: PaneRuntimeStatus

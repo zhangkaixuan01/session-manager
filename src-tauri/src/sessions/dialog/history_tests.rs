@@ -159,6 +159,16 @@ fn pages_cover_all_text_and_refuse_cross_revision_stitching() {
     loop {
         let meta = page.page.unwrap();
         assert!(meta.split);
+        assert_eq!(
+            meta.continues_after,
+            meta.end > 644 && meta.end < meta.total
+        );
+        for index in 0..page.messages.len() {
+            assert_eq!(
+                meta.continuations.contains(&index),
+                meta.start + index > 644
+            );
+        }
         assert_eq!(meta.end - meta.start, page.messages.len());
         assert!(page.messages.iter().map(|m| m.text.len()).sum::<usize>() <= 256 * 1024);
         actual.extend(page.messages.into_iter().rev().map(|m| m.text));
@@ -412,4 +422,151 @@ fn header_only_first_paint_never_caches_a_partial_or_withdrawn_excerpt() {
         backend.list_initial(Provider::Codex, &mut storage::ScanIssues::default());
     assert!(!pending);
     assert_eq!(again[0].summary.as_deref(), Some("verified"));
+}
+
+#[test]
+fn codex_keeps_multiline_requests_and_assistant_markdown_in_search_and_export() {
+    let f = Fixture::new(Provider::Codex);
+    let request =
+        "# Context from my IDE setup:\n## My request for Codex: first\n  keep-second\n\nthird";
+    storage::write_new(
+        &f.path,
+        &[
+            f.header(),
+            f.row(0, "user", "# AGENTS.md injected rules"),
+            f.row(1, "user", request),
+            f.row(2, "assistant", "# AGENTS.md\n\nkeep-model-answer"),
+        ],
+    )
+    .unwrap();
+    let view = f.read();
+    assert_eq!(view.messages.len(), 2);
+    assert_eq!(view.messages[0].text, "first\n  keep-second\n\nthird");
+    for word in ["keep-second", "keep-model-answer"] {
+        assert!(f.export().contains(word));
+        assert_eq!(crate::sessions::search_contents(&f.roots, word).len(), 1);
+    }
+}
+
+#[test]
+fn compacted_context_is_fallback_only_and_never_fresh_reply_evidence() {
+    let f = Fixture::new(Provider::Codex);
+    let compacted = json!({"type":"compacted","payload":{"replacement_history":[
+        {"type":"message","role":"user","content":"before-question"},
+        {"type":"message","role":"assistant","content":"before-answer"},
+        {"type":"message","role":"user","content":"remove-question"},
+        {"type":"message","role":"assistant","content":"remove-answer"}
+    ]}});
+    storage::write_new(&f.path, &[f.header(), compacted.clone()]).unwrap();
+    assert_eq!(f.read().messages.len(), 4);
+    assert!(f.read().page.unwrap().recovered);
+    assert!(f
+        .args()
+        .read_latest_turn(&f.roots)
+        .unwrap()
+        .messages
+        .is_empty());
+    assert_eq!(
+        crate::sessions::search_contents(&f.roots, "before-answer").len(),
+        1
+    );
+    storage::append(
+        &f.path,
+        &json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}),
+    )
+    .unwrap();
+    storage::append(&f.path, &f.row(6, "user", "next")).unwrap();
+    storage::append(&f.path, &compacted).unwrap();
+    storage::append(&f.path, &f.row(7, "assistant", "after")).unwrap();
+    let view = f.read();
+    assert_eq!(
+        view.messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        ["before-question", "before-answer", "next", "after"]
+    );
+    assert!(!f.export().contains("remove-answer"));
+    assert_eq!(
+        f.args().read_latest_turn(&f.roots).unwrap().messages.len(),
+        2
+    );
+}
+
+#[test]
+fn sidebar_summary_skips_internal_records_and_recovers_buried_answers() {
+    for provider in [Provider::Claude, Provider::Codex, Provider::Gemini] {
+        let f = Fixture::new(provider);
+        let mut rows = vec![
+            f.header(),
+            f.row(1, "user", "question"),
+            f.row(2, "assistant", "old"),
+        ];
+        if provider != Provider::Gemini {
+            rows.extend((0..50).map(|_| json!({"type":"progress"})));
+        }
+        rows.push(f.row(3, "assistant", "latest reply"));
+        if provider == Provider::Gemini {
+            rows.push(f.row(4, "user", "/quit"));
+        } else {
+            rows.push(json!({"type":"progress","data":"z".repeat(270_000)}));
+            rows.push(json!({"type":"user","isCompactSummary":true,"message":{"content":"internal summary"}}));
+        }
+        storage::write_new(&f.path, &rows).unwrap();
+        let b = crate::Backend::new(f.roots.clone());
+        let list = b.list(provider);
+        assert_eq!(
+            list[0].summary.as_deref(),
+            Some("latest reply"),
+            "{provider:?}"
+        );
+        assert_eq!(f.read().messages.last().unwrap().text, "latest reply");
+    }
+}
+
+#[test]
+fn a_cancelled_read_does_not_publish_an_incomplete_index() {
+    let f = Fixture::new(Provider::Codex);
+    let mut rows = vec![f.header()];
+    rows.extend((0..256).map(|n| f.row(n, "user", &format!("message-{n}"))));
+    storage::write_new(&f.path, &rows).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = f
+        .args()
+        .read_page_checked(&f.roots, &PageRequest::default(), &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() > 20 {
+                Err("cancelled".into())
+            } else {
+                Ok(())
+            }
+        });
+    assert_eq!(cancelled.err().as_deref(), Some("cancelled"));
+    let page = f.read();
+    assert_eq!(page.page.unwrap().total, 256);
+    assert_eq!(page.messages.last().unwrap().text, "message-255");
+}
+
+#[test]
+fn fully_withdrawn_compacted_history_is_not_recovered_again() {
+    let f = Fixture::new(Provider::Codex);
+    let compacted = json!({"type":"compacted","payload":{"replacement_history":[
+        {"type":"message","role":"user","content":"withdrawn"},
+        {"type":"message","role":"assistant","content":"withdrawn answer"}
+    ]}});
+    storage::write_new(
+        &f.path,
+        &[
+            f.header(),
+            compacted.clone(),
+            json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}),
+            compacted,
+            f.row(7, "user", "new request"),
+        ],
+    )
+    .unwrap();
+    let page = f.read();
+    assert!(!page.page.unwrap().recovered);
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].text, "new request");
 }

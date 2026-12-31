@@ -124,6 +124,7 @@ pub fn build_app() -> tauri::App<tauri::Wry> {
             commands::history::rename_session,
             commands::history::delete_session,
             commands::history::preview_session,
+            commands::history::cancel_preview,
             commands::history::search_session_contents,
             commands::history::cancel_session_search,
             commands::history::export_session,

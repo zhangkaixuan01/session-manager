@@ -194,7 +194,13 @@ export function mintTodoId(): string {
   return `todo-${Date.now()}-${todoSeq}`
 }
 
-export function addDailyTodo(prev: TodoItem[], trimmed: string, targetDate: string, now: number) {
+export function addDailyTodo(
+  prev: TodoItem[],
+  trimmed: string,
+  targetDate: string,
+  now: number,
+  id = mintTodoId()
+) {
   let maxOrder = now - 1000
   for (const it of prev) {
     if (!it.completed && it.activeDate === targetDate) {
@@ -202,7 +208,7 @@ export function addDailyTodo(prev: TodoItem[], trimmed: string, targetDate: stri
     }
   }
   const entry: TodoItem = {
-    id: mintTodoId(),
+    id,
     text: trimmed,
     activeDate: targetDate,
     createdDate: targetDate,

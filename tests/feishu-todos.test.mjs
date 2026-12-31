@@ -525,3 +525,18 @@ test('permission buttons stay neutral and text options retain full context and v
   assert.equal(stale.card, null)
   assert.doesNotMatch(stale.fallback, /允许一次|printf hello/)
 })
+
+test('routing accepts full-width addresses without changing task text or escaping near misses', () => {
+  for (const input of ['＃1 你好＃１', '#１ 你好＃１', '＃１　你好＃１']) {
+    assert.deepEqual(parseCommand(input), { kind: 'direct', number: 1, text: '你好＃１', once: false })
+  }
+  assert.deepEqual(parseCommand('仅发 ＃１２ 任务３'), { kind: 'direct', number: 12, text: '任务３', once: true })
+  assert.deepEqual(parseCommand('切换到 ＃１'), { kind: 'direct', number: 1, once: false })
+  assert.deepEqual(parseCommand('正文 ＃１ 原文'), { kind: 'task', text: '＃１ 原文' })
+  assert.deepEqual(parseCommand('＃１ esc'), { kind: 'stop', number: 1 })
+  assert.deepEqual(parseCommand('＃＃'), { kind: 'list' })
+  for (const s of ['＃１检查', '#-1 任务', '＃＋２ 任务', '仅发 ＃１', '＃ ２ 你好', '选择 ＃３ 这段', '切换到 #1 并执行', '待办，开会'])
+    assert.ok(['ambiguous','malformed'].includes(parseCommand(s).kind),s)
+  for (const s of ['切换到开发分支', '文档 ＃１２', '仅发送摘要', '１２３个例子', '切换' + ' '.repeat(8000) + '分支', '# 标题'])
+    assert.deepEqual(parseCommand(s), { kind: 'task', text: s })
+})

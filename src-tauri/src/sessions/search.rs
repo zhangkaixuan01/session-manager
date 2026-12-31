@@ -23,10 +23,10 @@ use std::{
 };
 
 #[derive(Default)]
-struct SearchSlot(Mutex<Option<(String, Arc<AtomicBool>)>>);
+pub(crate) struct SearchSlot(Mutex<Option<(String, Arc<AtomicBool>)>>);
 
 impl SearchSlot {
-    fn begin(&self, id: String) -> Arc<AtomicBool> {
+    pub(crate) fn begin(&self, id: String) -> Arc<AtomicBool> {
         let token = Arc::new(AtomicBool::new(false));
         if let Ok(mut slot) = self.0.lock() {
             if let Some((_, previous)) = slot.replace((id, token.clone())) {
@@ -36,7 +36,7 @@ impl SearchSlot {
         token
     }
 
-    fn cancel(&self, id: &str) {
+    pub(crate) fn cancel(&self, id: &str) {
         if let Ok(mut slot) = self.0.lock() {
             if slot.as_ref().is_some_and(|(active, _)| active == id) {
                 if let Some((_, current)) = slot.take() {

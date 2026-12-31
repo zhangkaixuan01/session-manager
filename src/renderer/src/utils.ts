@@ -101,6 +101,24 @@ export function historyKey(s: Pick<SessionMeta, 'providerId' | 'sessionId' | 'so
   return sessionKey(s) + ':' + s.sourcePath
 }
 
+// A provider ID locks a single writer. Display state belongs to a particular file.
+export function differentHistory(
+  owner: { boundSourcePath?: string | null; cwd?: string | null },
+  sourcePath?: string | null,
+  projectDir?: string | null
+) {
+  if (owner.boundSourcePath && sourcePath) return owner.boundSourcePath !== sourcePath
+  return Boolean(owner.cwd && projectDir && owner.cwd !== projectDir)
+}
+
+export function historyOwner(
+  states: ReadonlyMap<string, BoundSessionLiveState> | undefined,
+  s: Pick<SessionMeta, 'providerId' | 'sessionId' | 'sourcePath'> & { projectDir?: string | null }
+) {
+  const state = states?.get(sessionKey(s))
+  return state && !differentHistory(state, s.sourcePath, s.projectDir) ? state : undefined
+}
+
 export function cleanDirectory(dir: string) {
   // Whitespace can be part of a real directory name. Never change its target.
   if (!dir.trim()) return ''
@@ -212,7 +230,7 @@ export function groupByProject(
       map.set(key, g)
     }
     g.count++
-    const liveState = boundStates?.get(sessionKey(s))
+    const liveState = historyOwner(boundStates, s)
     if (liveState?.attention === 'needs-input') {
       g.needsInputCount++
     }

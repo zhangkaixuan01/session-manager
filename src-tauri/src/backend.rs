@@ -49,13 +49,24 @@ impl FileArgs {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn read_page(
         &self,
         roots: &storage::Roots,
         request: &sessions::PageRequest,
     ) -> Result<crate::model::Preview> {
+        self.read_page_checked(roots, request, &|| Ok(()))
+    }
+
+    pub(crate) fn read_page_checked(
+        &self,
+        roots: &storage::Roots,
+        request: &sessions::PageRequest,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<crate::model::Preview> {
+        check()?;
         self.read_verified(roots, false, |path| {
-            sessions::preview_page(path, self.provider_id, request)
+            sessions::preview_page(path, self.provider_id, request, check)
         })
     }
 

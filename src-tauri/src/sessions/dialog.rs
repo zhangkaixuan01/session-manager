@@ -5,6 +5,7 @@ mod page;
 use crate::model::{Preview, Provider, Result};
 use crate::remote_reply::{bounded_reply, REPLY_BYTES};
 pub(super) use cache::with_index;
+pub(super) use index::display_message;
 use index::Index;
 pub(crate) use page::PageRequest;
 use std::path::Path;
@@ -69,8 +70,12 @@ pub(crate) fn preview_page(
     path: &Path,
     provider: Provider,
     request: &PageRequest,
+    check: &dyn Fn() -> Result<()>,
 ) -> Result<Preview> {
-    with_index(path, provider, &|| Ok(()), |idx| idx.page(request))
+    with_index(path, provider, check, |idx| {
+        check()?;
+        idx.page(request)
+    })
 }
 
 // The remote task reader needs the last question plus its final answer, even

@@ -79,7 +79,14 @@ export const api = {
   deleteSession: (args: FileArgs, confirmed?: string) =>
     invoke<DeleteResult>('delete_session', { args, confirmed }),
 
-  previewSession: (args: FileArgs, page: PreviewRequest = {}) => invoke<PreviewResult>('preview_session', { args, page }),
+  previewSession: (args: FileArgs, page: PreviewRequest = {}, signal?: AbortSignal) => {
+    if (signal?.aborted) return Promise.reject<PreviewResult>(signal.reason)
+    const requestId = String(++searchSequence)
+    const cancel = () => { void invoke('cancel_preview', { requestId }).catch(() => {}) }
+    signal?.addEventListener('abort', cancel, { once: true })
+    return invoke<PreviewResult>('preview_session', { args, page, requestId })
+      .finally(() => signal?.removeEventListener('abort', cancel))
+  },
   latestTurn: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args, latestTurn: true }),
 
   exportSession: (args: FileArgs) => invoke<number | null>('export_session', { args }),

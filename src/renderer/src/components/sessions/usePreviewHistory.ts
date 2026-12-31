@@ -17,6 +17,7 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
   const anchor = useRef<Anchor | null>(null)
   const lastTop = useRef(0)
   const pending = useRef(0)
+  const fetchingPage = useRef<AbortController | null>(null)
   const generation = useRef(0)
   const [window, setWindow] = useState<HistoryWindow>()
   const [busy, setBusy] = useState<Direction>()
@@ -25,11 +26,11 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
 
   const query = useQuery({
     queryKey: [...previewKey(session), keyword],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const position = anchor.current
       const resume =
         position && !position.bottom && position.keyword === keyword ? position.start : undefined
-      return api.previewSession(historyFile(session!), { keyword, resume })
+      return api.previewSession(historyFile(session!), { keyword, resume }, signal)
     },
     enabled: session !== null,
     // Opening the drawer must check disk even between two list polls.
@@ -52,7 +53,20 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
       })),
     [pages]
   )
-  const messages = useMemo(() => base && pages.flatMap((page) => page.messages), [base, pages])
+  const messages = useMemo(() => {
+    if (!base) return
+    const joined: PreviewResult['messages'] = []
+    for (const page of pages) {
+      const continued = new Set(page.page?.continuations)
+      page.messages.forEach((msg, i) => {
+        const prev = joined.at(-1)
+        if (continued.has(i) && prev && prev.role === msg.role)
+          joined[joined.length - 1] = { ...prev, text: prev.text + msg.text }
+        else joined.push(msg)
+      })
+    }
+    return joined
+  }, [base, pages])
   const first = pages[0]?.page
   const last = pages.at(-1)?.page
   const earlier = first?.start ?? 0
@@ -83,11 +97,15 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
     pending.current = 0
     setBusy(undefined)
     setError('')
-    setWindow(undefined)
     return () => {
       generation.current++
+      fetchingPage.current?.abort()
+      fetchingPage.current = null
     }
   }, [base, keyword, query.dataUpdatedAt])
+
+  // An unchanged refresh clears transient errors, but keeps the loaded pages.
+  useLayoutEffect(() => setWindow(undefined), [base, keyword])
 
   useLayoutEffect(() => {
     const el = viewport.current
@@ -107,7 +125,10 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
   }, [pages, keyword])
 
   const load = async (direction: Direction) => {
-    if (!session || !base || !first || !last || pending.current) return
+    if (!session || !base || !first || !last || pending.current || query.isFetching) return
+    const startTop = viewport.current?.scrollTop
+    const controller = new AbortController()
+    fetchingPage.current = controller
     const token = ++generation.current
     pending.current = token
     setBusy(direction)
@@ -125,7 +146,7 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
                 : direction === 'first'
                   ? { after: 0 }
                   : { latest: true }
-      const page = await api.previewSession(historyFile(session), { ...cursor, keyword })
+      const page = await api.previewSession(historyFile(session), { ...cursor, keyword }, controller.signal)
       if (generation.current !== token) return
       if (
         !page.page ||
@@ -134,7 +155,19 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
       ) {
         throw new Error('历史记录已变化，请刷新后继续翻阅')
       }
-      if (viewport.current) remember(viewport.current)
+      const el = viewport.current
+      if (el) {
+        remember(el)
+        // The reader may have reversed direction during I/O. Never evict
+        // even a partially visible block to finish an obsolete edge load.
+        if (pages.length >= maxPages && el.scrollTop !== startTop &&
+          (direction === 'older' || direction === 'newer')) {
+          const evicted = direction === 'older' ? last.start : first.start
+          const box = el.querySelector('[data-history-start="' + evicted + '"]')?.getBoundingClientRect()
+          const rect = el.getBoundingClientRect()
+          if (box && box.bottom > rect.top && box.top < rect.bottom) return
+        }
+      }
       const next =
         direction === 'older'
           ? [page, ...pages].slice(0, maxPages)
@@ -146,6 +179,7 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
       if (generation.current === token) setError(String(e))
     } finally {
       if (generation.current === token) {
+        fetchingPage.current = null
         pending.current = 0
         setBusy(undefined)
       }
@@ -180,7 +214,7 @@ export function usePreviewHistory(session: SessionMeta | null, keyword?: string)
     earlier,
     later,
     error,
-    busy,
+    busy: busy || query.isFetching,
     seek:
       jump === 'previousMatch'
         ? ('last' as const)

@@ -30,7 +30,11 @@ import { useBoundSessions } from './workspace/useBoundSessions'
 export { DEFAULT_TERMINAL_FONT_SIZE } from './workspace/workspaceStorage'
 export type { CreatePaneInput } from './workspace/usePaneLifecycle'
 
-export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = false) {
+export function useTerminalWorkspace(
+  defaultHomeDir?: string | null,
+  isMac = false,
+  onConflict?: (kind: 'info', message: string) => void
+) {
   const initial = useMemo(() => loadInitialWorkspace(), [])
   const [layout, setLayout] = useState<SplitLayoutNode | null>(initial.layout)
   const [panes, setPanes] = useState<Record<string, TerminalPaneModel>>(initial.panes)
@@ -204,6 +208,7 @@ export function useTerminalWorkspace(defaultHomeDir?: string | null, isMac = fal
     updatePaneMeta,
     restartPane
   } = usePaneLifecycle({
+    onConflict,
     isMac,
     setLayout,
     setPanes,
