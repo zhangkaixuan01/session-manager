@@ -297,6 +297,19 @@ async function setup(browser, scenario) {
           }
         }
         if (cmd === 'app_info') state.scans = (state.scans || 0) + 1
+        if (cmd === 'list_sessions' && s === 'deferred Codex summaries' && a.providerId === 'codex') {
+          state.passes ??= []
+          state.passes.push(a.quick)
+          if (!a.quick) await new Promise((resolve) => (state.finishList = resolve))
+          return {
+            sessions: [{
+              providerId: 'codex', sessionId: 'example', sourcePath: '/demo/example.jsonl',
+              title: '待核实的摘要', projectDir: '/demo', createdAt: 1, lastActiveAt: 2,
+              summary: a.quick ? null : '已核实的末轮', archived: false, running: false
+            }],
+            pending: a.quick, issues: { count: 0, first: null }
+          }
+        }
         if (cmd === 'list_sessions' && s === 'late-list' && a.providerId === 'claude') {
           if (!state.resolveList) await new Promise((resolve) => (state.resolveList = resolve))
         }

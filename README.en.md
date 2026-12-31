@@ -20,13 +20,13 @@ Search local history, switch CLIs mid-conversation and follow tasks from your ph
 
 One CLI is enough to get started. Session Manager reads your existing local histories. To start or resume a conversation, install and sign in to the corresponding CLI. Each CLI uses its own account, permissions and usage limits.
 
-| Download [v1.3.6](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.6) | Installation |
+| Download [v1.3.7](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.7) | Installation |
 | --- | --- |
-| [Windows x64 installer](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/session-manager-1.3.6-x64.exe) | The installer downloads WebView2 if needed. |
-| [Windows x64 portable](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/session-manager-portable-1.3.6.exe) | Run directly with WebView2 installed. |
-| [macOS · Apple Silicon](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/Session.Manager_1.3.6_aarch64.dmg) | Open the disk image and drag the app to Applications. |
+| [Windows x64 installer](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/session-manager-1.3.7-x64.exe) | The installer downloads WebView2 if needed. |
+| [Windows x64 portable](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/session-manager-portable-1.3.7.exe) | Run directly with WebView2 installed. |
+| [macOS · Apple Silicon](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/Session.Manager_1.3.7_aarch64.dmg) | Open the disk image and drag the app to Applications. |
 
-[SHA-256 checksums](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/SHA256SUMS.txt) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 checksums](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.7/SHA256SUMS.txt) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/zhangkaixuan01/session-manager/releases)
 
 The macOS app is ad-hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before reviewing the options in System Settings → Privacy & Security. On Intel Macs, [build from source](#build-from-source).
 

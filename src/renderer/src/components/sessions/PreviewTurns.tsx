@@ -5,7 +5,7 @@ import { formatTime, providerShortLabel } from '../../utils'
 import { ProviderLogo } from '../ProviderLogo'
 import { MarkdownContent } from '../MarkdownRenderer'
 
-interface MessageTurnGroup {
+export interface MessageTurnGroup {
   role: 'user' | 'assistant'
   ts: number | null
   steps: PreviewMessage[]

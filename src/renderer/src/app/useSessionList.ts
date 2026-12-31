@@ -54,8 +54,8 @@ export function useSessionList({
   })
   const codexQuery = useQuery({
     queryKey: ['sessions', 'codex'],
-    queryFn: () => api.listSessions('codex'),
-    refetchInterval: 15_000,
+    queryFn: () => api.listSessions('codex', !queryClient.getQueryData(['sessions', 'codex'])),
+    refetchInterval: (query) => query.state.data?.pending ? 150 : 15_000,
     refetchIntervalInBackground: false
   })
   const geminiQuery = useQuery({

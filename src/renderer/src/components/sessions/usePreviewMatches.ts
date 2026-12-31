@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useState } from 'react'
 
 type Chunk = { node: Text; start: number }
 type Line = { chunks: Chunk[]; text: string }
@@ -45,8 +45,11 @@ function rangeFor({ line, start, end }: Match) {
 export function usePreviewMatches(
   viewport: React.RefObject<HTMLDivElement | null>,
   keyword: string | undefined,
-  messages: unknown
+  messages: unknown,
+  remember: (el: HTMLDivElement) => void,
+  seek?: 'first' | 'last'
 ) {
+  const rememberReveal = useEffectEvent(remember)
   const [{ hits, index, reveal }, setSelection] = useState<Selection>({
     hits: [],
     index: -1,
@@ -59,11 +62,29 @@ export function usePreviewMatches(
       // A new revision briefly unmounts the text. Drop the DOM references,
       // but keep the reader's position until the new text has been measured.
       if (!messages) return { ...previous, hits: [] }
-      const reveal = previous.keyword !== keyword || previous.index < 0
+      const reveal = !!seek || previous.keyword !== keyword || previous.index < 0
       const last = next.length - 1
-      return { hits: next, keyword, index: reveal ? last : Math.min(previous.index, last), reveal }
+      const selected = previous.hits[previous.index]
+      // Prepending a page changes indices. Preserve the same rendered hit
+      // wherever its text node survived the update.
+      const retained =
+        selected && !reveal
+          ? next.findIndex(
+              (match) =>
+                match.line.chunks[0].node === selected.line.chunks[0].node &&
+                match.start === selected.start
+            )
+          : -1
+      const index = reveal
+        ? seek === 'first' && last >= 0
+          ? 0
+          : last
+        : retained >= 0
+          ? retained
+          : Math.min(previous.index, last)
+      return { hits: next, keyword, index, reveal }
     })
-  }, [keyword, messages, viewport])
+  }, [keyword, messages, viewport, seek])
   const active = hits[index]
   useLayoutEffect(() => {
     const el = viewport.current
@@ -78,6 +99,8 @@ export function usePreviewMatches(
     if (reveal) {
       const box = range.getBoundingClientRect()
       el.scrollTop += box.top - el.getBoundingClientRect().top - el.clientHeight * 0.35
+      // A jump to a hit at a page edge isn't an attempt to scroll past it.
+      rememberReveal(el)
       const pre = range.startContainer.parentElement!.closest('pre')
       if (pre) pre.scrollLeft += box.left - pre.getBoundingClientRect().left - 16
     }

@@ -216,7 +216,7 @@ fn review_oversized_line_search_and_preview() {
     )
     .unwrap();
     let pv = sessions::preview(&p2, Provider::Claude).unwrap();
-    assert!(pv.warning.is_some() && pv.messages.len() == 2 && pv.messages[1].text == "tailmessage");
+    assert!(pv.warning.is_none() && pv.messages.len() == 2 && pv.messages[1].text == "tailmessage");
 }
 
 #[test]

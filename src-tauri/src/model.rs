@@ -50,11 +50,25 @@ pub struct PreviewMessage {
     pub text: String,
 }
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRange {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+    pub revision: String,
+    pub split: bool,
+    pub previous_match: Option<usize>,
+    pub next_match: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Preview {
     #[serde(skip)]
     pub session_id: Option<String>,
     pub warning: Option<String>,
     pub messages: Vec<PreviewMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PreviewRange>,
     pub truncated: bool,
 }
 

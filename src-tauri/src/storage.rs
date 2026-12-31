@@ -1,3 +1,5 @@
+mod transcript;
+pub(crate) use transcript::{display_header, Checkpoint, TranscriptRows};
 mod records;
 pub use records::{
     claude_markers, head, head_skipping, history, read_lines, reader, strict_history, tail,

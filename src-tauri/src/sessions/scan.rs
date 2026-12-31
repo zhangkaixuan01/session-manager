@@ -67,6 +67,7 @@ pub fn scan_with_known_dirs(
         overrides,
         known_dirs,
         &mut storage::ScanIssues::default(),
+        None,
     )
 }
 
@@ -77,6 +78,7 @@ pub(crate) fn scan_checked(
     overrides: &HashMap<String, (String, bool)>,
     known_dirs: &[String],
     issues: &mut storage::ScanIssues,
+    mut deferred: Option<&mut bool>,
 ) -> Vec<Session> {
     let titles = if provider == Provider::Codex {
         db::titles_cached(roots, &mut cache.codex_titles)
@@ -115,11 +117,17 @@ pub(crate) fn scan_checked(
             }
         };
         let revision = content_revision(&st);
+        let mut temporary = None;
         if cache
             .entries
             .get(&path)
             .is_none_or(|e| e.revision != revision)
         {
+            // On first paint return the trusted header/registry identity right
+            // away. Don't publish a stale excerpt while verifying rollbacks.
+            let quick = deferred.is_some()
+                && provider == Provider::Codex
+                && (st.len() > 8 * 1024 * 1024 || path.extension().is_some_and(|e| e == "zst"));
             let mut location = None;
             let mut warning = None;
             let scanned = if let Some(resolver) = gemini_resolver.as_mut() {
@@ -130,20 +138,25 @@ pub(crate) fn scan_checked(
                     &mut warning,
                 )
             } else {
-                scan_record(&path, provider, st.len(), &mut warning)
+                scan_record(&path, provider, st.len(), &mut warning, quick)
             };
             match scanned {
                 Ok(session) => {
-                    cache.entries.insert(
-                        path.clone(),
-                        CachedFile {
-                            revision,
-                            session,
-                            location,
-                            warning,
-                        },
-                    );
-                    cache.dirty = true;
+                    let item = CachedFile {
+                        revision,
+                        session,
+                        location,
+                        warning,
+                    };
+                    if quick {
+                        if let Some(flag) = deferred.as_mut() {
+                            **flag = true;
+                        }
+                        temporary = Some(item);
+                    } else {
+                        cache.entries.insert(path.clone(), item);
+                        cache.dirty = true;
+                    }
                 }
                 Err(e) => {
                     issues.record(&path, e);
@@ -151,7 +164,7 @@ pub(crate) fn scan_checked(
                 }
             }
         }
-        let entry = &cache.entries[&path];
+        let entry = temporary.as_ref().unwrap_or_else(|| &cache.entries[&path]);
         if let Some(warning) = &entry.warning {
             issues.record(&path, warning);
         }
@@ -249,13 +262,12 @@ fn apply_claude_marker(
 
 pub(super) fn scan_file(path: &Path, provider: Provider) -> Result<Option<Session>> {
     let len = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    scan_record(path, provider, len, &mut None)
+    scan_record(path, provider, len, &mut None, false)
 }
 
 enum RollbackCheck {
     Unchanged,
     Replay,
-    TooLarge,
 }
 
 // storage::tail already decodes the entire short JSONL file. In a longer
@@ -268,19 +280,17 @@ fn check_codex_rollback(
     len: u64,
     tail: &[Value],
 ) -> Result<RollbackCheck> {
-    if !compressed {
-        if len > storage::MAX_HISTORY {
-            return Ok(RollbackCheck::TooLarge);
-        }
-        if tail
-            .iter()
-            .any(|r| r["type"] == "event_msg" && r["payload"]["type"] == "thread_rolled_back")
-        {
-            return Ok(RollbackCheck::Replay);
-        }
-        if len <= 256 * 1024 {
-            return Ok(RollbackCheck::Unchanged);
-        }
+    if compressed || len > storage::MAX_HISTORY {
+        return Ok(RollbackCheck::Replay);
+    }
+    if tail
+        .iter()
+        .any(|r| r["type"] == "event_msg" && r["payload"]["type"] == "thread_rolled_back")
+    {
+        return Ok(RollbackCheck::Replay);
+    }
+    if len <= 256 * 1024 {
+        return Ok(RollbackCheck::Unchanged);
     }
     static MARKER: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
         regex::bytes::Regex::new(r#"(?-u)"thread_rolled_back"|\\u00[567]"#)
@@ -296,7 +306,7 @@ fn check_codex_rollback(
             return Ok(RollbackCheck::Unchanged);
         }
         if input.limit() == 0 {
-            return Ok(RollbackCheck::TooLarge);
+            return Ok(RollbackCheck::Replay);
         }
         let end = carry + n;
         if MARKER.is_match(&chunk[..end]) {
@@ -312,6 +322,7 @@ fn scan_record(
     provider: Provider,
     len: u64,
     warning: &mut Option<String>,
+    quick: bool,
 ) -> Result<Option<Session>> {
     let head = if provider == Provider::Claude {
         storage::head_skipping(
@@ -319,12 +330,13 @@ fn scan_record(
             40,
             "{\"type\":\"file-history-snapshot\"",
             2 * 1024 * 1024,
-        )?
+        )
     } else {
-        storage::head(path, 40)?
-    };
+        storage::head(path, 40)
+    }
+    .or_else(|_| storage::display_header(path))?;
     let compressed = path.extension().is_some_and(|e| e == "zst");
-    let tail = if compressed {
+    let tail = if compressed || quick {
         Vec::new()
     } else {
         storage::tail(path)?
@@ -426,21 +438,24 @@ fn scan_record(
         summary = head_assistant_summary.or(head_user_summary);
     }
     // A legacy Codex rollback invalidates excerpts derived independently from head/tail.
-    if provider == Provider::Codex {
+    if quick {
+        first = None;
+        summary = None;
+    } else if provider == Provider::Codex {
         match check_codex_rollback(path, compressed, len, &tail)? {
             RollbackCheck::Unchanged => {}
             RollbackCheck::Replay => {
-                let visible = super::dialog(path, provider, true)?;
-                *warning = visible.warning;
-                first = visible
-                    .messages
-                    .iter()
-                    .find(|m| m.role == "user")
-                    .map(|m| m.text.clone());
-                summary = visible.messages.last().map(|m| m.text.clone());
-            }
-            RollbackCheck::TooLarge => {
-                *warning = Some("会话超过 64 MiB 读取上限，已隐藏无法核对的摘要".into())
+                super::dialog::with_index(path, provider, &|| Ok(()), |idx| {
+                    warning.clone_from(&idx.warning);
+                    first = idx
+                        .visible
+                        .iter()
+                        .find(|m| m.role == "user")
+                        .map(|m| m.text.clone());
+                    summary = idx.visible.last().map(|m| m.text.clone());
+                    last = idx.visible.last().and_then(|m| m.ts).or(last);
+                    Ok(())
+                })?;
             }
         }
         if warning.is_some() {

@@ -31,6 +31,7 @@ pub struct GeminiMessage {
     pub text: String,
     pub image_count: usize,
     pub thought_count: usize,
+    pub(crate) has_tools: bool,
     pub tool_calls: Vec<GeminiToolCall>,
     pub standalone_outputs: Vec<GeminiToolOutput>,
 }
@@ -349,7 +350,7 @@ fn parse_standalone_outputs(v: &Value) -> Vec<GeminiToolOutput> {
     outputs
 }
 
-pub(super) fn parse_message_record(v: &Value) -> Option<GeminiMessage> {
+pub(super) fn parse_message_record(v: &Value, display_only: bool) -> Option<GeminiMessage> {
     let id = v.get("id")?.as_str()?.to_owned();
     if v.get("$patch").is_some() || v.get("sessionId").is_some() {
         return None;
@@ -365,8 +366,23 @@ pub(super) fn parse_message_record(v: &Value) -> Option<GeminiMessage> {
     let text = display.unwrap_or_else(|| extract_parts_text(&v["content"]));
     let (image_count, thought_count) = count_media_and_thoughts(&v["content"]);
     let timestamp = storage::timestamp(&v["timestamp"]);
-    let tool_calls = parse_tool_calls(v);
-    let standalone_outputs = if role == "user" {
+    let tool_calls = if display_only {
+        vec![]
+    } else {
+        parse_tool_calls(v)
+    };
+    let has_name = |tc: &Value| tc["name"].as_str().is_some_and(|name| !name.is_empty());
+    let has_tools = if display_only {
+        v["toolCalls"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(has_name))
+            || v["content"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|part| has_name(&part["functionCall"])))
+    } else {
+        !tool_calls.is_empty()
+    };
+    let standalone_outputs = if role == "user" && !display_only {
         parse_standalone_outputs(v)
     } else {
         Vec::new()
@@ -379,6 +395,7 @@ pub(super) fn parse_message_record(v: &Value) -> Option<GeminiMessage> {
         text,
         image_count,
         thought_count,
+        has_tools,
         tool_calls,
         standalone_outputs,
     })
@@ -409,6 +426,12 @@ pub(super) fn apply_message_patch(
         let (images, thoughts) = count_media_and_thoughts(content);
         msg.image_count = images;
         msg.thought_count = thoughts;
+    }
+    if let Some(display) = patch.get("displayContent") {
+        let text = extract_parts_text(display);
+        if !text.trim().is_empty() {
+            msg.text = text;
+        }
     }
     if let (Some(native), Some(display)) = (msg.native.as_deref_mut(), patch.get("displayContent"))
     {

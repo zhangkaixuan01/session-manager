@@ -48,7 +48,25 @@ export interface PreviewMessage {
   text: string
 }
 
+export interface PreviewRequest {
+  revision?: string
+  before?: number
+  after?: number
+  resume?: number
+  keyword?: string
+  latest?: boolean
+}
+
 export interface PreviewResult {
+  page?: {
+    start: number
+    end: number
+    total: number
+    revision: string
+    split: boolean
+    previousMatch?: number | null
+    nextMatch?: number | null
+  }
   warning?: string | null
   messages: PreviewMessage[]
   truncated: boolean

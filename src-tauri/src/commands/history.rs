@@ -18,17 +18,27 @@ async fn background<T: Send + 'static>(
 pub(crate) struct SessionList {
     sessions: Vec<Session>,
     issues: crate::storage::ScanIssues,
+    pending: bool,
 }
 
 #[tauri::command]
 pub(crate) async fn list_sessions(
     state: State<'_, Shared>,
     provider_id: Provider,
+    quick: Option<bool>,
 ) -> Result<SessionList> {
     background(&state, move |b| {
         let mut issues = crate::storage::ScanIssues::default();
-        let sessions = b.list_checked(provider_id, &mut issues);
-        Ok(SessionList { sessions, issues })
+        let (sessions, pending) = if quick.unwrap_or(false) {
+            b.list_initial(provider_id, &mut issues)
+        } else {
+            (b.list_checked(provider_id, &mut issues), false)
+        };
+        Ok(SessionList {
+            sessions,
+            issues,
+            pending,
+        })
     })
     .await
 }
@@ -52,11 +62,14 @@ pub(crate) async fn preview_session(
     state: State<'_, Shared>,
     args: FileArgs,
     latest_turn: Option<bool>,
+    page: Option<sessions::PageRequest>,
 ) -> Result<Preview> {
     let roots = state.roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if latest_turn == Some(true) {
             args.read_latest_turn(&roots)
+        } else if let Some(page) = page {
+            args.read_page(&roots, &page)
         } else {
             args.read_dialog(&roots, false)
         }
@@ -81,21 +94,18 @@ pub(crate) async fn export_session(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let preview = args.read_dialog(&roots, true)?;
-        if let Some(reason) = preview.warning {
-            return Err(format!("无法完整导出，{reason}"));
-        }
         let path = target.path();
         let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("目录无效")?)
             .map_err(|e| e.to_string())?;
-        for msg in &preview.messages {
-            let role = if msg.role == "user" { "我" } else { "助手" };
-            writeln!(file, "### {role}\n\n{}\n", msg.text).map_err(|e| e.to_string())?;
-        }
+        let mut output = std::io::BufWriter::new(file.as_file_mut());
+        let count = sessions::write_transcript(&roots, &args, &mut output)?;
+        output.flush().map_err(|e| e.to_string())?;
+        drop(output);
         file.as_file().sync_all().map_err(|e| e.to_string())?;
+        args.check_version(&roots.verify(args.provider_id, &args.source_path, None)?)?;
         file.persist_noclobber(path)
             .map_err(|e| format!("导出失败，请选择新的文件名。{}", e.error))?;
-        Ok(Some(preview.messages.len()))
+        Ok(Some(count))
     })
     .await
     .map_err(|e| e.to_string())?

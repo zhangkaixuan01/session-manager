@@ -119,6 +119,6 @@ fn unverifiable_codex_history_omits_excerpts_and_preserves_the_warning_on_cache_
         let listed = backend.list_checked(Provider::Codex, &mut issues);
         assert_eq!(listed[0].title.as_deref(), Some("demo"));
         assert!(listed[0].summary.is_none());
-        assert!(issues.first.unwrap().contains("64 MiB"));
+        assert!(issues.first.unwrap().contains("32 MiB"));
     }
 }

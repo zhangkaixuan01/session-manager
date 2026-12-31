@@ -11,6 +11,7 @@ import type {
   DocWorkspace,
   PreparedUpdateInfo,
   PreviewResult,
+  PreviewRequest,
   ProjectDocEntry,
   ProviderId,
   PtyEvent,
@@ -63,10 +64,10 @@ async function inspectWithTimeout<T>(request: Promise<T>): Promise<T> {
 }
 
 export const api = {
-  listSessions: async (providerId: ProviderId) => {
-    type List = { sessions: SessionMeta[]; issues: { count: number; first: string | null } }
-    const result = await invoke<List | SessionMeta[]>('list_sessions', { providerId })
-    if (Array.isArray(result)) return { sessions: result, issues: { count: 0, first: null } }
+  listSessions: async (providerId: ProviderId, quick = false) => {
+    type List = { pending?: boolean; sessions: SessionMeta[]; issues: { count: number; first: string | null } }
+    const result = await invoke<List | SessionMeta[]>('list_sessions', { providerId, quick })
+    if (Array.isArray(result)) return { pending: false, sessions: result, issues: { count: 0, first: null } }
     if (!result.sessions.length && result.issues.count)
       throw new Error(result.issues.first || '未能读取会话目录')
     return result
@@ -78,7 +79,7 @@ export const api = {
   deleteSession: (args: FileArgs, confirmed?: string) =>
     invoke<DeleteResult>('delete_session', { args, confirmed }),
 
-  previewSession: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args }),
+  previewSession: (args: FileArgs, page: PreviewRequest = {}) => invoke<PreviewResult>('preview_session', { args, page }),
   latestTurn: (args: FileArgs) => invoke<PreviewResult>('preview_session', { args, latestTurn: true }),
 
   exportSession: (args: FileArgs) => invoke<number | null>('export_session', { args }),

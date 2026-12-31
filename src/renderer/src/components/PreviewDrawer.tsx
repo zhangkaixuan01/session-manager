@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { usePreviewHistory } from './sessions/usePreviewHistory'
 import {
   ArrowDown,
   ArrowRightLeft,
@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react'
 import type { ProviderAvailability, ProviderId, SessionMeta } from '@shared/types'
-import { api, historyFile, previewKey } from '../api'
+import { api, historyFile } from '../api'
 import { baseName, conversionTargetsFor, formatTime, providerShortLabel } from '../utils'
 import { ProviderLogo } from './ProviderLogo'
 
@@ -50,27 +50,27 @@ export function PreviewDrawer({
   onOpenTerminal: (s: SessionMeta) => void
   onConvertToSplit: (s: SessionMeta, targetProvider: ProviderId) => void
 }) {
-  const scrollRef = useRef<HTMLDivElement | null>(null)
-  const scrollRafRef = useRef<number | null>(null)
-  const [atTop, setAtTop] = useState(true)
-  const [atBottom, setAtBottom] = useState(true)
-
-  const q = useQuery({
-    queryKey: previewKey(session),
-    queryFn: () =>
-      api.previewSession(historyFile(session!)),
-    enabled: session !== null,
-    staleTime: 30 * 1000,
-    gcTime: 45 * 1000
-  })
-
+  const history = usePreviewHistory(session, matchedKeyword)
+  const { query: q, viewport: scrollRef, atTop, atBottom, first, last, earlier, later } = history
   const turnGroups = useMemo(
-    () => groupConsecutiveTurns(q.data?.messages ?? []),
-    [q.data?.messages]
+    () => groupConsecutiveTurns(history.messages ?? []),
+    [history.messages]
   )
-
-  const matches = usePreviewMatches(scrollRef, matchedKeyword, q.data?.messages)
+  const matches = usePreviewMatches(
+    scrollRef,
+    matchedKeyword,
+    history.messages,
+    history.remember,
+    history.seek
+  )
   const hit = matches.active
+  const previousPageHit = first?.previousMatch != null && matches.index <= 0
+  const nextPageHit = last?.nextMatch != null && matches.index >= matches.count - 1
+  const moveHit = (delta: -1 | 1) => {
+    if (delta === -1 && previousPageHit) return void history.load('previousMatch')
+    if (delta === 1 && nextPageHit) return void history.load('nextMatch')
+    matches.move(delta)
+  }
 
   const [exporting, setExporting] = useState(false)
   const [exportNote, setExportNote] = useState('')
@@ -110,56 +110,6 @@ export function PreviewDrawer({
       setExportNote('复制失败，' + String(e))
     }
   }, [session, turnGroups])
-
-  const syncScrollEdgeState = useCallback(() => {
-    if (scrollRafRef.current !== null) return
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = null
-      const el = scrollRef.current
-      if (!el) return
-      const nextTop = el.scrollTop <= 24
-      const nextBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-      setAtTop((prev) => (prev === nextTop ? prev : nextTop))
-      setAtBottom((prev) => (prev === nextBottom ? prev : nextBottom))
-    })
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
-      scrollRafRef.current = null
-    }
-  }, [])
-
-  const scrollAnchor = useRef<{ bottom: boolean; top: number } | null>(null)
-  // App 按历史文件标识挂载抽屉。先恢复同一文件的阅读位置，
-  // 新关键词或主动切换匹配项时再由 usePreviewMatches 定位。
-  useLayoutEffect(() => {
-    if (!q.data || !scrollRef.current) return
-    const el = scrollRef.current
-    const anchor = scrollAnchor.current
-    el.scrollTop = !anchor || (anchor.bottom && !matchedKeyword) ? el.scrollHeight : anchor.top
-    syncScrollEdgeState()
-  }, [matchedKeyword, q.data, syncScrollEdgeState])
-
-  const scrollToTop = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    if (el.scrollTop > 1800) {
-      el.scrollTop = 1400
-    }
-    el.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [])
-
-  const scrollToBottom = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
-    if (maxTop - el.scrollTop > 1800) {
-      el.scrollTop = maxTop - 1400
-    }
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [])
 
   const missing =
     !!session &&
@@ -268,9 +218,14 @@ export function PreviewDrawer({
               type="button"
               title="导出完整对话为 Markdown"
               className="rounded p-1 hover:bg-[var(--sm-hover)]"
-              disabled={exporting} onClick={exportFull}
+              disabled={exporting}
+              onClick={exportFull}
             >
-              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {exporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
             </button>
             <button
               type="button"
@@ -369,45 +324,93 @@ export function PreviewDrawer({
                 {hit.line.text.slice(hit.end, hit.end + 26)}
               </span>
               <span className="tabular-nums">
+                {earlier || later ? '本页 ' : ''}
                 {matches.index + 1} / {matches.count}
               </span>
-              {matches.count > 1 && (
-                <>
-                  <button className="p-1" title="上一个匹配" onClick={() => matches.move(-1)}>
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </button>
-                  <button className="p-1" title="下一个匹配" onClick={() => matches.move(1)}>
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              )}
             </>
           ) : (
-            '命中未在当前预览中显示，可导出完整对话后查找'
+            <span className="min-w-0 flex-1">当前页没有可高亮的匹配</span>
+          )}
+          {(matches.count > 1 || previousPageHit || nextPageHit) && (
+            <>
+              <button
+                className="p-1 disabled:opacity-35"
+                title="上一个匹配"
+                disabled={!!history.busy || (!previousPageHit && matches.count < 2)}
+                onClick={() => moveHit(-1)}
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                className="p-1 disabled:opacity-35"
+                title="下一个匹配"
+                disabled={!!history.busy || (!nextPageHit && matches.count < 2)}
+                onClick={() => moveHit(1)}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
         </div>
       )}
-      {(exportNote || q.data?.warning || q.data?.truncated) && (
-        <div role="status" className="px-4 py-1 text-xs text-[var(--sm-muted)]">
+      {first &&
+        last &&
+        first.total > 0 &&
+        (earlier > 0 || later > 0 || first.split || history.blocks.length > 1) && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--sm-border)] px-4 py-1.5 text-[11px] text-[var(--sm-muted)]">
+            <span className="tabular-nums" role="status">
+              {first.start + 1}–{last.end} / {first.total} {first.split ? '段' : '条消息'}
+              {first.split && ' · 长消息已分段'}
+            </span>
+            {later > 0 ? (
+              <button
+                type="button"
+                className="text-[var(--sm-accent)] hover:underline"
+                disabled={!!history.busy}
+                onClick={() => history.go('latest')}
+              >
+                回到最新 ↓
+              </button>
+            ) : (
+              <span>{earlier ? '向上滚动查看更早消息' : '已全部加载'}</span>
+            )}
+          </div>
+        )}
+      {(exportNote || history.warning || history.error) && (
+        <div role="status" className="shrink-0 px-4 py-1.5 text-xs text-[var(--sm-muted)]">
           {exportNote && <div>{exportNote}</div>}
-          {q.data?.warning && <div>{q.data.warning}</div>}
-          {q.data?.truncated && <div>预览最多显示 500 条、1 MiB。复制仅包含当前预览，可导出完整对话。</div>}
+          {(history.warning || history.error) && (
+            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+              <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">{history.error || history.warning}</span>
+              <button type="button" onClick={onRefresh} disabled={refreshing} className="underline">
+                刷新
+              </button>
+            </div>
+          )}
         </div>
       )}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget
-            if (q.data)
-              scrollAnchor.current = {
-                top: el.scrollTop,
-                bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 20
-              }
-            syncScrollEdgeState()
-          }}
-          className="h-full space-y-5 overflow-y-auto px-3.5 pt-3.5 pb-16"
+          onScroll={history.onScroll}
+          className="h-full space-y-5 overflow-y-auto px-3.5 pt-3.5 pb-16 [overflow-anchor:none]"
         >
+          {earlier > 0 && (
+            <button
+              type="button"
+              disabled={!!history.busy}
+              onClick={() => void history.load('older')}
+              className="mx-auto flex items-center gap-1 rounded-full bg-[var(--sm-hover)] px-3 py-1 text-xs text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)]"
+            >
+              {history.busy === 'older' ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ArrowUp className="h-3 w-3" />
+              )}
+              加载更早的消息 · {earlier}
+            </button>
+          )}
           {q.isLoading && (
             <div className="flex items-center justify-center gap-2 p-8 text-xs text-[var(--sm-muted)]">
               <Loader2 className="h-4 w-4 animate-spin" /> 正在读取最近对话…
@@ -421,9 +424,28 @@ export function PreviewDrawer({
           {!hasMessages && !q.isLoading && !q.isError && (
             <div className="p-8 text-center text-xs text-[var(--sm-muted)]">没有可显示的消息</div>
           )}
-          {turnGroups.map((group, idx) => (
-            <TurnGroupView key={idx} group={group} providerId={session.providerId} />
+          {history.blocks.map((block) => (
+            <div className="space-y-5" data-history-start={block.start} key={block.start}>
+              {block.groups.map((group, idx) => (
+                <TurnGroupView key={idx} group={group} providerId={session.providerId} />
+              ))}
+            </div>
           ))}
+          {later > 0 && (
+            <button
+              type="button"
+              disabled={!!history.busy}
+              onClick={() => void history.load('newer')}
+              className="mx-auto flex items-center gap-1 rounded-full bg-[var(--sm-hover)] px-3 py-1 text-xs text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)]"
+            >
+              {history.busy === 'newer' ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ArrowDown className="h-3 w-3" />
+              )}
+              加载后续消息 · {later}
+            </button>
+          )}
         </div>
 
         {/* 悬浮圆形 Scroll to Top / Scroll to Bottom 按钮组 */}
@@ -432,7 +454,7 @@ export function PreviewDrawer({
             <button
               type="button"
               title="回到对话顶部"
-              onClick={scrollToTop}
+              onClick={() => history.go('first')}
               className={`pointer-events-auto flex h-8 w-8 items-center justify-center rounded-full border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 text-[var(--sm-fg)] shadow-md backdrop-blur-xs transition-all hover:bg-[var(--sm-hover-strong)] ${
                 atTop ? 'opacity-35' : 'opacity-100 hover:-translate-y-0.5'
               }`}
@@ -442,7 +464,7 @@ export function PreviewDrawer({
             <button
               type="button"
               title="滚到最新消息"
-              onClick={scrollToBottom}
+              onClick={() => history.go('latest')}
               className={`pointer-events-auto flex h-8 w-8 items-center justify-center rounded-full border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 text-[var(--sm-fg)] shadow-md backdrop-blur-xs transition-all hover:bg-[var(--sm-hover-strong)] ${
                 atBottom ? 'opacity-35' : 'opacity-100 hover:translate-y-0.5'
               }`}
@@ -456,8 +478,12 @@ export function PreviewDrawer({
       {/* 底部键盘引导栏（shrink-0 防止贴底裁切） */}
       <footer className="flex shrink-0 items-center justify-between border-t border-[var(--sm-border)] px-3.5 py-1.5 text-[11px] text-[var(--sm-muted)]">
         {outside === 'other' ? (
-          <button className="underline" onClick={() => onNavigate(1)}>不在当前列表 · 查看首项</button>
-        ) : <span>{outside ? '当前列表为空' : '↑ / ↓ 连续预览相邻会话'}</span>}
+          <button className="underline" onClick={() => onNavigate(1)}>
+            不在当前列表 · 查看首项
+          </button>
+        ) : (
+          <span>{outside ? '当前列表为空' : '↑ / ↓ 连续预览相邻会话'}</span>
+        )}
         <span>Enter 恢复 · Esc 关闭</span>
       </footer>
     </aside>

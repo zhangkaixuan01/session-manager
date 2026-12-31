@@ -1,4 +1,3 @@
-use super::read_legacy_json;
 use crate::model::Result;
 use crate::persistence::{checked_write, read_optional};
 use crate::storage::{self, Roots};
@@ -187,10 +186,9 @@ pub fn filename_matches_session_id(file_name: &str, session_id: &str) -> bool {
 
 pub fn read_header_session_id(path: &Path) -> Result<Option<String>> {
     if path.extension().is_some_and(|e| e == "json") {
-        let doc = read_legacy_json(path)?;
-        return Ok(doc["sessionId"].as_str().map(str::to_owned));
+        return crate::sessions::with_gemini(path, |acc, _| Ok(acc.session_id.clone()));
     }
-    let head = storage::head(path, 16)?;
+    let head = storage::head(path, 16).or_else(|_| storage::display_header(path))?;
     for v in &head {
         if let Some(sid) = v["sessionId"].as_str().filter(|s| !s.is_empty()) {
             return Ok(Some(sid.to_owned()));

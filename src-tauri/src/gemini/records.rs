@@ -19,25 +19,29 @@ pub fn read_legacy_json(path: &Path) -> Result<Value> {
     serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
 }
 
-struct Accumulator {
+pub(crate) struct Accumulator {
+    display: bool,
+    pub(crate) weight: usize,
     retain_native: bool,
-    session_id: Option<String>,
-    project_hash: Option<String>,
-    cwd: Option<String>,
-    start_time: Option<i64>,
-    last_updated: Option<i64>,
-    custom_summary: Option<String>,
-    kind: Option<String>,
-    messages: Vec<GeminiMessage>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) project_hash: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) start_time: Option<i64>,
+    pub(crate) last_updated: Option<i64>,
+    pub(crate) custom_summary: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) messages: Vec<GeminiMessage>,
     index_by_id: HashMap<String, usize>,
     record: usize,
-    incomplete: Option<String>,
+    pub(crate) incomplete: Option<String>,
 }
 
 impl Accumulator {
     fn new(retain_native: bool) -> Self {
         Self {
             retain_native,
+            display: false,
+            weight: 0,
             session_id: None,
             project_hash: None,
             cwd: None,
@@ -50,6 +54,25 @@ impl Accumulator {
             record: 0,
             incomplete: None,
         }
+    }
+
+    pub(crate) fn display() -> Self {
+        Self {
+            display: true,
+            ..Self::new(false)
+        }
+    }
+
+    pub(crate) fn observe(&mut self, v: &Value) -> Result<()> {
+        self.process_record(v);
+        if self.weight > 128 * 1024 * 1024 {
+            return Err("Gemini 对话索引超过内存上限，未显示不完整的预览".into());
+        }
+        Ok(())
+    }
+
+    fn size(m: &GeminiMessage) -> usize {
+        512 + m.id.len() * 2 + m.text.len() * 2
     }
 
     fn apply_meta_fields(&mut self, obj: &Value) {
@@ -110,7 +133,13 @@ impl Accumulator {
             self.start_time = Some(self.start_time.map_or(ts, |prev| prev.min(ts)));
             self.last_updated = Some(self.last_updated.map_or(ts, |prev| prev.max(ts)));
         }
+        if self.display {
+            self.weight += Self::size(&msg);
+        }
         if let Some(&idx) = self.index_by_id.get(&msg.id) {
+            if self.display {
+                self.weight -= Self::size(&self.messages[idx]);
+            }
             self.messages[idx] = msg;
         } else {
             let idx = self.messages.len();
@@ -120,7 +149,9 @@ impl Accumulator {
     }
 
     fn ingest_message(&mut self, v: &Value, item: Option<usize>) -> bool {
-        if let Some(mut msg) = parse_message_record(v).filter(|m| !m.id.trim().is_empty()) {
+        if let Some(mut msg) =
+            parse_message_record(v, self.display).filter(|m| !m.id.trim().is_empty())
+        {
             if self.retain_native {
                 msg.native = Some(Box::new(v.clone()));
             }
@@ -139,15 +170,34 @@ impl Accumulator {
         false
     }
 
+    fn patch(&mut self, patch: &Value) {
+        let Some(idx) = patch["id"]
+            .as_str()
+            .and_then(|id| self.index_by_id.get(id))
+            .copied()
+        else {
+            return;
+        };
+        let before = Self::size(&self.messages[idx]);
+        apply_message_patch(&mut self.messages, &self.index_by_id, patch);
+        if self.display {
+            self.weight = self.weight - before + Self::size(&self.messages[idx]);
+        }
+    }
+
     fn process_record(&mut self, v: &Value) {
         self.record += 1;
         // 1. `$rewindTo`
         if let Some(rewind_id) = v.get("$rewindTo").and_then(Value::as_str) {
             if let Some(&idx) = self.index_by_id.get(rewind_id) {
                 self.messages.truncate(idx);
+                if self.display {
+                    self.weight = self.messages.iter().map(Self::size).sum();
+                }
                 self.index_by_id = rebuild_index(&self.messages);
             } else {
                 self.messages.clear();
+                self.weight = 0;
                 self.index_by_id.clear();
             }
             return;
@@ -156,11 +206,11 @@ impl Accumulator {
         // 2. `$patch`
         if let Some(patch_obj) = v.get("$patch") {
             if patch_obj.get("id").and_then(Value::as_str).is_some() {
-                apply_message_patch(&mut self.messages, &self.index_by_id, patch_obj);
+                self.patch(patch_obj);
             }
             if let Some(updates) = patch_obj.get("updates").and_then(Value::as_array) {
                 for upd in updates {
-                    apply_message_patch(&mut self.messages, &self.index_by_id, upd);
+                    self.patch(upd);
                 }
             }
             if let Some(rem_ids) = patch_obj.get("removeIds").and_then(Value::as_array) {
@@ -168,6 +218,9 @@ impl Accumulator {
                 if !to_remove.is_empty() {
                     self.messages.retain(|m| !to_remove.contains(m.id.as_str()));
                     self.index_by_id = rebuild_index(&self.messages);
+                    if self.display {
+                        self.weight = self.messages.iter().map(Self::size).sum();
+                    }
                 }
             }
             if let Some(order_ids) = patch_obj.get("orderIds").and_then(Value::as_array) {
@@ -200,6 +253,7 @@ impl Accumulator {
             self.apply_meta_fields(set_obj);
             if let Some(msgs) = set_obj.get("messages").and_then(Value::as_array) {
                 self.messages.clear();
+                self.weight = 0;
                 self.index_by_id.clear();
                 for (i, m) in msgs.iter().enumerate() {
                     self.ingest_message(m, Some(i));

@@ -7,7 +7,7 @@ mod visibility;
 
 pub use cache::{content_revision, Cache};
 pub use dialog::{dialog, preview};
-pub(crate) use dialog::{dialog_checked, latest_turn, DialogMode};
+pub(crate) use dialog::{latest_turn, preview_page, with_gemini, write_transcript, PageRequest};
 pub use live::{
     ambiguous_use, invalidate_process_snapshot, live, live_by_pid, live_by_pid_with_system,
     live_codex, live_gemini, recent_codex_files,

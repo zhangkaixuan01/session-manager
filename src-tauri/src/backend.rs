@@ -49,6 +49,16 @@ impl FileArgs {
         })
     }
 
+    pub(crate) fn read_page(
+        &self,
+        roots: &storage::Roots,
+        request: &sessions::PageRequest,
+    ) -> Result<crate::model::Preview> {
+        self.read_verified(roots, false, |path| {
+            sessions::preview_page(path, self.provider_id, request)
+        })
+    }
+
     pub(crate) fn read_latest_turn(&self, roots: &storage::Roots) -> Result<crate::model::Preview> {
         self.read_verified(roots, false, |path| {
             sessions::latest_turn(path, self.provider_id)
@@ -66,21 +76,30 @@ impl FileArgs {
             self.check_version(&path)?;
         }
         let preview = read(&path)?;
-        // Some imported histories have a nonstandard filename. Prefer the
-        // actual header, only falling back to a validated filename if absent.
-        match preview.session_id.as_deref() {
-            Some(id) if !id.is_empty() && id == self.session_id => {}
-            Some(_) => return Err("预览来源与所选会话不一致，请刷新列表".into()),
-            None if self.provider_id != Provider::Gemini
-                && sessions::session_file_id(&path) == Some(&self.session_id) => {}
-            None => {
-                roots.verify(self.provider_id, &self.source_path, Some(&self.session_id))?;
-            }
-        }
+        self.verify_identity(roots, &path, preview.session_id.as_deref())?;
         if full {
             self.check_version(&path)?;
         }
         Ok(preview)
+    }
+    pub(crate) fn verify_identity(
+        &self,
+        roots: &storage::Roots,
+        path: &Path,
+        id: Option<&str>,
+    ) -> Result<()> {
+        // Some imported histories have a nonstandard filename. Prefer the
+        // actual header, only falling back to a validated filename if absent.
+        match id {
+            Some(id) if !id.is_empty() && id == self.session_id => {}
+            Some(_) => return Err("预览来源与所选会话不一致，请刷新列表".into()),
+            None if self.provider_id != Provider::Gemini
+                && sessions::session_file_id(path) == Some(&self.session_id) => {}
+            None => {
+                roots.verify(self.provider_id, &self.source_path, Some(&self.session_id))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -147,6 +166,27 @@ impl Backend {
         provider: Provider,
         issues: &mut storage::ScanIssues,
     ) -> Vec<Session> {
+        self.list_with_headers(provider, issues, None)
+    }
+
+    /// Give the picker verified identities immediately while large Codex
+    /// transcripts are waiting to be checked. The flag requests a full pass.
+    pub fn list_initial(
+        &self,
+        provider: Provider,
+        issues: &mut storage::ScanIssues,
+    ) -> (Vec<Session>, bool) {
+        let mut pending = false;
+        let list = self.list_with_headers(provider, issues, Some(&mut pending));
+        (list, pending)
+    }
+
+    fn list_with_headers(
+        &self,
+        provider: Provider,
+        issues: &mut storage::ScanIssues,
+        deferred: Option<&mut bool>,
+    ) -> Vec<Session> {
         if provider == Provider::Codex {
             if let Ok(mut pending) = self.overrides.lock() {
                 if !pending.is_empty() {
@@ -184,6 +224,7 @@ impl Backend {
             &HashMap::new(),
             &known_dirs,
             issues,
+            deferred,
         )
     }
 

@@ -1,5 +1,6 @@
 use super::{
-    content_revision, dialog_checked,
+    content_revision,
+    dialog::with_index,
     scan::{gemini_priority, session_files},
     session_file_id,
 };
@@ -279,33 +280,30 @@ impl Search<'_> {
         {
             return Ok(Inspection::default());
         }
-        let (preview, active) = if provider == Provider::Gemini {
-            crate::gemini::read_dialog(path, true, self.check)?
-        } else {
-            (
-                dialog_checked(path, provider, true, self.check, true)?,
-                None,
-            )
-        };
-        let id = preview.session_id.or_else(|| {
-            if provider == Provider::Gemini {
-                return None;
+        with_index(path, provider, self.check, |idx| {
+            if idx.subagent {
+                return Ok(Inspection::default());
             }
-            session_file_id(path).map(str::to_owned)
-        });
-        let mut found = Inspection {
-            identity: id.map(|id| (id, active)),
-            warning: preview.warning,
-            ..Default::default()
-        };
-        for message in preview.messages.iter().rev() {
-            (self.check)()?;
-            found.snippet = snippet(&message.text, &self.pattern);
-            if found.snippet.is_some() {
-                break;
+            let id = idx.id.clone().or_else(|| {
+                if provider == Provider::Gemini {
+                    return None;
+                }
+                session_file_id(path).map(str::to_owned)
+            });
+            let mut found = Inspection {
+                identity: id.map(|id| (id, idx.active.or_else(|| super::mtime(path)))),
+                warning: idx.warning.clone(),
+                ..Default::default()
+            };
+            for message in idx.visible.iter().rev() {
+                (self.check)()?;
+                found.snippet = snippet(&message.text, &self.pattern);
+                if found.snippet.is_some() {
+                    break;
+                }
             }
-        }
-        Ok(found)
+            Ok(found)
+        })
     }
 
     fn provider(&mut self, roots: &Roots, provider: Provider) -> Result<Vec<Candidate>> {

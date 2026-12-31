@@ -2,7 +2,7 @@ import { sessionKey } from '../utils'
 import { useCallback, useMemo, useState } from 'react'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import type { ProviderId, PtyLaunchKind, SessionMeta, TerminalPaneModel } from '@shared/types'
-import { api, historyFile, previewKey } from '../api'
+import { api, historyFile } from '../api'
 import type { TerminalWorkspace } from '../terminal/useTerminalWorkspace'
 import type { DrawerSessionActions } from '../components/SessionDrawer'
 import type { PushToast } from '../components/Toast'
@@ -135,17 +135,8 @@ export function useSessionActions({
     [updatePaneMeta, renameMutation]
   )
 
-  const handlePrefetchPreview = useCallback(
-    (s: SessionMeta) => {
-      void loadPreviewDrawer()
-      void queryClient.prefetchQuery({
-        queryKey: previewKey(s),
-        queryFn: () => api.previewSession(historyFile(s)),
-        staleTime: 30_000
-      })
-    },
-    [queryClient]
-  )
+  // Warm the component on hover. Scanning a long history is reserved for a click.
+  const handlePrefetchPreview = useCallback(() => { void loadPreviewDrawer() }, [])
 
   const drawerActions = useMemo<DrawerSessionActions>(
     () => ({
