@@ -74,7 +74,7 @@ export function ToastStack({
           <div
             key={t.id}
             role="status"
-            className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-md backdrop-blur"
+            className="pointer-events-auto flex max-w-md items-center gap-2 rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)]/95 px-3.5 py-2 text-left text-xs text-[var(--sm-fg)] shadow-md backdrop-blur"
           >
             <Icon className={`h-3.5 w-3.5 shrink-0 ${ICON_CLS[t.kind]}`} />
             <button

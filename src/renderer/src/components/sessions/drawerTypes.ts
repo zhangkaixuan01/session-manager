@@ -25,6 +25,9 @@ export interface DrawerSessionActions {
 }
 
 export interface SessionDrawerProps {
+  activeHistoryId: string | null
+  collapsedTabs: React.ReactNode
+  layoutButton: React.ReactNode
   collapsed: boolean
   onToggleCollapse: () => void
   allSessions: SessionMeta[]

@@ -5,7 +5,7 @@ import { handlePaneShortcut } from '../terminal/pane/paneShortcuts'
 import type { LivePaneRef } from '../terminal/pane/paneTypes'
 
 const control =
-  'shrink-0 rounded-md border border-[var(--sm-border)] px-2.5 py-1 hover:bg-[var(--sm-hover)] disabled:opacity-45'
+  'shrink-0 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-control)] px-2.5 py-1 hover:bg-[var(--sm-hover-strong)] aria-pressed:border-[var(--sm-accent)] aria-pressed:text-[var(--sm-accent)] disabled:opacity-45'
 function Prompt({ agent, id, content }: { agent: AgentSession; id: string; content: AgentPrompt }) {
   const [values, setValues] = useState<string[]>([])
   const answer = (kind: string) =>
@@ -91,7 +91,7 @@ export function AgentComposer({
   }, [agent, field])
   const busy = phase === 'working'
   return (
-    <div className="max-h-[75%] shrink-0 overflow-auto border-t border-[var(--sm-border)] px-3 py-2 text-xs">
+    <div className="max-h-[75%] shrink-0 overflow-auto border-t border-[var(--sm-border)] px-3 py-2.5 text-xs">
       {prompt && <Prompt key={prompt.id} agent={agent} {...prompt} />}
       <div className="flex items-center gap-2">
         <textarea
@@ -111,7 +111,7 @@ export function AgentComposer({
                   ? '正在连接本机 CLI…'
                   : '请检查 CLI 登录和版本…'
           }
-          className="sm-agent-input min-w-0 flex-1 resize-none rounded-md border border-[var(--sm-border)] bg-transparent px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
+          className="sm-agent-input min-w-0 flex-1 resize-none rounded-[10px] border border-[var(--sm-border-strong)] bg-[var(--sm-inset)] px-2.5 py-1.5 text-[13px] focus:border-[var(--sm-ring)] focus:outline-none"
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
             if (handlePaneShortcut(e.nativeEvent, latestRef.current)) return
@@ -131,7 +131,7 @@ export function AgentComposer({
           </button>
         ) : (
           <button
-            className={control}
+            className="shrink-0 rounded-full bg-[var(--sm-action)] px-3 py-1.5 font-medium text-white enabled:hover:brightness-110 disabled:opacity-45"
             disabled={!draft.trim() || phase !== 'idle'}
             onClick={() => void agent.send()}
           >

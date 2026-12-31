@@ -22,15 +22,15 @@
 
 **只用一个 CLI 也能上手。** Session Manager 会读取已有的本地会话。要新建或继续对话，请在电脑上安装并登录对应的 CLI，沿用它的账号、额度和权限。
 
-| 平台 | [v1.3.5](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.5) | 安装方式 |
+| 平台 | [v1.3.6](https://github.com/zhangkaixuan01/session-manager/releases/tag/v1.3.6) | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [下载安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.5/session-manager-1.3.5-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
-| Windows x64 | [下载便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.5/session-manager-portable-1.3.5.exe) | 直接运行，需要系统已安装 WebView2 |
-| macOS · Apple Silicon | [下载 DMG](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.5/Session.Manager_1.3.5_aarch64.dmg) | 打开镜像，将应用拖入「应用程序」 |
+| Windows x64 | [下载安装版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/session-manager-1.3.6-x64.exe) | 按向导安装，缺少 WebView2 时会联网补装 |
+| Windows x64 | [下载便携版](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/session-manager-portable-1.3.6.exe) | 直接运行，需要系统已安装 WebView2 |
+| macOS · Apple Silicon | [下载 DMG](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/Session.Manager_1.3.6_aarch64.dmg) | 打开镜像，将应用拖入「应用程序」 |
 
 应用本身无需另装 Node.js 或 Rust。macOS 包使用 ad-hoc 签名，未经 Apple 公证。首次打开如被拦截，请先核实下载来源和校验值，再到「系统设置 → 隐私与安全性」查看打开选项。Intel Mac 可[从源码构建](#本地开发)。
 
-[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.5/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
+[SHA-256 校验文件](https://github.com/zhangkaixuan01/session-manager/releases/download/v1.3.6/SHA256SUMS.txt) · [更新记录](CHANGELOG.md) · [全部版本](https://github.com/zhangkaixuan01/session-manager/releases)
 
 ## 使用
 
@@ -57,11 +57,11 @@
 
 | 想做什么 | 直接这样做 |
 | --- | --- |
-| 从新项目开始 | 选好左上角目录，点「新建」旁的 ▾ 选择 CLI。点「新建」本身会打开普通终端 |
+| 从新项目开始 | 在顶部工具栏选好目录，点「新建」旁的 ▾ 选择 CLI。点「新建」本身会打开普通终端 |
 | 跳到另一个项目 | 按 `Ctrl + K` / `⌘ K`，输入任务名、目录或对话关键词 |
 | 找到需要你回答的任务 | 看侧栏的「待确认」「已完成」标记，按 `Alt + U` / `⌥ U` 循环跳转 |
 | 从同一段对话试两种方案 | 在终端里右键选「复制当前会话」。新旧会话各自保存后续对话，共用同一目录的文件 |
-| 腾出分屏空间 | 点窗格顶栏的「−」收起终端，任务继续运行。点底栏的窗格名展开 |
+| 腾出分屏空间 | 点窗格顶栏的「−」收起终端，任务继续运行。点顶部标签恢复单个窗格，点标签右侧的列表图标查看所有折叠会话 |
 | 把待办交给当前终端 | 按 `Ctrl + Shift + B` / `⌘ ⇧ B` 打开文档与每日待办，右键待办，核对窗格名后填入终端。未完成的事项自动顺延 |
 | 找回刚关掉的窗格 | 按 `Ctrl + Shift + T` / `⌘ ⇧ T`。重启应用也会恢复布局，尝试续接已关联的会话 |
 

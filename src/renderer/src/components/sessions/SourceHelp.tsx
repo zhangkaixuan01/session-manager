@@ -15,7 +15,7 @@ export function SourceHelp({ options }: { options: SessionDrawerProps }) {
             {availability.detecting ? (
               '检测中…'
             ) : availability.installed[id] ? (
-              <button className="underline" onClick={() => onCreateTerminal(id)}>
+              <button className="rounded-md px-1.5 py-1 text-[var(--sm-accent)] hover:bg-[var(--sm-hover)]" onClick={() => onCreateTerminal(id)}>
                 已检测到 · 新建
               </button>
             ) : (
@@ -36,7 +36,7 @@ export function SourceHelp({ options }: { options: SessionDrawerProps }) {
       <button
         type="button"
         onClick={actions.onPickDirectory}
-        className="w-full rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2.5 py-1.5 text-[11px] text-[var(--sm-fg)] hover:bg-[var(--sm-hover)]"
+        className="w-full rounded-lg border border-[var(--sm-border)] bg-[var(--sm-control)] px-2.5 py-1.5 text-xs text-[var(--sm-fg)] hover:bg-[var(--sm-hover)]"
       >
         打开文件夹启动终端
       </button>

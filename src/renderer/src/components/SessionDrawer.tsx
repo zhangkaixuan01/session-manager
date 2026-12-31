@@ -7,7 +7,7 @@ import type { SessionMeta } from '@shared/types'
 import type { SessionDrawerProps, DrawerViewMode } from './sessions/drawerTypes'
 import { SessionList, type ListAnchor } from './sessions/SessionList'
 import { useSessionMenus } from './sessions/useSessionMenus'
-import { CollapsedRail, SessionToolbar } from './sessions/SessionToolbar'
+import { CollapsedRail, FeishuButton, SessionToolbar } from './sessions/SessionToolbar'
 import { SourceHelp } from './sessions/SourceHelp'
 import { SessionFilters } from './sessions/SessionFilters'
 export type { ProviderFilter, DrawerViewMode, DrawerSessionActions } from './sessions/drawerTypes'
@@ -31,7 +31,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
 
   const [width, setWidth] = useState<number>(() => {
     const saved = Number(readPreference(DRAWER_WIDTH_KEY))
-    return Number.isFinite(saved) && saved >= 256 && saved <= 460 ? saved : 304
+    return Number.isFinite(saved) && saved >= 256 && saved <= 460 ? saved : 270
   })
   const [savedView, setViewMode] = useState<DrawerViewMode>(() => {
     return readPreference(DRAWER_VIEW_KEY) === 'timeline' ? 'timeline' : 'grouped'
@@ -98,7 +98,15 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
   const handleResizeStart = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const startX = e.clientX
-      const nextWidth = (ev: PointerEvent) => Math.min(460, Math.max(256, width + ev.clientX - startX))
+      // An inspector can temporarily constrain the saved width. Drag from the
+      // visible divider and keep the preference on a click or an outward drag.
+      const sidebar = e.currentTarget.parentElement!
+      const startWidth = sidebar.offsetWidth
+      const limit = Math.min(460, parseFloat(getComputedStyle(sidebar).maxWidth) || 460)
+      const nextWidth = (ev: PointerEvent) => {
+        const next = Math.min(limit, Math.max(256, startWidth + ev.clientX - startX))
+        return next === startWidth ? width : next
+      }
       resize(e, (ev) => setWidth(nextWidth(ev)), (release) => {
         if (!release) return setWidth(width)
         const finalW = nextWidth(release)
@@ -120,26 +128,10 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
     savePreference(DRAWER_VIEW_KEY, mode)
   }
 
-  // 折叠态：40px 极简垂直窄轨，不占用右侧终端任何顶部高度
-  if (collapsed) {
-    return <CollapsedRail mod={mod} options={options} menus={menus} />
-  }
-
-  return (
-    <aside
-      style={{ width: `${width}px` }}
-      className="relative flex h-full min-w-[256px] flex-col border-r border-[var(--sm-border)] bg-[var(--sm-sidebar)] select-none"
-    >
-      {/* 1. 一体化侧栏顶栏：左侧收起/主题，右侧「当前默认目录 + 新建」紧邻展示，一目了然 */}
-      <SessionToolbar mod={mod} options={options} menus={menus} />
-      {options.feishuStatus && (
-        <button className="mx-2 mb-1 flex items-center justify-between rounded-md bg-[var(--sm-selected)] px-2 py-1 text-[11px] text-[var(--sm-accent)] hover:underline" onClick={options.onOpenFeishu}>
-          <span>飞书联动 · {options.feishuStatus}</span>
-          <span>管理</span>
-        </button>
-      )}
-
-      {/* 搜索与引擎筛选 */}
+  const sidebar = collapsed ? (
+    <CollapsedRail options={options} />
+  ) : (
+    <aside aria-label="会话栏" style={{ width: `${width}px` }} className="sm-library">
       <SessionFilters
         searchField={searchField}
         onResults={() => focusResults.current?.()}
@@ -154,7 +146,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         <div
           key={note.id}
           role="alert"
-          className="flex items-start justify-between gap-2 border-b border-[var(--sm-border)] bg-amber-500/10 px-3 py-1.5 text-xs"
+          className="mx-2 mb-1 flex max-h-28 shrink-0 items-start justify-between gap-2 overflow-auto rounded-lg bg-[var(--sm-wait-bg)] px-2.5 py-1.5 text-xs text-[var(--sm-wait)]"
         >
           <details className="min-w-0">
             <summary className="cursor-pointer">{note.label}</summary>
@@ -166,12 +158,12 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         </div>
       ))}
       {loading && filtered.length === 0 ? (
-        <div className="flex h-40 flex-col items-center justify-center gap-2 text-xs text-[var(--sm-muted)]">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-xs text-[var(--sm-muted)]">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>正在扫描本地会话…</span>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto py-6 items-center justify-center gap-2 px-4 text-center text-xs text-[var(--sm-muted)]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto py-6 items-center justify-center-safe gap-2 px-4 text-center text-xs text-[var(--sm-muted)]">
           <span role="status">
             {options.searchingContents
               ? '正在检索正文…'
@@ -198,6 +190,9 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         />
       )}
 
+      <div className="sm-library-footer">
+        <FeishuButton options={options} />
+      </div>
       {renderRowDropdown()}
 
       {/* 右侧边缘拖拽调宽把手 */}
@@ -208,5 +203,12 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
         className="absolute inset-y-0 -right-[3px] z-20 w-[6px] touch-none cursor-col-resize transition-colors hover:bg-[var(--sm-fg)]/15"
       />
     </aside>
+  )
+
+  return (
+    <>
+      {sidebar}
+      <SessionToolbar options={options} menus={menus} />
+    </>
   )
 })

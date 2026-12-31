@@ -136,7 +136,7 @@ export function PaneMenus({
             ref={moreMenuElRef}
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${moreMenuPos.x}px`, top: `${moreMenuPos.y}px` }}
-            className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="sm-menu fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             {/* 窄窗格自动收纳进来的拆分与最大化操作 */}
             {!showInlineSplitActions && (
@@ -300,7 +300,7 @@ export function PaneMenus({
             ref={ctxMenuElRef}
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
-            className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="sm-menu fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto w-[212px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             <MenuRow
               label="复制选中内容"

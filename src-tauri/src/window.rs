@@ -86,9 +86,9 @@ fn apply_native_window_theme(window: &tauri::WebviewWindow, theme: &str) -> Resu
     let (tauri_theme, bg) = match theme {
         "light" => (
             tauri::Theme::Light,
-            tauri::webview::Color(255, 255, 255, 255),
+            tauri::webview::Color(242, 243, 246, 255),
         ),
-        "dark" => (tauri::Theme::Dark, tauri::webview::Color(13, 14, 17, 255)),
+        "dark" => (tauri::Theme::Dark, tauri::webview::Color(29, 30, 35, 255)),
         _ => return Err("无效主题".into()),
     };
     let _ = window.set_background_color(Some(bg));

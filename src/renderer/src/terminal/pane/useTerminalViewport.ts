@@ -4,7 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit'
 import type { TerminalPaneModel } from '@shared/types'
 import { api } from '../../api'
 import type { LivePaneRef, PaneRect } from './paneTypes'
-import { DARK_XTERM_THEME, LIGHT_XTERM_THEME } from './xtermView'
+import { terminalTheme } from './xtermView'
 
 export function useTerminalViewport({
   pane,
@@ -97,14 +97,14 @@ export function useTerminalViewport({
     const term = termRef.current
     if (!term) return
     term.options.fontSize = fontSize
-    term.options.theme = useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME
+    term.options.theme = terminalTheme(useDarkSurface, pane.launchKind !== 'shell')
     try {
       fitRef.current?.fit()
       syncSize(term)
     } catch {
       // ignore transient resize error
     }
-  }, [pane.id, useDarkSurface, fontSize])
+  }, [pane.id, pane.launchKind, useDarkSurface, fontSize])
 
   // Refit xterm whenever bounding rect or visibility changes (32ms throttled during continuous splitter drag; deduplicated cols/rows)
   // Removing the startup banner changes the usable height within the same rect.

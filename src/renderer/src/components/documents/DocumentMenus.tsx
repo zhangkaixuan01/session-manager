@@ -52,7 +52,7 @@ export function DocumentMenus({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${tabCtxMenu.x}px`, top: `${tabCtxMenu.y}px` }}
-            className="fixed z-50 w-[200px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="sm-menu fixed z-50 w-[200px] rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             {!ctxTab.loading && (!ctxTab.readOnly || isTabDirty(ctxTab)) && (
               <button
@@ -143,7 +143,7 @@ export function DocumentMenus({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${openMenuPos.x}px`, top: `${openMenuPos.y}px` }}
-            className="fixed z-50 max-h-[72vh] w-[248px] overflow-y-auto rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
+            className="sm-menu fixed z-50 max-h-[72vh] w-[248px] overflow-y-auto rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-2xl"
           >
             <button
               type="button"

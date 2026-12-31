@@ -49,7 +49,7 @@ export function DocumentTabs({
       <div
         ref={tabBarRef}
         onDoubleClick={createUntitledTab}
-        className="max-h-[42%] min-h-[38px] shrink-0 overflow-y-auto border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
+        className="max-h-[42%] min-h-[38px] shrink-0 overflow-y-auto border-b border-[var(--sm-border)] bg-[var(--sm-heading)] px-1.5 pt-[5.5px] pb-[1.5px] text-[0px] leading-none"
       >
         <div
           className="float-right mb-1 ml-1 flex h-[26px] items-center gap-0.5 text-xs leading-normal"
@@ -130,11 +130,11 @@ export function DocumentTabs({
                   focusTabEditor(tab.domKey)
                 }
               }}
-              className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-md border pr-1 pl-2 align-top text-xs leading-none transition-colors ${
+              className={`group mr-1 mb-1 inline-flex h-[26px] max-w-[132px] cursor-pointer items-center gap-1 rounded-lg border pr-1 pl-2 align-top text-xs leading-none transition-colors ${
                 isBeingDragged
                   ? 'border-dashed border-[var(--sm-border-strong)] bg-[var(--sm-inset)] text-[var(--sm-muted)] opacity-55'
                   : active
-                    ? 'border-transparent bg-[var(--sm-selected)] font-medium text-[var(--sm-accent)]'
+                    ? 'border-[var(--sm-border)] bg-[var(--sm-control)] font-medium text-[var(--sm-fg)] shadow-sm'
                     : 'border-transparent text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
               }`}
             >

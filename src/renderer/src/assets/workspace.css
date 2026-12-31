@@ -1,0 +1,373 @@
+/* Keep the OS window controls and title. The same toolbar serves the grid,
+   document editor and preview, even while the session list is collapsed. */
+.sm-workspace {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 46px minmax(0, 1fr);
+  column-gap: 6px;
+  height: 100%;
+  padding: 7px 6px 5px 7px;
+  overflow: hidden;
+  background: var(--sm-canvas);
+  color: var(--sm-fg);
+  font-size: 13px;
+}
+
+.sm-desk {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  gap: 4px;
+}
+.sm-desk > aside {
+  margin: 3px 0 3px 3px;
+  height: calc(100% - 6px);
+  border: 0;
+  border-radius: 13px;
+  background: var(--sm-surface);
+  box-shadow: 0 0 0 1px var(--sm-border-strong), 0 1px 2px var(--sm-shade);
+  overflow: hidden;
+}
+.sm-desk > main { min-width: 0; }
+
+/* Sidebar */
+.sm-library {
+  position: relative;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 2px;
+  border-radius: 17px;
+  background: radial-gradient(ellipse at 12% 4%, var(--sm-wash), transparent 65%), var(--sm-sidebar);
+  box-shadow: 0 1px 4px var(--sm-shade), inset 0 0 0 1px var(--sm-glint), 0 0 0 .5px var(--sm-border);
+  user-select: none;
+}
+.sm-workspace[data-panel-open="true"] .sm-library {
+  /* Reserve the inspector and a usable terminal without changing the saved width. */
+  max-width: max(256px, 100vw - 640px);
+}
+.sm-rail {
+  width: 40px;
+  padding: 8px 0;
+  align-items: center;
+  gap: 4px;
+}
+.sm-tool,
+.sm-project,
+.sm-feishu {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sm-fg-subtle);
+  border-radius: 8px;
+  transition: color .14s, background-color .14s;
+}
+.sm-tool {
+  height: 28px;
+  width: 28px;
+  flex: none;
+}
+.sm-tool svg, .sm-project svg { stroke-width: 1.8; flex: none; }
+.sm-tool:hover, .sm-project:hover, .sm-feishu:hover {
+  background: var(--sm-hover);
+  color: var(--sm-fg);
+}
+.sm-tool-group .sm-tool:is([aria-pressed="true"], [aria-expanded="true"]),
+.sm-project[aria-expanded="true"] {
+  color: var(--sm-accent);
+  background: var(--sm-hover);
+}
+.sm-lookup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 9px;
+  border: 1px solid var(--sm-border-strong);
+  border-radius: 10px;
+  background: #ffffffa8;
+  box-shadow: 0 1px 1px var(--sm-glint);
+}
+.dark .sm-lookup { background: #12151c83; }
+.sm-library .sm-lookup:focus-within {
+  box-shadow: 0 0 0 2px var(--sm-ring);
+  background: var(--sm-surface);
+}
+.sm-segmented {
+  display: flex;
+  gap: 1px;
+  margin-top: 10px;
+  height: 28px;
+  padding: 2px;
+  border-radius: 9px;
+  background: #74788d1c;
+}
+.dark .sm-segmented { background: #080b1361; }
+.sm-segmented button {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  border-radius: 7px;
+  color: var(--sm-fg-subtle);
+  transition: background-color .14s;
+}
+.sm-segmented button:first-child { flex: 1.22; }
+.sm-segmented button:hover { background: var(--sm-hover); }
+.sm-segmented button[aria-pressed="true"] {
+  color: var(--sm-fg);
+  background: var(--sm-control);
+  box-shadow: 0 1px 3px var(--sm-shade), 0 0 0 .5px var(--sm-border);
+  font-weight: 600;
+}
+.sm-session-row:hover { background: var(--sm-hover); }
+.sm-session-row[aria-current] {
+  background: var(--sm-row-active);
+  color: var(--sm-row-ink);
+}
+.sm-session-row[aria-current] .sm-row-title { font-weight: 600; }
+.sm-session-row[aria-current] :is(.sm-row-summary, .sm-row-time, button) { color: var(--sm-row-sub); }
+.sm-session-row[aria-current] .sm-badge:not([data-state]) { color: inherit; }
+.sm-library-footer {
+  flex: none;
+  margin: 4px 11px 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--sm-border-strong);
+}
+.sm-feishu {
+  width: 100%;
+  gap: 9px;
+  padding: 6px 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sm-fg);
+  border-radius: 10px;
+}
+.sm-feishu-icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--sm-control);
+  box-shadow: 0 1px 2px var(--sm-shade);
+  color: var(--sm-accent);
+}
+.sm-feishu[data-status] .sm-feishu-icon::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--sm-sidebar);
+  background: var(--sm-faint);
+}
+.sm-feishu[data-status="已配对"] .sm-feishu-icon::after { background: #28bd6c; }
+.sm-feishu[data-status$="异常"] .sm-feishu-icon::after { background: var(--sm-error); }
+.sm-feishu[data-status="连接中"] .sm-feishu-icon::after { background: var(--sm-wait); }
+.sm-rail .sm-feishu { margin-top: auto; padding: 4px; }
+
+/* Workspace commands */
+.sm-toolbar {
+  container: toolbar / inline-size;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 7px 5px 12px;
+  min-width: 0;
+  user-select: none;
+}
+.sm-toolbar h1 {
+  flex: none;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -.02em;
+}
+.sm-project {
+  gap: 6px;
+  padding: 0 6px;
+  height: 30px;
+  max-width: 100%;
+  width: max-content;
+  font-size: 13px;
+  font-weight: 500;
+}
+.sm-tool-group, .sm-create {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 33px;
+  background: var(--sm-control);
+  border-radius: 100px;
+  box-shadow: inset 0 1px 0 var(--sm-glint), 0 1px 3px var(--sm-shade), 0 0 0 .5px var(--sm-border);
+}
+.sm-tool-group { padding: 2px 4px; gap: 1px; }
+.sm-tool-group .sm-tool { color: var(--sm-fg); width: 33px; border-radius: 18px; }
+.sm-create { background: var(--sm-action); color: white; }
+.sm-create > button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  font-weight: 600;
+}
+.sm-create > button:first-child { padding: 0 8px 0 12px; border-radius: 18px 0 0 18px; }
+.sm-create > button:last-child {
+  padding: 0 10px 0 6px;
+  border-radius: 0 18px 18px 0;
+  border-left: 1px solid #ffffff40;
+}
+.sm-create > button:is(:hover,[aria-expanded="true"]) { background: #ffffff1a; }
+.sm-create > button:active { background: #0002; }
+.sm-create > button:focus-visible { outline-color: white; outline-offset: -3px; }
+
+/* The measured card must still match its slot. Inset the paint, not the
+   split tree, so saved ratios, drag targets and PTY coordinates stay aligned. */
+.sm-pane {
+  --sm-corner: 13px;
+  --sm-stroke: var(--sm-border-strong);
+  --sm-stroke-width: 1px;
+  border: 3px solid transparent;
+  border-radius: calc(var(--sm-corner) + 3px);
+  background: var(--sm-surface) padding-box;
+}
+.sm-pane::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  border-radius: var(--sm-corner);
+  box-shadow: inset 0 0 0 var(--sm-stroke-width) var(--sm-stroke);
+  transition: box-shadow .14s;
+}
+.sm-pane-titlebar { background: var(--sm-heading); height: 37px; }
+.sm-pane-tools button { padding: 5px; border-radius: 7px; }
+@media (hover: hover) {
+  .sm-pane-titlebar:not(:hover, :focus-within) .sm-pane-tools > .sm-split-tool {
+    opacity: 0;
+  }
+}
+.sm-pane[data-compact] { border-width: 1px; --sm-corner: 7px; border-radius: 8px; }
+.sm-pane[data-compact] .sm-pane-titlebar { height: 29px; }
+.sm-pane[data-compact] .sm-pane-tools button { padding: 4px; }
+.sm-pane[data-current] { --sm-stroke: var(--sm-ring); }
+.sm-pane[data-current] .sm-pane-titlebar {
+  background: color-mix(in srgb, var(--sm-heading) 55%, var(--sm-selected));
+}
+/* The active destination remains visible when focus moves to search or notes.
+   Only a focused terminal gets the full-strength ring and header. */
+.sm-pane:has(.xterm-helper-textarea:focus, .sm-agent-input:focus) {
+  --sm-stroke-width: 2px;
+  --sm-stroke: var(--sm-ring);
+}
+.sm-pane:has(.xterm-helper-textarea:focus, .sm-agent-input:focus) > .sm-pane-titlebar {
+  background: var(--sm-selected);
+}
+.sm-pane[data-highlight] { --sm-stroke-width: 2px; --sm-stroke: var(--sm-accent); }
+.sm-pane[data-highlight="flash"] { --sm-stroke: #f6a829; }
+
+/* Folded sessions share the toolbar. Keep the two command groups reachable
+   even when the sidebar is wide and the default directory has a long name. */
+.sm-toolbar[data-has-tabs] .sm-project-menu { max-width: min(22%, 240px); }
+.sm-toolbar-tabs {
+  flex: 1;
+  min-width: 0;
+  container: tabs / inline-size;
+}
+.sm-tab-scroll {
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 4px;
+  scroll-snap-type: x proximity;
+}
+.sm-tab-scroll::-webkit-scrollbar { display: none; }
+.sm-tab-track { grid-auto-columns: minmax(112px, max-content); }
+.sm-folded {
+  min-width: 0;
+  max-width: 218px;
+  scroll-snap-align: start;
+  color: var(--sm-fg-subtle);
+  background: var(--sm-control);
+  box-shadow: 0 1px 2px var(--sm-shade), inset 0 1px 0 var(--sm-glint), 0 0 0 .5px var(--sm-border);
+}
+.sm-folded:is(:hover, :focus-visible),
+.sm-tab-picker[aria-expanded="true"] {
+  background: var(--sm-selected);
+  color: var(--sm-accent);
+}
+.sm-tab-picker:hover, .sm-folded-item:hover {
+  background: var(--sm-hover-strong);
+  color: var(--sm-fg);
+}
+.sm-folded-item:focus-visible { background: var(--sm-selected); }
+@container toolbar (max-width: 925px) {
+  .sm-toolbar[data-has-tabs] .sm-update-version { display: none; }
+}
+@container toolbar (max-width: 720px) {
+  .sm-toolbar[data-has-tabs] :is(h1, h1 + svg) { display: none; }
+}
+@container toolbar (max-width: 550px) {
+  .sm-toolbar[data-has-tabs] .sm-project { padding-inline: 2px; gap: 3px; }
+  .sm-toolbar[data-has-tabs] .sm-project span,
+  .sm-toolbar[data-has-tabs] .sm-create > button:first-child span { display: none; }
+  .sm-toolbar[data-has-tabs] .sm-tool-group .sm-tool { width: 27px; }
+}
+@container tabs (max-width: 300px) {
+  .sm-tab-picker { width: 26px; padding: 0; }
+  .sm-tab-picker :is(span, svg:last-child) { display: none; }
+}
+@container tabs (max-width: 264px) {
+  .sm-tab-strip { flex: 1; }
+  .sm-tab-scroll { flex: 1; container-type: inline-size; scroll-snap-type: x mandatory; }
+  .sm-tab-track { grid-auto-columns: 100cqi; }
+  .sm-folded { max-width: none; padding-inline: 5px; gap: 4px; }
+}
+
+.sm-launchpad {
+  height: calc(100% - 6px);
+  margin: 3px;
+  border-radius: 13px;
+  box-shadow: 0 0 0 1px var(--sm-border-strong);
+  padding: clamp(14px, 4%, 36px);
+  background: var(--sm-surface);
+}
+
+.sm-menu {
+  padding: 4px;
+  border-radius: 13px;
+  box-shadow: inset 0 1px var(--sm-glint), 0 12px 36px #060d2224, 0 2px 8px var(--sm-shade);
+}
+.sm-menu > button {
+  border-radius: 8px;
+  padding-inline: 8px;
+  font-size: 12.5px;
+}
+.sm-menu > button:focus-visible {
+  outline-offset: -2px;
+  background: var(--sm-selected);
+}
+.sm-sheet::backdrop {
+  background-color: #10192838;
+  backdrop-filter: blur(3px);
+}
+.dark .sm-sheet::backdrop { background-color: #03061173; }
+.sm-workspace :is(button, input, textarea):not(.xterm-helper-textarea) { accent-color: var(--sm-action); }
+@media (prefers-reduced-transparency: reduce) {
+  .sm-sheet::backdrop { backdrop-filter: none; }
+  .sm-library { background: var(--sm-sidebar); }
+}
+@media (prefers-contrast: more) {
+  .sm-workspace { --sm-border-strong: var(--sm-muted); }
+  .sm-session-row[aria-current] { box-shadow: inset 0 0 0 2px var(--sm-accent); }
+}
+@media (forced-colors: active) {
+  .sm-session-row[aria-current], .sm-segmented button[aria-pressed="true"],
+  .sm-pane[data-current]::after { outline: 2px solid Highlight; outline-offset: -2px; }
+}

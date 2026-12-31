@@ -98,7 +98,7 @@ export function RenameDialog({
           data-primary="true"
           onClick={submit}
           disabled={saving || title.trim() === '' || titleBytes(title) > TITLE_LIMIT}
-          className="rounded-lg bg-[var(--sm-fg)] px-4 py-1.5 text-xs font-medium text-[var(--sm-surface)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-lg bg-[var(--sm-action)] px-4 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {saving ? '保存中…' : '保存名称'}
         </button>

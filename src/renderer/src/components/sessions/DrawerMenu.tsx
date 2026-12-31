@@ -14,7 +14,7 @@ export function DrawerMenu({
   label: string
   trigger: HTMLElement | null | undefined
   position: { x: number; y: number }
-  width: 'w-44' | 'w-52' | 'w-56'
+  width: 'w-44' | 'w-52' | 'w-56' | 'w-80'
   onDismiss: () => void
   children: ReactNode
 }) {
@@ -74,7 +74,7 @@ export function DrawerMenu({
         buttons[next]?.focus()
       }}
       style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
-      className={`fixed z-50 ${width} overflow-y-auto rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl`}
+      className={`sm-menu fixed z-50 ${width} overflow-y-auto rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] py-1 text-xs text-[var(--sm-fg)] shadow-xl`}
     >
       {children}
     </div>

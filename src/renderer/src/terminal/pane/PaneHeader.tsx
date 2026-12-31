@@ -21,12 +21,14 @@ import { canEditBinding } from '../paneIdentity'
 function PaneIconBtn({
   title,
   danger,
+  split,
   onClick,
   children
 }: {
   title: string
   dark?: boolean
   danger?: boolean
+  split?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
@@ -38,7 +40,7 @@ function PaneIconBtn({
         e.stopPropagation()
         onClick()
       }}
-      className={`rounded p-1 transition-colors ${
+      className={`rounded p-1 transition-[opacity,background-color,color] ${split ? 'sm-split-tool' : ''} ${
         danger
           ? 'text-[var(--sm-muted)] hover:bg-red-500/12 hover:text-red-500'
           : 'text-[var(--sm-muted)] hover:bg-[var(--sm-hover-strong)] hover:text-[var(--sm-fg)]'
@@ -99,7 +101,7 @@ export function PaneHeader({
   const moreMenuOpen = controls.moreMenuPos !== null
   return (
     <>
-      {/* 30px 高辨识度窗格任务标题栏（支持按住微拖 >6px 互换或重排分屏位置，原地单击照常改名） */}
+      {/* 窗格任务标题栏（支持按住微拖 >6px 互换或重排分屏位置，原地单击照常改名） */}
       <div
         onContextMenu={controls.openContextMenu}
         onPointerDown={(e) => {
@@ -124,8 +126,8 @@ export function PaneHeader({
           window.addEventListener('pointercancel', clearWatch)
           onStartHeaderDrag(pane.id, e)
         }}
-        className={`sm-pane-titlebar relative flex h-[30px] shrink-0 select-none items-center border-b border-[var(--sm-border)] text-[13px] ${
-          paneWidth < 120 ? 'gap-0.5 px-0.5' : paneWidth < 420 ? 'gap-1 px-1.5' : 'gap-1.5 px-3'
+        className={`sm-pane-titlebar relative flex shrink-0 select-none items-center border-b border-[var(--sm-border)] text-[13px] ${
+          paneWidth < 120 ? 'gap-0.5 px-0.5' : paneWidth < 420 ? 'gap-1 px-1.5' : 'gap-1.5 pr-2 pl-3'
         } ${canZoom && !isZoomed && !renaming ? 'cursor-grab active:cursor-grabbing' : ''} ${
           isDraggingSelf ? 'opacity-50' : ''
         }`}
@@ -255,7 +257,7 @@ export function PaneHeader({
               </button>
               {showDirSuffix && (
                 <span
-                  className="max-w-[min(24%,96px)] truncate font-mono text-[11px] text-[var(--sm-muted)]"
+                  className="max-w-[min(34%,112px)] truncate font-mono text-[11px] text-[var(--sm-muted)]"
                   title={pane.cwd}
                 >
                   · {dirShort}
@@ -301,16 +303,17 @@ export function PaneHeader({
         {/* 右侧工具组：窗格变窄时自动将拆分/放大/关闭逐级折叠进 ···，绝不挤压标题 */}
         <div
           data-no-pane-drag=""
-          className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+          className={`sm-pane-tools flex shrink-0 items-center gap-px transition-opacity ${
             isFocused || moreMenuOpen
               ? 'opacity-100'
-              : 'opacity-0 group-hover/pane:opacity-100 focus-within:opacity-100'
+              : 'opacity-70 group-hover/pane:opacity-100 focus-within:opacity-100'
           }`}
         >
           {showInlineSplitActions && (
             <>
               <PaneIconBtn
                 dark={useDarkSurface}
+                split
                 title={`向右拆分终端 (${isMac ? '⌘D' : 'Alt+Shift+D'})`}
                 onClick={() => onSplit(pane.id, 'horizontal', 'shell')}
               >
@@ -319,6 +322,7 @@ export function PaneHeader({
 
               <PaneIconBtn
                 dark={useDarkSurface}
+                split
                 title={`向下拆分终端 (${isMac ? '⌘⇧D' : 'Alt+Shift+E'})`}
                 onClick={() => onSplit(pane.id, 'vertical', 'shell')}
               >

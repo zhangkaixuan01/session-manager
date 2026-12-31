@@ -18,7 +18,6 @@ import type {
 import { LaunchpadView } from './LaunchpadView'
 import type { PaneRect } from './TerminalPaneCard'
 import { SplitSkeletonNode } from './stage/SplitSkeletonNode'
-import { CollapsedPaneBar } from './stage/CollapsedPaneBar'
 import { collectLeafIds, pruneMissingLeaves } from './splitTree'
 import { useStageGeometry } from './stage/useStageGeometry'
 import { usePaneDrag } from './stage/usePaneDrag'
@@ -68,7 +67,6 @@ export const TerminalStage = memo(function TerminalStage({
   onSplitPane,
   onToggleZoom,
   onCollapsePane,
-  onExpandAllPanes,
   onEqualize,
   onGroupByProject,
   hasScatteredProjects,
@@ -117,7 +115,6 @@ export const TerminalStage = memo(function TerminalStage({
   onSplitPane: (targetPaneId: string, direction: SplitDirection, kind: PtyLaunchKind) => void
   onToggleZoom: (paneId: string) => void
   onCollapsePane: (paneId: string) => void
-  onExpandAllPanes: () => void
   onEqualize: () => void
   onGroupByProject: () => void
   hasScatteredProjects: boolean
@@ -161,13 +158,13 @@ export const TerminalStage = memo(function TerminalStage({
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void
 }) {
   // 只有分屏骨架参与折叠。终端保持原来的挂载顺序，关联、进程和输出都随原实例保留。
-  const { paneList, leaves, visibleLayout } = useMemo(() => {
+  const { paneList, visibleLayout } = useMemo(() => {
     const leaves = collectLeafIds(layout).map((id) => panes[id]).filter(Boolean)
     const visibleLayout = leaves.some((p) => p.collapsed)
       ? pruneMissingLeaves(layout, new Set(leaves.filter((p) => !p.collapsed).map((p) => p.id)))
       : layout
     const paneList = [...leaves].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-    return { paneList, leaves, visibleLayout }
+    return { paneList, visibleLayout }
   }, [layout, panes])
   const { stageRef, rects, zoomedRect, leafIds, projectGroupBoxes, registerSlot } =
     useStageGeometry({ layout: visibleLayout, panes, zoomedPaneId, isMac, onReportPaneRects })
@@ -212,7 +209,7 @@ export const TerminalStage = memo(function TerminalStage({
         {!visibleLayout ? (
           <div data-terminal-launchpad="" className="relative h-full w-full">
             <LaunchpadView
-              allCollapsed={leaves.length > 0}
+              allCollapsed={paneList.length > 0}
               selectedDir={selectedDir}
               recentDirs={recentDirs}
               availability={availability}
@@ -233,7 +230,7 @@ export const TerminalStage = memo(function TerminalStage({
         ) : (
           <div
             style={{ visibility: zoomedPaneId ? 'hidden' : 'visible' }}
-            className="h-full w-full bg-[var(--sm-surface)]"
+            className="h-full w-full"
           >
             <SplitSkeletonNode
               node={visibleLayout}
@@ -330,7 +327,9 @@ export const TerminalStage = memo(function TerminalStage({
                   height: `${Math.max(0, box.height - 2)}px`,
                   borderColor
                 }}
-                className="pointer-events-none absolute z-20 rounded-md border opacity-55 transition-colors duration-150"
+                className={`pointer-events-none absolute z-20 rounded-[15px] border transition-colors duration-150 ${
+                  box.paneIds.length === leafIds.length ? 'opacity-20' : 'opacity-55'
+                }`}
               />
             )
           })}
@@ -398,9 +397,6 @@ export const TerminalStage = memo(function TerminalStage({
             )}
         </>
       </div>
-      {leafIds.length < leaves.length && (
-        <CollapsedPaneBar panes={leaves} onExpand={onFocusPane} onExpandAll={onExpandAllPanes} />
-      )}
     </div>
   )
 })

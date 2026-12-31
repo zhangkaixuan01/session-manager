@@ -1,6 +1,6 @@
 import { useMemo, useLayoutEffect, useRef, useState, useImperativeHandle } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react'
 import type { SessionMeta } from '@shared/types'
 import { historyKey, projectRootFromCwd, sessionKey, type groupByProject } from '../../utils'
 import { SearchMatch } from '../SearchMatch'
@@ -190,7 +190,7 @@ export function SessionList({
   return (
     <div
       ref={viewport}
-      className="sm-session-list [overflow-anchor:none] min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+      className="sm-session-list [overflow-anchor:none] min-h-0 flex-1 overflow-y-auto px-[9px] py-1.5"
       onScroll={(e) => {
         setScroll(e.currentTarget.scrollTop)
         if (rowMenu) setRowMenu(null)
@@ -213,7 +213,7 @@ export function SessionList({
               onFocus={() => setFocused(row.key)}
             >
               {g && (
-                <div className="group/grp flex h-[26px] items-center gap-1 rounded bg-[var(--sm-inset)] px-1.5 text-xs hover:bg-[var(--sm-hover-strong)]">
+                <div className="group/grp flex h-[28px] items-center gap-1 rounded-lg px-1.5 text-xs hover:bg-[var(--sm-hover)]">
                   <button
                     type="button"
                     aria-expanded={!folded}
@@ -228,6 +228,7 @@ export function SessionList({
                     ) : (
                       <ChevronDown className="h-3 w-3 shrink-0 text-[var(--sm-faint)]" />
                     )}
+                    <Folder aria-hidden="true" size={15} className="shrink-0 fill-current text-[#398add] dark:text-[#65b4ff]" strokeWidth={1.3} />
                     <span className="truncate font-medium text-[var(--sm-fg-subtle)]">
                       <SearchMatch text={projectLabels.get(g.dir) ?? g.label} query={keyword} />
                     </span>
@@ -254,7 +255,7 @@ export function SessionList({
                       <Plus className="h-3 w-3" />
                     </button>
                   )}
-                  <span className="w-5 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--sm-faint)]">
+                  <span className="min-w-5 shrink-0 text-right text-[11px] tabular-nums text-[var(--sm-faint)]">
                     {g.count}
                   </span>
                 </div>
@@ -267,7 +268,7 @@ export function SessionList({
                   session={s}
                   showProjectName={!grouped}
                   projectLabel={projectLabels.get(projectRootFromCwd(s.projectDir))}
-                  selectedForPreview={previewingId === historyKey(s)}
+                  selected={(previewingId ?? options.activeHistoryId) === row.key}
                   isOpenInTerminal={boundSessionIds.has(sessionKey(s))}
                   boundLiveState={boundSessionStates?.get(sessionKey(s))}
                   matchedSnippet={

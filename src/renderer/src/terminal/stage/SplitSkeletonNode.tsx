@@ -113,7 +113,7 @@ function SplitResizeHandle({
       title="拖拽调整分屏比例 · 双击均分"
       onPointerDown={handlePointerDown}
       onDoubleClick={() => onRatioChange(0.5)}
-      className={`group/sep relative z-20 shrink-0 touch-none select-none bg-[var(--sm-border)] ${
+      className={`group/sep relative z-20 shrink-0 touch-none select-none ${
         isHorizontal ? 'w-px cursor-col-resize' : 'h-px cursor-row-resize'
       }`}
     >
@@ -125,14 +125,14 @@ function SplitResizeHandle({
       />
       {/* 悬停停驻或拖动时浮现的克制指示线 */}
       <div
-        className={`pointer-events-none absolute transition-colors ${
+        className={`pointer-events-none absolute rounded-full transition-colors ${
           isHorizontal
-            ? 'inset-y-0 left-1/2 w-[2px] -translate-x-1/2'
-            : 'inset-x-0 top-1/2 h-[2px] -translate-y-1/2'
+            ? 'top-1/2 left-1/2 h-8 max-h-full w-[3px] -translate-x-1/2 -translate-y-1/2'
+            : 'top-1/2 left-1/2 h-[3px] w-8 max-w-full -translate-x-1/2 -translate-y-1/2'
         } ${
           dragging
-            ? 'bg-[var(--sm-fg-subtle)] duration-0'
-            : 'bg-transparent delay-150 duration-150 group-hover/sep:bg-[var(--sm-muted)]/45'
+            ? 'bg-[var(--sm-ring)] duration-0'
+            : 'bg-transparent duration-150 group-hover/sep:bg-[var(--sm-ring)]'
         }`}
       />
     </div>

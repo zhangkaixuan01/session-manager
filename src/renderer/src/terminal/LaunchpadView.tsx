@@ -36,26 +36,26 @@ export function LaunchpadView({
   const anyCliInstalled = installed.claude || installed.codex || installed.gemini
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--sm-surface)] p-8 select-none">
-      <div className="w-full max-w-[540px] space-y-6">
+    <div className="sm-launchpad @container flex flex-col items-center overflow-auto select-none">
+      <div className="my-auto w-full max-w-[520px] space-y-5">
         {/* 极简工作目录头 */}
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h1 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--sm-fg)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-56">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--sm-fg)]">
                 新建终端会话
               </h1>
               <p className="mt-0.5 text-xs text-[var(--sm-muted)]">
                 {allCollapsed
-                  ? '所有窗格已折叠。点底部名称展开，或在这里新建会话。'
-                  : '选择启动环境，或在左侧单击预览、双击续接、拖入此处分屏'}
+                  ? '所有窗格已折叠。点顶部标签展开，或在这里新建会话。'
+                  : '选择启动环境，或双击侧栏里的会话继续对话。'}
               </p>
             </div>
             <button
               type="button"
               onClick={onPickDirectory}
               title={selectedDir || '默认用户主目录 (~)'}
-              className="inline-flex max-w-[240px] shrink-0 items-center gap-1.5 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-sidebar)] px-2.5 py-1.5 text-xs text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover-strong)]"
+              className="inline-flex max-w-[min(100%,154px)] shrink-0 items-center gap-1.5 rounded-full border border-[var(--sm-border)] bg-[var(--sm-control)] px-2.5 py-1.5 text-xs text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover-strong)]"
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--sm-muted)]" />
               <span className="truncate font-mono text-[11.5px]">
@@ -93,28 +93,28 @@ export function LaunchpadView({
         </div>
 
         {/* 克制单色系工作台动作列表（告别高饱和营销色块） */}
-        <div className="divide-y divide-[var(--sm-border)] overflow-hidden rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-surface)]">
+        <div className="divide-y divide-[var(--sm-border)] overflow-hidden rounded-[14px] border border-[var(--sm-border)] bg-[var(--sm-inset)]">
           {/* PowerShell / 原生 Shell */}
           <button
             type="button"
             onClick={() => onLaunch('shell')}
             className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
           >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)] text-[var(--sm-fg-subtle)]">
-                <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-[var(--sm-control)] shadow-sm text-[var(--sm-fg-subtle)]">
+                <SquareTerminal className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </span>
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-[var(--sm-fg)]">
                   {isMac ? '终端 (Login Shell)' : 'PowerShell'}
                 </div>
-                <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
-                  纯净本地交互式命令行，支持右侧/下方无限分屏与截图直粘
+                <div className="mt-0.5 text-xs text-[var(--sm-muted)]">
+                  打开本地命令行，支持分屏和粘贴截图。
                 </div>
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <span className="font-mono text-[11px] text-[var(--sm-faint)]">
+              <span className="hidden font-mono text-[11px] text-[var(--sm-faint)] @[420px]:inline">
                 {isMac ? 'zsh -l' : 'pwsh'}
               </span>
               <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
@@ -124,7 +124,7 @@ export function LaunchpadView({
           {/* Claude Code（按需自适应展示） */}
           {installed.claude && (
             <div className="transition-colors hover:bg-[var(--sm-hover)]">
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <button
                   type="button"
                   onClick={() =>
@@ -133,24 +133,24 @@ export function LaunchpadView({
                       useWorktree ? worktreeName : undefined
                     )
                   }
-                  className="group flex min-w-0 flex-1 items-center gap-3 text-left"
+                  className="group flex min-w-0 flex-1 basis-44 items-center gap-3 text-left"
                 >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
-                    <ProviderLogo provider="claude" size={16} decorative />
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-[var(--sm-control)] shadow-sm">
+                    <ProviderLogo provider="claude" size={18} decorative />
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-[13px] font-medium text-[var(--sm-fg)]">
                         Claude Code
                       </span>
-                      <span className="font-mono text-[11px] text-[var(--sm-faint)]">
+                      <span className="hidden font-mono text-[11px] text-[var(--sm-faint)] @[420px]:inline">
                         {useWorktree ? 'claude -w' : 'claude'}
                       </span>
                     </div>
-                    <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
+                    <div className="mt-0.5 text-xs text-[var(--sm-muted)]">
                       {useWorktree
                         ? '使用原生 Git Worktree 隔离分支启动会话'
-                        : '在当前目录启动 Claude Code 并自动绑定会话记录'}
+                        : '在当前目录开始对话，自动关联历史记录。'}
                     </div>
                   </div>
                 </button>
@@ -197,19 +197,19 @@ export function LaunchpadView({
               onClick={() => onLaunch('codex')}
               className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
-                  <ProviderLogo provider="codex" size={16} decorative />
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-[var(--sm-control)] shadow-sm">
+                  <ProviderLogo provider="codex" size={18} decorative />
                 </span>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-[var(--sm-fg)]">Codex</div>
-                  <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
-                    在当前目录启动 Codex 会话，支持跨引擎一键互转接力
+                  <div className="mt-0.5 text-xs text-[var(--sm-muted)]">
+                    在当前目录启动 Codex，可转为其他 CLI 会话。
                   </div>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="font-mono text-[11px] text-[var(--sm-faint)]">codex</span>
+                <span className="hidden font-mono text-[11px] text-[var(--sm-faint)] @[420px]:inline">codex</span>
                 <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
               </div>
             </button>
@@ -222,19 +222,19 @@ export function LaunchpadView({
               onClick={() => onLaunch('gemini')}
               className="group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--sm-hover)]"
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
-                  <ProviderLogo provider="gemini" size={16} decorative />
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-[var(--sm-control)] shadow-sm">
+                  <ProviderLogo provider="gemini" size={18} decorative />
                 </span>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-[var(--sm-fg)]">Gemini CLI</div>
-                  <div className="truncate text-[11.5px] text-[var(--sm-muted)]">
-                    在当前目录启动 Google Gemini CLI，支持三引擎双向互转接力
+                  <div className="mt-0.5 text-xs text-[var(--sm-muted)]">
+                    在当前目录启动 Gemini CLI，可转为其他 CLI 会话。
                   </div>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="font-mono text-[11px] text-[var(--sm-faint)]">gemini</span>
+                <span className="hidden font-mono text-[11px] text-[var(--sm-faint)] @[420px]:inline">gemini</span>
                 <ArrowUpRight className="h-3.5 w-3.5 text-[var(--sm-faint)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--sm-fg)]" />
               </div>
             </button>
@@ -246,7 +246,7 @@ export function LaunchpadView({
               onClick={() => setShowLink(true)}
               className="group flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[var(--sm-hover)]"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--sm-border)] bg-[var(--sm-sidebar)]">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-[var(--sm-control)] shadow-sm">
                 <MessagesSquare size={16} className="text-blue-500" />
               </span>
               <span className="min-w-0 flex-1">
@@ -280,8 +280,8 @@ export function LaunchpadView({
         </div>
 
         {/* 极简快捷键注脚 */}
-        <div className="flex items-center justify-between text-[11px] text-[var(--sm-faint)]">
-          <span>拖拽左侧会话至右侧边缘可直接分屏开启</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--sm-faint)]">
+          <span>拖动会话到窗格边缘即可分屏</span>
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <span>快速切换</span>

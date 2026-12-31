@@ -238,21 +238,11 @@ export const TerminalPaneCard = memo(function TerminalPaneCard(props: TerminalPa
               pointerEvents: 'none'
             }
       }
-      className={`group/pane absolute flex flex-col overflow-hidden bg-[var(--sm-surface)] text-[var(--sm-fg)] ${
-        isFlashing
-          ? 'ring-1 ring-inset ring-amber-500/70'
-          : externalDropActive
-            ? 'ring-1 ring-inset ring-[var(--sm-fg)]/40'
-            : ''
-      }`}
+      data-current={isFocused || undefined}
+      data-highlight={isFlashing ? 'flash' : externalDropActive ? 'drop' : undefined}
+      data-compact={paneWidth < 240 || (rect?.height ?? 0) < 180 || undefined}
+      className="sm-pane group/pane absolute flex flex-col overflow-hidden text-[var(--sm-fg)]"
     >
-      {/* 多分屏激活态顶部 2px 焦点指示线（单屏不画多余线条） */}
-      {canZoom && isFocused && (
-        <div
-          className="pointer-events-none absolute inset-x-1.5 top-0 z-20 h-[2px] rounded-b-full bg-[var(--sm-accent)]/50"
-        />
-      )}
-
       <PaneHeader
         options={props}
         controls={controls}

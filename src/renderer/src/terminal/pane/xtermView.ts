@@ -9,12 +9,13 @@ import { getWindowsPty, subscribeWindowsPty } from '../terminalRuntime'
 import { installImeAnchor } from '../terminalImeAnchor'
 import { registerTerminalFileLinks } from '../terminalFileLinks'
 import type { LivePaneRef } from './paneTypes'
+import { lightAgentPalette } from './terminalColors'
 
 export const DARK_XTERM_THEME = {
-  background: '#0d0e11',
-  foreground: '#dfe3ec',
+  background: '#15161a',
+  foreground: '#e7e9ef',
   cursor: '#ececef',
-  cursorAccent: '#0d0e11',
+  cursorAccent: '#15161a',
   selectionBackground: 'rgba(130, 150, 190, 0.26)',
   black: '#181a20',
   red: '#f07178',
@@ -24,7 +25,7 @@ export const DARK_XTERM_THEME = {
   magenta: '#bb9af7',
   cyan: '#4fd6be',
   white: '#c8cad0',
-  brightBlack: '#5c6170',
+  brightBlack: '#8c91a0',
   brightRed: '#ff8b92',
   brightGreen: '#5de4a8',
   brightYellow: '#f0c674',
@@ -58,6 +59,12 @@ export const LIGHT_XTERM_THEME = {
   brightWhite: '#09090b'
 }
 
+const LIGHT_AGENT_THEME = { ...LIGHT_XTERM_THEME, extendedAnsi: lightAgentPalette }
+
+export function terminalTheme(dark: boolean, agent: boolean) {
+  return dark ? DARK_XTERM_THEME : agent ? LIGHT_AGENT_THEME : LIGHT_XTERM_THEME
+}
+
 const FONT_FAMILY =
   '"Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco, "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace'
 
@@ -83,6 +90,7 @@ export function mountXterm(
   latestRef: LivePaneRef,
   remoteEditor: boolean
 ) {
+  const agent = latestRef.current.pane.launchKind !== 'shell'
   const term = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
@@ -96,7 +104,8 @@ export function mountXterm(
     lineHeight: 1.32,
     scrollback: 3500,
     macOptionIsMeta: true,
-    theme: useDarkSurface ? DARK_XTERM_THEME : LIGHT_XTERM_THEME,
+    theme: terminalTheme(useDarkSurface, agent),
+    minimumContrastRatio: agent ? 5 : 1,
     windowsPty: getWindowsPty()
   })
   const unsubscribeWindowsPty = subscribeWindowsPty((next) => {

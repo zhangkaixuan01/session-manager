@@ -12,6 +12,7 @@ import { registerPanePaster } from '../terminalRuntime'
 import type { LivePaneRef } from './paneTypes'
 import { TerminalActivity } from './terminalActivity'
 import { mountXterm } from './xtermView'
+import { createAgentColors } from './terminalColors'
 import { registerSessionDetection } from './sessionDetection'
 import { registerTerminalSignals } from './terminalSignals'
 import { registerTerminalInput } from './terminalInput'
@@ -94,6 +95,9 @@ export function useTerminalSession({
     const cancelFlush = remoteBoot ? (id: number) => window.clearTimeout(id) : (id: number) => cancelAnimationFrame(id)
     let writeFlushRaf: number | null = null
     let pendingWriteBuf = ''
+    // Only adapt display writes, after chunking. Prompt detection and
+    // activity tracking still consume the original PTY stream.
+    const display = pane.launchKind === 'shell' ? (text: string) => text : createAgentColors()
     lastPtySizeRef.current = { cols: 0, rows: 0 }
 
     const MAX_FRAME_WRITE_CHARS = 131_072 // 128K chars per 16ms frame keeps UI 60/120fps responsive under multi-MB floods
@@ -104,9 +108,9 @@ export function useTerminalSession({
     // The last xterm callback acknowledges all preceding chunks in order.
     let outputRevision = 0
     const writeFinalChunk = (text: string) => {
-      if (!remoteBoot) return term.write(text)
+      if (!remoteBoot) return term.write(display(text))
       const revision = outputRevision
-      term.write(text, () => {
+      term.write(display(text), () => {
         if (revision === outputRevision) activity.outputPending = false
       })
     }
@@ -120,7 +124,7 @@ export function useTerminalSession({
       } else {
         const slice = pendingWriteBuf.slice(0, MAX_FRAME_WRITE_CHARS)
         pendingWriteBuf = pendingWriteBuf.slice(MAX_FRAME_WRITE_CHARS)
-        term.write(slice)
+        term.write(display(slice))
         writeFlushRaf = scheduleFlush(flushPendingWrites)
       }
     }
@@ -317,7 +321,7 @@ export function useTerminalSession({
                 writeFlushRaf = null
               }
               if (pendingWriteBuf) {
-                term.write(pendingWriteBuf)
+                term.write(display(pendingWriteBuf))
                 pendingWriteBuf = ''
               }
               activity.phase = 'exited'

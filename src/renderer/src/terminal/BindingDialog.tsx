@@ -160,7 +160,7 @@ export function BindingDialog({
         <button onClick={onClose}>取消</button>
         <button
           disabled={!selected || selected.sourcePath === pane.boundSourcePath}
-          className="rounded bg-[var(--sm-fg)] px-3 py-1.5 text-[var(--sm-surface)] disabled:opacity-50"
+          className="rounded bg-[var(--sm-action)] px-3 py-1.5 text-white disabled:opacity-50"
           onClick={() => selected && apply(selected)}
         >
           确认关联

@@ -1,65 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ChevronUp, SquareTerminal } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { TerminalPaneModel } from '@shared/types'
-import { ProviderLogo } from '../../components/ProviderLogo'
-import { TaskBadge } from '../../components/TaskBadge'
-import { useFeishuNumber } from '../../feishu/paneInfo'
-import { baseName, providerLabel } from '../../utils'
-
-const paneName = (pane: TerminalPaneModel) => pane.customTitle || baseName(pane.cwd) || '~'
-
-function CollapsedPane({
-  pane,
-  ordinal,
-  onExpand
-}: {
-  pane: TerminalPaneModel
-  ordinal?: number
-  onExpand: (id: string) => void
-}) {
-  const button = useRef<HTMLButtonElement>(null)
-  const number = useFeishuNumber(pane)
-  const name = paneName(pane)
-  const suffix = ordinal && !number ? '· ' + ordinal : ''
-  const engine = pane.agentKind === 'shell' ? '终端' : providerLabel(pane.agentKind)
-  const state =
-    pane.attention ?? (pane.unreadDone ? 'done' : pane.status === 'working' ? 'working' : null)
-  const title = ['展开窗格', number, suffix ? name + ' ' + suffix : name, engine, pane.cwd]
-    .filter(Boolean)
-    .join(' · ')
-
-  useLayoutEffect(() => {
-    button.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [])
-
-  return (
-    <button
-      ref={button}
-      type="button"
-      data-collapsed-pane={pane.id}
-      title={title}
-      aria-expanded={false}
-      aria-controls={'terminal-' + pane.id}
-      onClick={() => onExpand(pane.id)}
-      className="flex h-6 max-w-56 shrink-0 items-center gap-1.5 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] px-2 text-xs font-medium text-[var(--sm-fg-subtle)] transition-colors hover:border-[var(--sm-accent)] hover:bg-[var(--sm-selected)] hover:text-[var(--sm-fg)]"
-    >
-      {pane.agentKind === 'shell' ? (
-        <SquareTerminal size={14} className="shrink-0" />
-      ) : (
-        <ProviderLogo provider={pane.agentKind} />
-      )}
-      {number && <span className="text-[11px] text-[var(--sm-muted)]">{number}</span>}
-      <span className="truncate">{name}</span>
-      {suffix && <span className="shrink-0 text-[var(--sm-muted)]">{suffix}</span>}
-      {state ? (
-        <TaskBadge state={state} />
-      ) : pane.status === 'exited' ? (
-        <span className="sm-badge">已退出</span>
-      ) : null}
-      <ChevronUp size={13} className="shrink-0 text-[var(--sm-muted)]" aria-label="展开窗格" />
-    </button>
-  )
-}
+import { CollapsedPane, CollapsedPaneMenu, paneName } from './CollapsedPanes'
 
 export function CollapsedPaneBar({
   panes,
@@ -85,16 +27,25 @@ export function CollapsedPaneBar({
       return { pane, key, ordinal }
     })
     .filter(({ pane }) => pane.collapsed)
+    .map(({ pane, key, ordinal }) => ({ pane, ordinal: counts.get(key)! > 1 ? ordinal : undefined }))
 
   useLayoutEffect(() => {
     const list = viewport.current!
     const content = row.current!
+    const bar = list.parentElement!
     const measure = () => {
+      // 按整行可用宽度判断。窗口拉宽时，两侧箭头也要让出自己的位置。
+      if (list.scrollWidth <= bar.clientWidth + 1) {
+        setScrollable('none')
+        return
+      }
       const left = list.scrollLeft > 1
       const right = list.scrollWidth - list.clientWidth - list.scrollLeft > 1
       setScrollable(left ? (right ? 'both' : 'left') : (right ? 'right' : 'none'))
     }
+    measure()
     const observer = new ResizeObserver(measure)
+    observer.observe(bar)
     observer.observe(list)
     observer.observe(content)
     list.addEventListener('scroll', measure)
@@ -104,9 +55,20 @@ export function CollapsedPaneBar({
     }
   }, [])
 
-  const scroll = (direction: number) => {
-    const list = viewport.current!
-    list.scrollBy({ left: direction * list.clientWidth * 0.8, behavior: 'smooth' })
+  const scroll = (direction: -1 | 1) => {
+    // WebKit 不一定会把按像素滚动的终点吸附到标签上，直接对齐首个未完整显示的标签。
+    const bounds = viewport.current!.getBoundingClientRect()
+    const tabs = Array.from(row.current!.children)
+    if (direction < 0) tabs.reverse()
+    const target = tabs.find((tab) => {
+      const rect = tab.getBoundingClientRect()
+      return direction > 0 ? rect.right > bounds.right : rect.left < bounds.left
+    }) ?? tabs.at(-1)
+    target?.scrollIntoView({
+      block: 'nearest',
+      inline: direction > 0 ? 'start' : 'end',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    })
   }
   const action =
     'shrink-0 rounded p-1 enabled:hover:bg-[var(--sm-hover-strong)] enabled:hover:text-[var(--sm-fg)] disabled:opacity-30'
@@ -115,55 +77,54 @@ export function CollapsedPaneBar({
     <div
       role="region"
       aria-label="已折叠的窗格"
-      className="flex h-9 min-w-0 shrink-0 select-none items-center gap-1 border-t border-[var(--sm-border-strong)] bg-[var(--sm-heading)] px-2 text-xs text-[var(--sm-muted)]"
+      className="flex items-center text-xs text-[var(--sm-muted)]"
     >
-      <span className="shrink-0 px-1 tabular-nums">已折叠 {entries.length}</span>
-      {overflow && (
-        <button
-          type="button"
-          className={action}
-          disabled={scrollable === 'right'}
-          title="向左滚动"
-          onClick={() => scroll(-1)}
+      <div className="sm-tab-strip flex min-w-0 items-center">
+        {overflow && (
+          <button
+            type="button"
+            className={action}
+            disabled={scrollable === 'right'}
+            title="向左滚动"
+            onClick={() => scroll(-1)}
+          >
+            <ChevronLeft size={14} />
+          </button>
+        )}
+        <div
+          ref={viewport}
+          className="sm-tab-scroll min-w-0 overflow-x-auto p-1 [scrollbar-width:none]"
+          onWheel={(event) => {
+            if (overflow && !event.deltaX && event.deltaY && !event.ctrlKey && !event.metaKey) {
+              scroll(event.deltaY > 0 ? 1 : -1)
+            }
+          }}
         >
-          <ChevronLeft size={14} />
-        </button>
-      )}
-      <div
-        ref={viewport}
-        className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]"
-        onWheel={(event) => {
-          if (!event.deltaX && !event.ctrlKey && !event.metaKey) {
-            event.currentTarget.scrollLeft += event.deltaY
-          }
-        }}
-      >
-        <div ref={row} className="flex w-max items-center gap-1.5">
-          {entries.map(({ pane, key, ordinal }) => (
-            <CollapsedPane
-              key={pane.id}
-              pane={pane}
-              ordinal={counts.get(key)! > 1 ? ordinal : undefined}
-              onExpand={onExpand}
-            />
-          ))}
+          <div ref={row} className="sm-tab-track grid w-fit grid-flow-col items-center gap-1.5">
+            {entries.map((entry) => (
+              <CollapsedPane
+                key={entry.pane.id}
+                entry={entry}
+                display={overflow ? 'compact' : 'tab'}
+                onExpand={onExpand}
+              />
+            ))}
+          </div>
         </div>
+        {overflow && (
+          <button
+            type="button"
+            className={action}
+            disabled={scrollable === 'left'}
+            title="向右滚动"
+            onClick={() => scroll(1)}
+          >
+            <ChevronRight size={14} />
+          </button>
+        )}
       </div>
-      {overflow && (
-        <button
-          type="button"
-          className={action}
-          disabled={scrollable === 'left'}
-          title="向右滚动"
-          onClick={() => scroll(1)}
-        >
-          <ChevronRight size={14} />
-        </button>
-      )}
       {entries.length > 1 && (
-        <button type="button" className={action} onClick={onExpandAll}>
-          全部展开
-        </button>
+        <CollapsedPaneMenu entries={entries} onExpand={onExpand} onExpandAll={onExpandAll} />
       )}
     </div>
   )

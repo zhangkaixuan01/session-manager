@@ -1,27 +1,38 @@
 @import "tailwindcss";
+@import "./workspace.css";
 
 /* class 模式暗色变体（.dark 类控制） */
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Inter",
     "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Monaco,
     "PingFang SC", "思源黑体", "Microsoft YaHei UI", "微软雅黑", Consolas, monospace;
 }
 
 :root {
-  --sm-sidebar: #f5f5f6;
-  --sm-canvas: #f2f3f5;
-  --sm-surface: #ffffff;
-  --sm-surface-elevated: #ffffff;
-  --sm-inset: rgba(24, 24, 27, 0.04);
-  --sm-fg: #18181b;
-  --sm-fg-subtle: #3f3f46;
-  --sm-muted: #515e70;
-  --sm-accent: #205eaa;
+  --sm-sidebar: #e9edf4;
+  --sm-wash: #dde6f6;
+  --sm-canvas: #f2f3f6;
+  --sm-surface: #fff;
+  --sm-surface-elevated: #fcfcfe;
+  --sm-control: #fdfdff;
+  --sm-glint: #ffffffdf;
+  --sm-shade: #353c5516;
+  --sm-inset: #33395f0c;
+  --sm-fg: #202124;
+  --sm-fg-subtle: #50555f;
+  --sm-muted: #5c616d;
+  --sm-faint: #606571;
+  --sm-accent: #075fc6;
+  --sm-action: #076bd9;
+  --sm-ring: #2682ed;
   --sm-selected: #e5efff;
-  --sm-heading: #f8f9fb;
+  --sm-row-active: #c8dfff;
+  --sm-row-ink: #10386e;
+  --sm-row-sub: #3a5c88;
+  --sm-heading: #fafafc;
   --sm-wait: #884704;
   --sm-wait-bg: #fdeccb;
   --sm-ok: #116544;
@@ -30,38 +41,46 @@
   --sm-error-bg: #fce8ec;
   --sm-link: #066963;
   --sm-link-bg: #dcf5f1;
-  --sm-faint: #596577;
-  --sm-border: rgba(24, 24, 27, 0.075);
-  --sm-border-strong: rgba(24, 24, 27, 0.13);
-  --sm-hover: rgba(24, 24, 27, 0.042);
-  --sm-hover-strong: rgba(24, 24, 27, 0.078);
+  --sm-border: #252a3b14;
+  --sm-border-strong: #26294324;
+  --sm-hover: #20335812;
+  --sm-hover-strong: #2033581c;
 }
 
 .dark {
-  --sm-sidebar: #111215;
-  --sm-canvas: #090a0d;
-  --sm-surface: #0d0e11;
-  --sm-surface-elevated: #17181d;
-  --sm-inset: rgba(255, 255, 255, 0.045);
-  --sm-fg: #ececef;
-  --sm-fg-subtle: #c8cad0;
-  --sm-muted: #a6afbe;
-  --sm-accent: #88b6fc;
-  --sm-selected: #1b2c45;
-  --sm-heading: #15171c;
+  --sm-sidebar: #292d36;
+  --sm-wash: #2c3548;
+  --sm-canvas: #1d1e23;
+  --sm-surface: #15161a;
+  --sm-surface-elevated: #2e3037;
+  --sm-control: #323338;
+  --sm-glint: #ffffff18;
+  --sm-shade: #06070a55;
+  --sm-inset: #dce4ff0e;
+  --sm-fg: #f4f4f6;
+  --sm-fg-subtle: #c0c3cc;
+  --sm-muted: #abb0bc;
+  --sm-faint: #a2a6b0;
+  --sm-accent: #82baff;
+  --sm-action: #0a72df;
+  --sm-ring: #439cff;
+  --sm-selected: #1d304b;
+  --sm-row-active: #234b7d;
+  --sm-row-ink: #f1f7ff;
+  --sm-row-sub: #c1ddff;
+  --sm-heading: #1d1e23;
   --sm-wait: #ffcd78;
-  --sm-wait-bg: #3a2b16;
+  --sm-wait-bg: #46351f;
   --sm-ok: #77d7ab;
   --sm-ok-bg: #15352b;
   --sm-error: #ff9da9;
   --sm-error-bg: #411e26;
   --sm-link: #70decb;
   --sm-link-bg: #123832;
-  --sm-faint: #98a1b1;
-  --sm-border: rgba(255, 255, 255, 0.07);
-  --sm-border-strong: rgba(255, 255, 255, 0.13);
-  --sm-hover: rgba(255, 255, 255, 0.045);
-  --sm-hover-strong: rgba(255, 255, 255, 0.085);
+  --sm-border: #d0d6f516;
+  --sm-border-strong: #e1e6ff24;
+  --sm-hover: #d8e5ff17;
+  --sm-hover-strong: #d8e5ff24;
 }
 
 .sm-session-list :is(button, [data-item]):focus-visible,
@@ -82,7 +101,7 @@ body,
 }
 
 body {
-  background-color: var(--sm-surface);
+  background-color: var(--sm-canvas);
   color: var(--sm-fg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -98,8 +117,8 @@ body {
 
 /* 输入法组合串：跟随终端配色并加下划线，替代 xterm 默认的黑底白字方块 */
 .sm-xterm-host .xterm .composition-view {
-  background: var(--sm-term-bg, #0d0e11);
-  color: var(--sm-term-fg, #dfe3ec);
+  background: var(--sm-term-bg, var(--sm-surface));
+  color: var(--sm-term-fg, var(--sm-fg));
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -177,7 +196,7 @@ body {
   gap: 3px;
   flex: none;
   padding: 2px 5px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 14px;
   font-weight: 500;
@@ -190,15 +209,6 @@ body {
 .sm-badge[data-state="done"] { color: var(--sm-ok); background: var(--sm-ok-bg); }
 .sm-badge[data-state="working"] { color: var(--sm-accent); background: var(--sm-selected); }
 
-/* Keep the active pane as a work target while typing in another editor.
-   Only the actual terminal input gets the stronger header treatment. */
-.sm-pane-titlebar {
-  background: var(--sm-heading);
-}
-[data-pane-card-id]:has(.xterm-helper-textarea:focus, .sm-agent-input:focus) > .sm-pane-titlebar {
-  background: var(--sm-selected);
-  box-shadow: inset 3px 0 var(--sm-accent);
-}
 .sm-field:focus-within {
   border-color: var(--sm-accent);
   background: var(--sm-surface);

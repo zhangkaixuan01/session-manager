@@ -54,7 +54,7 @@ export function ConfirmDialog({
           onClick={onConfirm}
           disabled={busy}
           className={`inline-flex min-w-24 items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${
-            danger ? 'bg-red-600 text-white' : 'bg-[var(--sm-fg)] text-[var(--sm-surface)]'
+            danger ? 'bg-red-600 text-white' : 'bg-[var(--sm-action)] text-white'
           }`}
         >
           {showSpinner && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

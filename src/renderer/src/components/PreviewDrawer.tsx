@@ -233,7 +233,7 @@ export function PreviewDrawer({
   return (
     <aside className="z-30 flex h-full w-[27rem] max-w-[46vw] min-w-[300px] flex-col border-r border-[var(--sm-border)] bg-[var(--sm-surface)]">
       {/* 检视卡顶栏 */}
-      <header className="shrink-0 border-b border-[var(--sm-border)] px-3.5 py-2.5">
+      <header className="max-h-[52%] shrink-0 overflow-auto border-b border-[var(--sm-border)] bg-[var(--sm-heading)] px-3.5 py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
@@ -305,10 +305,10 @@ export function PreviewDrawer({
               onClose()
             }}
             className={
-              'inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ' +
+              'inline-flex min-w-24 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ' +
               (missing
                 ? 'border border-[var(--sm-border-strong)]'
-                : 'bg-[var(--sm-fg)] text-[var(--sm-surface)]')
+                : 'bg-[var(--sm-action)] text-white')
             }
           >
             <Play className="h-3 w-3 shrink-0 fill-current" />
@@ -325,7 +325,7 @@ export function PreviewDrawer({
               onClick={() => {
                 onConvertToSplit(session, tp)
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] px-2.5 py-1.5 text-xs whitespace-nowrap text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--sm-border-strong)] bg-[var(--sm-control)] px-2.5 py-1.5 text-xs whitespace-nowrap text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover)]"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
               <span>

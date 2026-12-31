@@ -20,7 +20,7 @@ export const SessionCardRow = memo(function SessionCardRow({
   session,
   showProjectName,
   projectLabel,
-  selectedForPreview,
+  selected,
   isOpenInTerminal,
   boundLiveState,
   matchedSnippet,
@@ -34,7 +34,7 @@ export const SessionCardRow = memo(function SessionCardRow({
   session: SessionMeta
   showProjectName: boolean
   projectLabel?: string
-  selectedForPreview: boolean
+  selected: boolean
   isOpenInTerminal: boolean
   boundLiveState?: BoundSessionLiveState
   matchedSnippet?: string
@@ -142,17 +142,16 @@ export const SessionCardRow = memo(function SessionCardRow({
           bottom: e.clientY
         })
       }}
-      className={`group/row relative ${showProjectName ? '' : 'ml-2.5'} cursor-pointer rounded-md px-2 py-1.5 transition-colors select-none ${
-        selectedForPreview ? 'bg-[var(--sm-selected)]' : 'hover:bg-[var(--sm-hover)]'
-      }`}
+      aria-current={selected || undefined}
+      className="sm-session-row group/row relative cursor-pointer rounded-[10px] px-[9px] py-1.5 transition-colors select-none"
     >
       {/* 第 1 行：固定 20px 行高 + 重要状态与操作分开占位，悬停时保留状态，行高与标题宽度不变 */}
-      <div className="flex h-[20px] items-center gap-1.5">
+      <div className="flex h-[20px] items-center gap-2">
         <span
           title={`${providerLabel(session.providerId)}${isWorking ? '（运行中）' : live ? '（已打开）' : ''}`}
           className="shrink-0"
         >
-          <ProviderLogo provider={session.providerId} size={13} />
+          <ProviderLogo provider={session.providerId} size={16} />
         </span>
         {actions.isPinned(session) && (
           <Pin
@@ -162,7 +161,7 @@ export const SessionCardRow = memo(function SessionCardRow({
           />
         )}
         <span
-          className="min-w-0 flex-1 truncate text-[13px] leading-[20px] font-medium text-[var(--sm-fg)]"
+          className="sm-row-title min-w-0 flex-1 truncate text-[13px] leading-[20px] font-medium"
           title={`${session.title ?? session.sessionId}\n单击预览 · 双击在终端打开`}
         >
           <SearchMatch text={session.title ?? '(无标题)'} query={keyword} />
@@ -184,7 +183,7 @@ export const SessionCardRow = memo(function SessionCardRow({
             ) : (
               <span
                 title={session.possiblyRunning ? '检测到近期活动，暂时无法确认这条会话是否还在运行。' : undefined}
-                className="font-mono text-[11px] leading-none tabular-nums text-[var(--sm-faint)]"
+                className="sm-row-time text-[11px] leading-none tabular-nums text-[var(--sm-faint)]"
               >
                 {formatCompactTime(session.lastActiveAt ?? session.createdAt)}
               </span>
@@ -222,8 +221,8 @@ export const SessionCardRow = memo(function SessionCardRow({
       </div>
 
       {/* 第 2 行：若命中了历史正文关键字则优先展示命中上下文片段，否则展示单行摘要 */}
-      <div className="mt-0.5 flex h-4 items-center pl-[19px]">
-        <div title={dir || undefined} className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--sm-muted)]">
+      <div className="mt-0.5 flex h-4 items-center pl-[24px]">
+        <div title={dir || undefined} className="sm-row-summary min-w-0 flex-1 truncate text-[11.5px] text-[var(--sm-muted)]">
           {showProjectName && projectLabel && <SearchMatch text={projectLabel + ' · '} query={keyword} />}
           {worktree && <SearchMatch text={worktree + ' · '} query={keyword} />}
           {matchedSnippet ? (

@@ -194,7 +194,7 @@ export function QuickPalette({
     <dialog
       ref={dialogRef}
       aria-label="快速切换与命令"
-      className="mx-auto mt-[12vh] max-w-[92vw] rounded-2xl bg-transparent text-[var(--sm-fg)] backdrop:bg-black/50 backdrop:backdrop-blur-[2px]"
+      className="sm-sheet mx-auto mt-[12vh] max-w-[92vw] rounded-2xl bg-transparent text-[var(--sm-fg)]"
       onCancel={(e) => {
         e.preventDefault()
         onClose()
@@ -215,7 +215,7 @@ export function QuickPalette({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="flex max-h-[68vh] w-[36rem] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] shadow-2xl">
+      <div className="flex max-h-[68vh] w-[36rem] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] shadow-2xl">
         <div className="sm-field flex items-center gap-2.5 border-b border-[var(--sm-border)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-[var(--sm-muted)]" />
           <input

@@ -109,7 +109,7 @@ export function DocumentEditor({
         {!activeTab ? (
           <div
             onDoubleClick={createUntitledTab}
-            className="flex h-full flex-col items-center justify-center overflow-y-auto px-5 py-4 select-none"
+            className="flex h-full flex-col items-center justify-center-safe overflow-y-auto px-5 py-4 select-none"
           >
             <div className="flex max-w-[260px] flex-col items-center text-center">
               <div className="mb-2.5 flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--sm-border)] bg-[var(--sm-inset)] text-[var(--sm-muted)]">

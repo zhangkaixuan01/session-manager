@@ -53,7 +53,7 @@ export function Modal({
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
-      className={`m-auto ${width} max-w-[92vw] rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface)] text-[var(--sm-fg)] shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-[2px]`}
+      className={`sm-sheet m-auto ${width} max-w-[92vw] rounded-2xl border border-[var(--sm-border-strong)] bg-[var(--sm-surface-elevated)] text-[var(--sm-fg)] shadow-2xl`}
     >
       <div>
         <div

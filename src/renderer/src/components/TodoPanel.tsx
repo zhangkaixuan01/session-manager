@@ -240,7 +240,7 @@ export const TodoPanel = memo(function TodoPanel({
         </div>
       )}
       {/* 1. 紧凑日期顶栏：按日期分界，支持前后翻日或一键切回今日 */}
-      <div className="flex h-[32px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-sidebar)] px-2">
+      <div className="flex h-[37px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--sm-border)] bg-[var(--sm-heading)] px-2">
         <div className="flex min-w-0 items-center gap-0.5">
           <button
             type="button"
@@ -259,7 +259,7 @@ export const TodoPanel = memo(function TodoPanel({
             onClick={toggleDateMenu}
             className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[11.5px] font-medium text-[var(--sm-fg)] transition-colors hover:bg-[var(--sm-hover-strong)]"
           >
-            <Calendar className="h-3 w-3 shrink-0 text-[var(--sm-muted)]" strokeWidth={1.85} />
+            <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--sm-accent)]" strokeWidth={1.85} />
             <span className="truncate">{formatDateHeaderLabel(selectedDate, todayKey)}</span>
           </button>
 
@@ -320,7 +320,7 @@ export const TodoPanel = memo(function TodoPanel({
       {isToday ? (
         <div className="sm-todo-input flex shrink-0 items-start gap-2 border-b border-[var(--sm-border)] px-3 py-1.5">
           <Plus
-            className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--sm-faint)]"
+            className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--sm-accent)]"
             strokeWidth={1.9}
           />
           <div className="grid max-h-[96px] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-y-auto">

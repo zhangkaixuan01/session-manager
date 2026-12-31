@@ -65,7 +65,7 @@ export function LinkLaunch({
                       <button
                         type="button"
                         aria-label={'新建 ' + label + ' 联动会话'}
-                        className="flex-1 rounded-md bg-[var(--sm-fg)] py-1.5 text-[var(--sm-surface)] hover:opacity-90"
+                        className="flex-1 rounded-md bg-[var(--sm-action)] py-1.5 text-white hover:opacity-90"
                         onClick={() => {
                           onClose()
                           onLaunch(id, cwd)

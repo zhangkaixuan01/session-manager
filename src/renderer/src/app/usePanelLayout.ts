@@ -59,6 +59,7 @@ export function usePanelLayout({
     handleOpenDocFromTerminal,
     showDocs,
     showPreview,
-    stageStyle: { minWidth: hasPanel ? 'clamp(310px, 100vw - 640px, 520px)' : 0 }
+    // The inspector needs 300px plus its gutter, even with a wide saved sidebar.
+    stageStyle: { minWidth: hasPanel ? 'min(100% - 307px, clamp(310px, 100vw - 640px, 520px))' : 0 }
   }
 }
