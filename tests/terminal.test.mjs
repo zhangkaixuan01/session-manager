@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 const wait = (p) => p.waitForTimeout(470)
 const savedPanes = (p) =>
@@ -115,6 +115,7 @@ test('term-split', async (p) => {
   assert.ok(await divider.isVisible())
 })
 test('preview', async (p) => {
+  await expandProject(p)
   await p.getByText('title-v1', { exact: true }).first().click()
   await p.getByText('text-v1', { exact: true }).waitFor()
   await p.evaluate(() => {
@@ -384,12 +385,14 @@ test('term-binding', async (p) => {
   assert.deepEqual(await p.evaluate(() => [state.starts, state.inputs, state.renames]), [1, [], []])
 })
 test('pair', async (p) => {
+  await expandProject(p)
   for (const id of ['claude', 'codex']) {
     await p.getByText(id + '-0', { exact: true }).click()
     await p.getByText(id + ' preview').waitFor()
   }
 })
 test('convert', async (p) => {
+  await expandProject(p)
   await p.getByText('codex-0', { exact: true }).click()
   await p.getByTitle('转换为 Claude 会话并分屏打开').click()
   await p.getByText(/副本已创建 · 终端已停止/).click()
@@ -412,6 +415,7 @@ test('convert', async (p) => {
   assert.deepEqual(await p.evaluate(() => [state.conversions, state.resume[2]]), [1, 'copy-id'])
 })
 test('virtual', async (p) => {
+  await expandProject(p)
   await p.getByText('codex-0', { exact: true }).waitFor()
   const rows = p.locator('.sm-session-list [data-item]')
   assert.ok((await rows.count()) < 60)
@@ -455,6 +459,7 @@ test('scan', async (p) => {
   await p.evaluate(() => (state.partial = true))
   await p.getByText('重试', { exact: true }).click()
   await p.getByText('Codex 有 1 处未能读取').waitFor()
+  await expandProject(p)
   await p.getByText('codex-0', { exact: true }).waitFor()
   await p.evaluate(() => (state.recovered = true))
   await p.getByText('重试', { exact: true }).click()
@@ -462,6 +467,7 @@ test('scan', async (p) => {
 })
 
 test('double-click', async (p) => {
+  await expandProject(p)
   await p.setViewportSize({ width: 900, height: 560 })
   await p.getByText('codex-0', { exact: true }).dblclick()
   await p.waitForFunction(() => state.starts === 1)

@@ -34,7 +34,7 @@ export function SessionList({
   grouped,
   groups,
   filtered,
-  foldedKeys,
+  expandedKeys,
   toggleGroup,
   menus,
   options
@@ -45,7 +45,7 @@ export function SessionList({
   grouped: boolean
   groups: Group[]
   filtered: SessionMeta[]
-  foldedKeys: Record<string, boolean>
+  expandedKeys: ReadonlySet<string>
   toggleGroup: (key: string) => void
   menus: ReturnType<typeof useSessionMenus>
   options: SessionDrawerProps
@@ -78,14 +78,14 @@ export function SessionList({
     }
     if (grouped) {
       for (const group of groups) {
-        const folded = Boolean(foldedKeys[group.key])
+        const folded = !expandedKeys.has(group.key)
         rows.push({ group, folded, key: 'group:' + group.key, top: height, height: 29 })
         height += 29
         if (!folded) group.sessions.forEach(add)
       }
     } else filtered.forEach(add)
     return { rows, height }
-  }, [filtered, grouped, groups, foldedKeys])
+  }, [filtered, grouped, groups, expandedKeys])
 
   const viewport = useRef<HTMLDivElement>(null)
   const [scroll, setScroll] = useState(0)
@@ -151,7 +151,10 @@ export function SessionList({
       ?.querySelector<HTMLElement>('[data-index="' + index + '"] [data-item]')
       ?.focus({ preventScroll: true })
   }
-  useImperativeHandle(focusResults, () => () => focusRow(rows.findIndex((r) => 'session' in r)))
+  useImperativeHandle(focusResults, () => () => {
+    const firstSession = rows.findIndex((r) => 'session' in r)
+    focusRow(firstSession < 0 ? 0 : firstSession)
+  })
 
   const navigate = (e: React.KeyboardEvent, index: number) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return

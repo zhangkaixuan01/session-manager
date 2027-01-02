@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 const card = (p, id) => p.locator('[data-pane-card-id="' + id + '"]')
 const chip = (p, id) => p.locator('[data-collapsed-pane="' + id + '"]')
@@ -86,6 +86,7 @@ test('term-collapse-reload', async (p) => {
   await p.waitForFunction(() => state.starts === 2)
   assert.equal(await p.locator('[data-pane-card-id]:visible').count(), 0)
   assert.equal(await p.locator('[data-collapsed-pane]').count(), 2)
+  await expandProject(p)
   await p.locator('[data-item]').filter({ hasText: '已折叠' }).dblclick()
   await focused(p, 'a')
   await chip(p, b).waitFor()

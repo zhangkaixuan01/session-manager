@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 const toolbar = (p) => p.locator('.sm-toolbar')
 const viewMenu = (p) => p.getByRole('menu', { name: '分屏布局' })
@@ -115,6 +115,7 @@ test('term-toolbar-selection', async (p) => {
     }
   })
   await p.getByTitle('刷新会话列表').click()
+  await expandProject(p)
   const current = p.locator('.sm-session-list [aria-current=true]')
   await current.waitFor()
   assert.match(await current.innerText(), /会话 a/)

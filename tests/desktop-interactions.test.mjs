@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test as check } from 'node:test'
 import { groupByProject, projectRootFromCwd } from '../src/renderer/src/utils.ts'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, projectGroup, test } from './terminal-fixture.mjs'
 
 check('worktree-only groups preserve the root path without trimming meaningful spaces', () => {
   const worktree = '/project /.claude/worktrees/topic/'
@@ -32,7 +32,8 @@ async function projects(page) {
         return [
           '/work/customer/mobile',
           '/work/customer/mobile/.claude/worktrees/feature-A',
-          '/work/internal/mobile'
+          '/work/internal/mobile',
+          ...(state.newDirectory ? [state.newDirectory] : [])
         ].map((projectDir, index) => ({
           providerId: 'codex',
           sessionId: 'id' + index,
@@ -50,6 +51,7 @@ async function projects(page) {
     state.reply = [{ role: 'assistant', text: '[打开链接](https://example.test/read)' }]
   })
   await page.getByTitle('刷新会话列表').click()
+  await expandProject(page, '/work/customer/mobile')
   await row(page).waitFor()
 }
 
@@ -64,10 +66,43 @@ test('project group launch stays on the root and distinguishes identical basenam
   await list.getByText(/customer\/mobile · 工作树 feature-A/).waitFor()
   await list.getByText(/internal\/mobile · /).waitFor()
   await p.getByTitle('切换为按项目目录分组').click()
+  assert.equal(await root.getAttribute('aria-expanded'), 'false')
+  assert.equal(await list.locator('[role=group]').count(), 0)
   await root.hover()
   await p.getByTitle('在 /work/customer/mobile 目录新建终端').click()
   await p.waitForFunction(() => state.starts === 1)
   assert.equal(await p.evaluate(() => state.lastLaunch.cwd), '/work/customer/mobile')
+})
+
+test('project expansion survives refresh, stays separate from search and resets on regrouping', async (p) => {
+  await projects(p)
+  const list = p.locator('.sm-session-list')
+  const customer = projectGroup(p, '/work/customer/mobile')
+  const internal = projectGroup(p, '/work/internal/mobile')
+  const extra = projectGroup(p, '/work/extra')
+  await p.evaluate(() => (state.newDirectory = '/work/extra'))
+  await p.getByTitle('刷新会话列表').click()
+  await extra.waitFor()
+  assert.equal(await extra.getAttribute('aria-expanded'), 'false')
+  assert.equal(await customer.getAttribute('aria-expanded'), 'true')
+  assert.equal(await internal.getAttribute('aria-expanded'), 'false')
+
+  const search = p.getByRole('textbox', { name: '搜索会话' })
+  await search.fill('mobile')
+  await p.getByTitle('切换为按项目目录分组').click()
+  assert.equal(await list.locator('[role=group]').count(), 0)
+  await search.press('ArrowDown')
+  assert.ok(await customer.evaluate((el) => el === document.activeElement))
+  await p.keyboard.press('Enter')
+  await list.getByText(/工作树 feature-A/).waitFor()
+  await customer.click()
+  await internal.click()
+  await p.getByTitle('切换为最近活跃时间流').click()
+  await p.getByTitle('切换为按项目目录分组').click()
+  assert.equal(await internal.getAttribute('aria-expanded'), 'false')
+  await p.getByRole('button', { name: '清空搜索' }).click()
+  assert.equal(await customer.getAttribute('aria-expanded'), 'true')
+  assert.equal(await internal.getAttribute('aria-expanded'), 'false')
 })
 
 test('preview respects links, menu navigation, Escape and modal focus restoration', async (p) => {

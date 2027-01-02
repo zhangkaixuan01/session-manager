@@ -42,10 +42,14 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
   const anchor = useRef<ListAnchor | null>(null)
   const focusResults = useRef<(() => void) | null>(null)
   const searchField = useRef<HTMLInputElement>(null)
-  const [folded, setFolded] = useState<Record<string, boolean>>({})
-  const [searchFolded, setSearchFolded] = useState<Record<string, boolean>>({})
-  const foldedKeys = searching ? searchFolded : folded
-  useEffect(() => setSearchFolded({}), [keyword, providerFilter])
+  // Keep only explicit expansions so projects discovered later also start closed.
+  const [expanded, setExpanded] = useState(() => new Set<string>())
+  const [searchExpanded, setSearchExpanded] = useState(() => new Set<string>())
+  const expandedKeys = searching ? searchExpanded : expanded
+  const setExpandedKeys = searching ? setSearchExpanded : setExpanded
+  useEffect(() => {
+    if (!searching) setSearchExpanded((prev) => (prev.size ? new Set<string>() : prev))
+  }, [searching])
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 
@@ -83,12 +87,12 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
     if (viewMode === 'timeline') return filtered
     const list: SessionMeta[] = []
     for (const g of groups) {
-      if (!foldedKeys[g.key]) {
+      if (expandedKeys.has(g.key)) {
         list.push(...g.sessions)
       }
     }
     return list
-  }, [viewMode, keyword, filtered, groups, foldedKeys])
+  }, [viewMode, filtered, groups, expandedKeys])
 
   useEffect(() => {
     onVisibleListChange(flatVisibleOrder)
@@ -118,11 +122,16 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
   )
 
   const toggleGroup = (key: string) => {
-    const setFoldedKeys = searching ? setSearchFolded : setFolded
-    setFoldedKeys((prev) => ({ ...prev, [key]: !prev[key] }))
+    setExpandedKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
   }
 
   const switchView = (mode: DrawerViewMode) => {
+    if (mode === 'grouped') setExpandedKeys(new Set())
     if (searching) return setSearchView(mode)
     setViewMode(mode)
     savePreference(DRAWER_VIEW_KEY, mode)
@@ -183,7 +192,7 @@ export const SessionDrawer = memo(function SessionDrawer(options: SessionDrawerP
           grouped={viewMode === 'grouped'}
           groups={groups}
           filtered={filtered}
-          foldedKeys={foldedKeys}
+          expandedKeys={expandedKeys}
           toggleGroup={toggleGroup}
           menus={menus}
           options={options}

@@ -1,4 +1,4 @@
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 import assert from 'node:assert/strict'
 
 const search = (p) => p.getByPlaceholder('搜索标题、对话内容或目录…')
@@ -24,6 +24,7 @@ for (const name of ['term-late', 'term-late-fail', 'term-late-todo'])
   })
 
 test('term-background', async (p) => {
+  await expandProject(p)
   await p.waitForFunction(() => !!state.channels.a)
   await row(p).click()
   await p.getByTitle('转换为 Claude 会话并分屏打开').click()
@@ -45,6 +46,7 @@ test('term-background', async (p) => {
 })
 
 test('late-list', async (p) => {
+  await expandProject(p)
   await p.getByText('任务codex-0', { exact: true }).waitFor()
   await p.keyboard.press('Meta+k')
   const box = p.getByRole('combobox')
@@ -61,6 +63,7 @@ test('late-list', async (p) => {
 })
 
 test('more', async (p) => {
+  await expandProject(p, '/work/customer/mobile')
   await p.getByText('发布记录', { exact: true }).first().waitFor()
   await p.keyboard.press('Meta+k')
   const box = p.getByRole('combobox')
@@ -75,6 +78,7 @@ test('more', async (p) => {
 })
 
 test('rename', async (p) => {
+  await expandProject(p)
   const input = p.getByPlaceholder('输入会话标题')
   await row(p).click({ button: 'right' })
   await p.getByText('重命名', { exact: true }).click()
@@ -111,6 +115,7 @@ test('term-local-title', async (p) => {
 })
 
 test('long-hit', async (p) => {
+  await expandProject(p)
   await row(p).waitFor()
   const match = p.locator('.sm-session-list mark').first()
   await search(p).fill('CoDeX')
@@ -140,6 +145,7 @@ test('long-hit', async (p) => {
 })
 
 test('missing-cli', async (p) => {
+  await expandProject(p)
   await row(p).dblclick()
   await p.getByText('仍尝试启动').waitFor()
   await p.getByText('重新检测', { exact: true }).click()
@@ -183,6 +189,7 @@ test('term-many', async (p) => {
 })
 
 test('virtual', async (p) => {
+  await expandProject(p)
   await row(p).waitFor()
   const list = p.locator('.sm-session-list')
   await list.evaluate((e) => (e.scrollTop = 3280))
@@ -204,6 +211,7 @@ test('virtual', async (p) => {
 })
 
 test('stale-conversion', async (p) => {
+  await expandProject(p)
   await row(p).click()
   await p.getByText('snapshot-original', { exact: true }).waitFor()
   const convert = p.getByTitle('转换为 Claude 会话并分屏打开')
@@ -222,6 +230,7 @@ test('stale-conversion', async (p) => {
 })
 
 test('history-identity', async (p) => {
+  await expandProject(p)
   const other = p.locator('.sm-session-list').getByText('目标 B', { exact: true })
   await row(p).dblclick()
   await p.waitForFunction(() => state.starts === 1)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 async function openWorkspace(p, mode = 'paused', provider = 'codex') {
   await p.addInitScript(
@@ -143,6 +143,7 @@ async function exposeHistory(p) {
     }
   })
   await p.getByTitle('刷新会话列表').click()
+  await expandProject(p)
   await p.getByText('测试副本', { exact: true }).waitFor()
 }
 

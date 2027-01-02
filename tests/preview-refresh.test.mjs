@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 async function setupPreview(p) {
   const refresh = p.getByTitle('刷新会话列表')
@@ -57,6 +57,7 @@ async function setupPreview(p) {
   })
   await refresh.click()
   const row = p.locator('.sm-session-list').getByText('历史正文', { exact: true })
+  await expandProject(p)
   await row.waitFor()
   const viewport = p.locator('aside .overflow-y-auto:has([data-preview-message])')
   return { row, refresh, viewport }

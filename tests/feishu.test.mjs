@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 function controls(card) {
   assert.equal(card.schema, '2.0')
@@ -1979,6 +1979,7 @@ test('term-feishu-number-lookup', async (p) => {
 test('term-feishu-titles-win', async (p) => {
   const { send } = await connect(p)
   await send('text', '会话')
+  await expandProject(p)
   await p.getByTitle(/文档与待办/).first().click()
   await p.getByPlaceholder('添加今日待办…').waitFor()
   const a = p.locator('[data-pane-card-id=a]')

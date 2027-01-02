@@ -91,9 +91,11 @@ requirement="identifier \"$bundle_id\" and certificate leaf = H\"$(echo "$finger
 /usr/bin/codesign -d -r- "$app" 2>&1 | grep -Fx "designated => $requirement" >/dev/null ||
   fail "试用版签名要求不匹配，停止打包。"
 
-# Keep a running trial intact while building its replacement.
+# Publish the verified app before retiring any previous build.
 mkdir -p "$CARGO_TARGET_DIR/trials"
 dest="$CARGO_TARGET_DIR/trials/$(date +%Y%m%d-%H%M%S)"
 mkdir "$dest"
 mv "$app" "$dest/"
+bash scripts/prune-mac-trials.sh "${dest##*/}" "$requirement" ||
+  echo "无法安全清理旧试用包，已保留。" >&2
 echo "本地试用包 $dest/$product.app"

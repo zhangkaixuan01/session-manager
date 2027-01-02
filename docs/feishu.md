@@ -56,7 +56,9 @@ Session Manager 运行在你的电脑上，使用企业自建应用的机器人�
 
 ### macOS 本地试用版固定签名
 
-在 macOS 12 及以上版本反复测试时，首次运行 `pnpm setup:mac:trial`。之后每次更新只运行 `pnpm dist:mac:trial`，打开命令末尾显示的 `Session Manager Trial.app`。不同构建放在独立的时间目录里，切换前请等本机任务结束再退出旧版。固定签名试用版只提供版本说明入口，不会在应用内安装正式版。
+在 macOS 12 及以上版本反复测试时，首次运行 `pnpm setup:mac:trial`。之后每次更新只运行 `pnpm dist:mac:trial`，打开命令末尾显示的 `Session Manager Trial.app`。固定签名试用版只提供版本说明入口，不会在应用内安装正式版。
+
+新包通过签名校验并保存后，`src-tauri/target/trials/` 只保留本机同一签名的最新一次构建。同一版本重复打包也会清理旧包。正在使用的旧包会等退出后再清理，切换前请等本机任务结束。打包或验签失败时保留原有试用包。需要长期留存某个版本时，请提前将它复制到此目录之外。
 
 只固定自签名证书时，macOS 仍可能要求每个新构建重新授权。试用版在包内放置独立的 [XPC 服务](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html) 来操作原有的飞书配置。服务只接受指定应用标识和本地证书签名的客户端，主程序也校验服务的代码哈希。只更新主程序时，打包命令复用同一份服务。若身份校验失败，会停止凭证操作。
 

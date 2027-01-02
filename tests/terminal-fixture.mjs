@@ -7,6 +7,20 @@ const browsers = new Map()
 after(async () => {
   for (const browser of browsers.values()) await browser.close()
 })
+
+export function projectGroup(page, directory) {
+  return page.locator('.sm-session-list button[aria-expanded]').and(
+    page.getByTitle(directory, { exact: true })
+  )
+}
+
+export async function expandProject(page, directory = '/demo') {
+  const group = projectGroup(page, directory)
+  await group.waitFor()
+  assert.equal(await group.getAttribute('aria-expanded'), 'false')
+  await group.click()
+}
+
 export function test(name, run, { webgl = false } = {}) {
   runTest(name, async (t) => {
     if (!browsers.has(webgl)) {

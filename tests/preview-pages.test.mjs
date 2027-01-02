@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { test } from './terminal-fixture.mjs'
+import { expandProject, test } from './terminal-fixture.mjs'
 
 test('deferred Codex summaries', async (p) => {
+  await expandProject(p)
   await p.getByText('待核实的摘要', { exact: true }).waitFor()
   await p.waitForFunction(() => state.finishList)
   assert.deepEqual(await p.evaluate(() => state.passes), [true, false])
@@ -79,6 +80,7 @@ async function setup(p) {
   })
   await refresh.click()
   const row = p.locator('.sm-session-list').getByText('分段回看', { exact: true })
+  await expandProject(p)
   await row.waitFor()
   const view = p.locator('aside .overflow-y-auto:has([data-preview-message])')
   const msg = (n) => view.getByText('第 ' + n + ' 条', { exact: true })
